@@ -1,0 +1,6 @@
+== compiling Java simulation core ==
+== simulation differential matrix ==
+simulation cases: 1260, failures: 0
+== serialization / trace interoperability ==
+interop failures: 0
+RESULT: PASS

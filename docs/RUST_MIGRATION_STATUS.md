@@ -40,7 +40,7 @@ deterministic differential matrix is byte-identical to Java for the tested workl
   3 UTT versions × 3 conflict policies, 800 cycles, deterministic policy).
 - State simulation, full suite: **1,260/1,260** cases matched (all 140 maps × 3 UTT versions
   × 3 conflict policies, 800 cycles each). Log:
-  `rust/target/full-differential.log`.
+  [`docs/full-differential.log`](full-differential.log).
 - Observations: **140/140** maps matched for fully and partially observable tensors in the
   all-map sweep; default matrix **36/36** additional cases after the final optimization.
 - Final release run: `cargo test --release` green; default differential **108/108** state
