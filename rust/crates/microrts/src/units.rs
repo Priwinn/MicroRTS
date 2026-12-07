@@ -109,6 +109,7 @@ impl UnitTypeTable {
 
     /// Equivalent to `UnitTypeTable.setUnitTypeTable`. Note that, like Java, this
     /// appends to the existing list rather than clearing it.
+    #[allow(clippy::field_reassign_with_default)]
     pub fn set_unit_type_table(&mut self, version: i32, crs: i32) {
         self.move_conflict_resolution_strategy = crs;
         if version == EMPTY_TYPE_TABLE {
@@ -509,11 +510,6 @@ impl UnitTypeTable {
 }
 
 impl UnitType {
-    pub fn add_produces(&mut self, target: UnitTypeId, all: &mut [UnitType]) {
-        self.produces.push(target);
-        all[target].produced_by.push(self.id as usize);
-    }
-
     pub fn write_xml(&self, w: &mut XmlWriter, utt: &UnitTypeTable) {
         w.open_attrs(
             "rts.units.UnitType",

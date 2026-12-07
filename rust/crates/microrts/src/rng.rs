@@ -40,7 +40,7 @@ impl JavaRandom {
     pub fn next_int(&mut self, bound: i32) -> i32 {
         assert!(bound > 0, "bound must be positive");
         let bound = bound as i64;
-        if bound & -bound == bound {
+        if (bound as u64).is_power_of_two() {
             // Power of two.
             return ((bound * self.next_bits(31) as i64) >> 31) as i32;
         }

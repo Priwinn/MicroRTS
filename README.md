@@ -4,6 +4,21 @@
 
 **Aug 11, 2025: This project has been deprecated due to a lack of wide spread community use, and is no longer planned to receive any additional updates or support.**
 
+## Rust simulation core
+
+This branch contains a Rust port of the microRTS simulation core under `rust/`, with
+behavioral equivalence against the Java master branch and a benchmark suite. See:
+
+- [`docs/RUST_MIGRATION_PLAN.md`](docs/RUST_MIGRATION_PLAN.md)
+- [`docs/RUST_MIGRATION_STATUS.md`](docs/RUST_MIGRATION_STATUS.md)
+- [`docs/PERFORMANCE.md`](docs/PERFORMANCE.md)
+
+```shell
+cd rust
+cargo test --release
+cargo run --release --bin microrts -- --map ../maps/8x8/basesWorkers8x8.xml --max-cycles 1000
+```
+
 [![Build Status](https://travis-ci.org/douglasrizzo/microrts.svg?branch=master)](https://travis-ci.org/douglasrizzo/microrts)
 
 microRTS is a small implementation of an RTS game, designed to perform AI research. The advantage of using microRTS with respect to using a full-fledged game like Wargus or StarCraft (using BWAPI) is that microRTS is much simpler, and can be used to quickly test theoretical ideas, before moving on to full-fledged RTS games.

@@ -186,7 +186,7 @@ fn execute_move_harvest_return_produce_attack() {
         .execute_on(&mut attacker, &mut pgs, &utt)
         .unwrap();
     assert!(pgs.get_unit_by_slot(target_slot).is_none());
-    assert_eq!(pgs.get_unit(attacker.id).is_some(), false); // attacker was detached
+    assert!(pgs.get_unit(attacker.id).is_none()); // attacker was detached
 }
 
 #[test]
@@ -195,7 +195,7 @@ fn resource_usage_matches_java() {
     let u = worker(0, 2, 2);
     let move_up = UnitAction::with_parameter(TYPE_MOVE, DIRECTION_UP);
     let ru = move_up.resource_usage(&u, &pgs, &utt);
-    assert_eq!(ru.positions_used, vec![2 + 1 * 5]);
+    assert_eq!(ru.positions_used, vec![7]);
 
     let produce = UnitAction::with_unit_type(TYPE_PRODUCE, DIRECTION_RIGHT, 3);
     let ru = produce.resource_usage(&u, &pgs, &utt);

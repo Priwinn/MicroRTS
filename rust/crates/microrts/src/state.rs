@@ -12,6 +12,7 @@ use crate::error::{Error, Result};
 use crate::pgs::{PhysicalGameState, TERRAIN_NONE, TERRAIN_WALL};
 use crate::rng;
 use crate::units::{Player, Unit, UnitTypeTable};
+use std::cell::RefCell;
 use std::sync::Arc;
 
 /// An action assignment (`rts.UnitActionAssignment`).
@@ -28,6 +29,8 @@ impl UnitActionAssignment {
     }
 }
 
+pub type ObservationCache = [RefCell<Option<Vec<Vec<Vec<i32>>>>>; 2];
+
 /// A fully observable game state (`rts.GameState`).
 #[derive(Debug)]
 pub struct GameState {
@@ -37,6 +40,9 @@ pub struct GameState {
     /// Insertion-ordered replacement for Java's LinkedHashMap<Unit, ...>.
     pub unit_actions: Vec<UnitActionAssignment>,
     pub unit_cancellation_counter: i32,
+    /// Mirrors Java's lazily allocated `vectorObservation` cache, one cell per
+    /// player so both players' observations can be borrowed simultaneously.
+    pub vector_observation: ObservationCache,
 }
 
 impl Clone for GameState {
@@ -55,6 +61,7 @@ impl GameState {
             utt: Arc::new(utt),
             unit_actions: Vec::new(),
             unit_cancellation_counter: 0,
+            vector_observation: [RefCell::new(None), RefCell::new(None)],
         }
     }
 
@@ -65,6 +72,7 @@ impl GameState {
             utt,
             unit_actions: Vec::new(),
             unit_cancellation_counter: 0,
+            vector_observation: [RefCell::new(None), RefCell::new(None)],
         }
     }
 
@@ -174,6 +182,7 @@ impl GameState {
             utt: Arc::clone(&self.utt),
             unit_actions: self.unit_actions.clone(),
             unit_cancellation_counter: self.unit_cancellation_counter,
+            vector_observation: [RefCell::new(None), RefCell::new(None)],
         }
     }
 
@@ -452,6 +461,7 @@ impl GameState {
             utt: Arc::clone(&self.utt),
             unit_actions: self.unit_actions.clone(),
             unit_cancellation_counter: self.unit_cancellation_counter,
+            vector_observation: [RefCell::new(None), RefCell::new(None)],
         };
         gs.issue(pa);
         gs

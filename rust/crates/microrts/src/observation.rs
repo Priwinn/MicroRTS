@@ -1,23 +1,44 @@
 //! Vector observations (`GameState.getVectorObservation` and
 //! `PartiallyObservableGameState`).
+//!
+//! Java caches the observation arrays in the game state and fills them on every
+//! call. Rust mirrors that with a `RefCell` cache and exposes a borrowing method
+//! for zero-copy reads, plus an owned convenience method.
 
-use crate::state::GameState;
+use crate::state::{GameState, ObservationCache};
+use std::cell::{RefCell, RefMut};
 use std::ops::{Deref, DerefMut};
 
 pub const NUM_VECTOR_OBSERVATION_FEATURE_MAPS: usize = 6;
 pub const NUM_VECTOR_OBSERVATION_FEATURE_MAPS_PARTIAL_OBS: usize = 8;
 
+/// `[feature][y][x]`.
 pub type Observation = Vec<Vec<Vec<i32>>>;
 
+fn zeros(features: usize, width: usize, height: usize) -> Observation {
+    vec![vec![vec![0i32; width]; height]; features]
+}
+
 impl GameState {
-    /// Fully observable observation, indexed `[feature][y][x]`.
-    pub fn get_vector_observation(&self, player: usize) -> Observation {
+    /// Fully observable observation, indexed `[feature][y][x]`. The returned
+    /// value borrows the state's cache; clone it if an owned value is needed.
+    pub fn get_vector_observation_ref(&self, player: usize) -> RefMut<'_, Observation> {
         assert!(player < 2, "player index out of range");
         let pgs = self.pgs();
-        let height = pgs.height() as usize;
         let width = pgs.width() as usize;
-        let mut obs = vec![vec![vec![0i32; width]; height]; NUM_VECTOR_OBSERVATION_FEATURE_MAPS];
+        let height = pgs.height() as usize;
 
+        let cell = &self.vector_observation[player];
+        let mut cache = cell.borrow_mut();
+        let obs = cache.get_or_insert_with(|| {
+            zeros(NUM_VECTOR_OBSERVATION_FEATURE_MAPS, width, height)
+        });
+
+        for layer in obs.iter_mut() {
+            for row in layer.iter_mut() {
+                row.fill(0);
+            }
+        }
         for u in &pgs.units {
             let x = u.x as usize;
             let y = u.y as usize;
@@ -31,12 +52,18 @@ impl GameState {
                 obs[4][y][x] = a.action.action_type;
             }
         }
+        let terrain = pgs.terrain();
+        let wall = &mut obs[5];
         for y in 0..height {
-            for x in 0..width {
-                obs[5][y][x] = pgs.terrain()[y * width + x];
-            }
+            wall[y].copy_from_slice(&terrain[y * width..(y + 1) * width]);
         }
-        obs
+
+        RefMut::map(cache, |c| c.as_mut().unwrap())
+    }
+
+    /// Owned version of `get_vector_observation_ref`.
+    pub fn get_vector_observation(&self, player: usize) -> Observation {
+        self.get_vector_observation_ref(player).clone()
     }
 }
 
@@ -46,6 +73,7 @@ impl GameState {
 pub struct PartiallyObservableGameState {
     pub state: GameState,
     pub observer: i32,
+    pub vector_observation: ObservationCache,
 }
 
 impl PartiallyObservableGameState {
@@ -56,6 +84,7 @@ impl PartiallyObservableGameState {
             utt: gs.utt_arc(),
             unit_actions: gs.unit_actions.clone(),
             unit_cancellation_counter: gs.unit_cancellation_counter,
+            vector_observation: [RefCell::new(None), RefCell::new(None)],
         };
 
         let mut to_delete = Vec::new();
@@ -71,6 +100,7 @@ impl PartiallyObservableGameState {
         PartiallyObservableGameState {
             state,
             observer: player,
+            vector_observation: [RefCell::new(None), RefCell::new(None)],
         }
     }
 
@@ -79,16 +109,23 @@ impl PartiallyObservableGameState {
     }
 
     /// Partial observation with eight feature maps, indexed `[feature][y][x]`.
-    pub fn get_vector_observation(&self, player: usize) -> Observation {
+    pub fn get_vector_observation_ref(&self, player: usize) -> RefMut<'_, Observation> {
         assert!(player < 2, "player index out of range");
         let gs = &self.state;
         let pgs = gs.pgs();
         let height = pgs.height() as usize;
         let width = pgs.width() as usize;
-        let mut obs = vec![
-            vec![vec![0i32; width]; height];
-            NUM_VECTOR_OBSERVATION_FEATURE_MAPS_PARTIAL_OBS
-        ];
+
+        let cell = &self.vector_observation[player];
+        let mut cache = cell.borrow_mut();
+        let obs = cache.get_or_insert_with(|| {
+            zeros(NUM_VECTOR_OBSERVATION_FEATURE_MAPS_PARTIAL_OBS, width, height)
+        });
+        for layer in obs.iter_mut() {
+            for row in layer.iter_mut() {
+                row.fill(0);
+            }
+        }
 
         let mut friendly_units: Vec<(i32, i32, i32)> = Vec::new();
         let mut enemy_units: Vec<(i32, i32, i32)> = Vec::new();
@@ -113,17 +150,20 @@ impl PartiallyObservableGameState {
             }
         }
 
+        let terrain = pgs.terrain();
+        let wall = &mut obs[5];
         for y in 0..height {
-            for x in 0..width {
-                obs[5][y][x] = pgs.terrain()[y * width + x];
-            }
+            wall[y].copy_from_slice(&terrain[y * width..(y + 1) * width]);
         }
 
-        let player_vis = calculate_visibility(&friendly_units, width, height);
-        let opponent_vis = calculate_visibility(&enemy_units, width, height);
-        obs[6] = player_vis;
-        obs[7] = opponent_vis;
-        obs
+        obs[6] = calculate_visibility(&friendly_units, width, height);
+        obs[7] = calculate_visibility(&enemy_units, width, height);
+
+        RefMut::map(cache, |c| c.as_mut().unwrap())
+    }
+
+    pub fn get_vector_observation(&self, player: usize) -> Observation {
+        self.get_vector_observation_ref(player).clone()
     }
 
     pub fn get_state(&self) -> &GameState {
@@ -178,8 +218,8 @@ fn calculate_visibility(
     visibility
 }
 
-// Helpers are implemented as extension methods to keep the partial-state
-// constructor readable while Unit remains a plain data structure.
+// Helper used by the partial-state constructor while `Unit` stays a plain data
+// structure.
 impl GameState {
     pub fn observable_in_po(&self, observer: i32, x: i32, y: i32) -> bool {
         for u in &self.pgs().units {

@@ -333,4 +333,11 @@ Optimization order, driven by measurements:
 
 | Phase | Commit | Status |
 | --- | --- | --- |
-| 0 | plan commit | in progress |
+| 0 — Plan | `4167768` | complete |
+| 1 — Data model, maps, UTT | `4f03ec2` | complete; all 140 maps load |
+| 2 — Actions and generation | `8c97dfd` | complete; 420/420 action-diff cases |
+| 3 — GameState simulation | `e5a81ce` | complete; conflict/cycle/clone tested |
+| 4 — Observations | `175ed48` | complete; full/partial tensors match |
+| 5 — Serialization, traces, runner | `cb1d8d9` | complete; Java↔Rust trace replay verified |
+| 6 — Differential harness | `d8badde` | complete; full 1,260-case matrix green |
+| 7 — Performance and final verification | final commit | complete; benchmarks and verification recorded |

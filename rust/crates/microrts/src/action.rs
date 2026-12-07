@@ -491,7 +491,7 @@ impl Unit {
         utt: &UnitTypeTable,
         none_duration: i32,
     ) -> Vec<UnitAction> {
-        let mut actions = Vec::new();
+        let mut actions = Vec::with_capacity(16);
         let player = pgs.get_player(self.player).expect("unit with invalid player");
         let ut = &utt.unit_types[self.type_id];
 
@@ -671,28 +671,28 @@ impl Unit {
                     TERRAIN_WALL
                 };
 
-                if tup == TERRAIN_NONE && pgs.get_unit_at(self.x, self.y - 1).is_none() {
+                if tup == TERRAIN_NONE && uup.is_none() {
                     actions.push(UnitAction::with_unit_type(
                         TYPE_PRODUCE,
                         DIRECTION_UP,
                         *target_id,
                     ));
                 }
-                if tright == TERRAIN_NONE && pgs.get_unit_at(self.x + 1, self.y).is_none() {
+                if tright == TERRAIN_NONE && uright.is_none() {
                     actions.push(UnitAction::with_unit_type(
                         TYPE_PRODUCE,
                         DIRECTION_RIGHT,
                         *target_id,
                     ));
                 }
-                if tdown == TERRAIN_NONE && pgs.get_unit_at(self.x, self.y + 1).is_none() {
+                if tdown == TERRAIN_NONE && udown.is_none() {
                     actions.push(UnitAction::with_unit_type(
                         TYPE_PRODUCE,
                         DIRECTION_DOWN,
                         *target_id,
                     ));
                 }
-                if tleft == TERRAIN_NONE && pgs.get_unit_at(self.x - 1, self.y).is_none() {
+                if tleft == TERRAIN_NONE && uleft.is_none() {
                     actions.push(UnitAction::with_unit_type(
                         TYPE_PRODUCE,
                         DIRECTION_LEFT,
@@ -1136,8 +1136,8 @@ impl PlayerActionGenerator {
     }
 
     pub fn increment_current_choice(&mut self, start_position: usize) {
-        for i in 0..start_position {
-            self.current_choice[i] = 0;
+        for choice in self.current_choice.iter_mut().take(start_position) {
+            *choice = 0;
         }
         self.current_choice[start_position] += 1;
         if self.current_choice[start_position] >= self.choice_sizes[start_position] {
@@ -1233,14 +1233,13 @@ impl PlayerActionGenerator {
                 idx += 1;
             }
             let Some(i) = found else { return -1 };
-            let Some(pos) = self.choices[i]
+            // Java uses List.indexOf and stores -1 when the action is absent.
+            choice[idx] = self.choices[i]
                 .1
                 .iter()
                 .position(|candidate| candidate.java_eq(ua_action))
-            else {
-                return -1;
-            };
-            choice[idx] = pos as i32;
+                .map(|pos| pos as i32)
+                .unwrap_or(-1);
         }
         let mut index = 0i64;
         let mut multiplier = 1i64;

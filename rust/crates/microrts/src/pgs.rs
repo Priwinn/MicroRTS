@@ -596,7 +596,7 @@ mod tests {
     fn compressed_terrain_round_trip() {
         let mut pgs = PhysicalGameState::new(11, 1);
         for x in 0..11 {
-            pgs.set_terrain(x, 0, if x >= 3 && x < 10 { 1 } else { 0 });
+            pgs.set_terrain(x, 0, if (3..10).contains(&x) { 1 } else { 0 });
         }
         let compressed = pgs.compress_terrain();
         // The final run of one is omitted, exactly like Java.
