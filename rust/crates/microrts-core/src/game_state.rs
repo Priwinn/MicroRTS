@@ -38,6 +38,61 @@ pub struct GameState {
     observer: Option<i32>,
 }
 
+/// Reusable storage for feature-major vector observations.
+///
+/// Layout is `[feature][y][x]`, exactly like Java's `vectorObservation[player]`.
+/// Reusing a buffer avoids the per-call allocation that dominates observation
+/// extraction on large maps.
+#[derive(Clone, Debug, Default)]
+pub struct ObservationBuffer {
+    features: usize,
+    height: usize,
+    width: usize,
+    data: Vec<i32>,
+}
+
+impl ObservationBuffer {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    fn resize(&mut self, features: usize, height: usize, width: usize) {
+        if self.features == features && self.height == height && self.width == width {
+            return;
+        }
+        self.features = features;
+        self.height = height;
+        self.width = width;
+        self.data = vec![0; features * height * width];
+    }
+
+    pub fn shape(&self) -> (usize, usize, usize) {
+        (self.features, self.height, self.width)
+    }
+
+    pub fn as_slice(&self) -> &[i32] {
+        &self.data
+    }
+
+    pub fn get(&self, feature: usize, y: usize, x: usize) -> i32 {
+        self.data[(feature * self.height + y) * self.width + x]
+    }
+
+    /// Convert to the nested shape used by the legacy Java-facing API.
+    pub fn to_nested(&self) -> Vec<Vec<Vec<i32>>> {
+        (0..self.features)
+            .map(|feature| {
+                (0..self.height)
+                    .map(|y| {
+                        let start = (feature * self.height + y) * self.width;
+                        self.data[start..start + self.width].to_vec()
+                    })
+                    .collect()
+            })
+            .collect()
+    }
+}
+
 impl GameState {
     pub fn new(pgs: PhysicalGameState, utt: UnitTypeTable) -> Self {
         Self::with_shared_utt(pgs, Arc::new(utt))
@@ -99,6 +154,10 @@ impl GameState {
 
     pub fn get_time(&self) -> i32 {
         self.time
+    }
+
+    pub fn unit_cancelation_counter(&self) -> i32 {
+        self.unit_cancelation_counter
     }
 
     pub fn time(&self) -> i32 {
@@ -683,37 +742,57 @@ impl GameState {
     /// observable states produce the eight-map layout, including friendly and
     /// opponent visibility.
     pub fn get_vector_observation(&self, player: i32) -> Vec<Vec<Vec<i32>>> {
+        let mut buffer = ObservationBuffer::new();
+        self.fill_vector_observation(player, &mut buffer);
+        buffer.to_nested()
+    }
+
+    /// Reusable-buffer variant of [`GameState::get_vector_observation`].
+    ///
+    /// Java caches the observation array per state (`vectorObservation`). The
+    /// buffer plays the same role without requiring interior mutability: call
+    /// it repeatedly with the same `ObservationBuffer` to avoid allocations.
+    pub fn fill_vector_observation(&self, player: i32, buffer: &mut ObservationBuffer) {
         let width = self.pgs.get_width() as usize;
         let height = self.pgs.get_height() as usize;
         let feature_count = if self.observer.is_some() { 8 } else { 6 };
-        let mut observation = vec![vec![vec![0i32; width]; height]; feature_count];
+        buffer.resize(feature_count, height, width);
+        let data = &mut buffer.data;
+        // Features 0-4 are accumulated from units, feature 5 is fully
+        // overwritten with terrain, and partial-observation planes 6-7 are
+        // fully overwritten below. Only the accumulated planes need clearing.
+        data[..5 * height * width].fill(0);
+
         let mut friendly_units: Vec<(i32, i32, i32)> = Vec::new();
         let mut enemy_units: Vec<(i32, i32, i32)> = Vec::new();
+        let index = |feature: usize, y: usize, x: usize| (feature * height + y) * width + x;
 
         for unit in self.pgs.get_units() {
             let x = unit.x as usize;
             let y = unit.y as usize;
-            observation[0][y][x] = unit.hitpoints;
-            observation[1][y][x] = unit.resources;
+            data[index(0, y, x)] = unit.hitpoints;
+            data[index(1, y, x)] = unit.resources;
             if unit.player >= 0 {
-                observation[2][y][x] = ((unit.player + player) % 2) + 1;
-                let sight_radius = unit.unit_type(&self.utt).sight_radius;
+                data[index(2, y, x)] = ((unit.player + player) % 2) + 1;
+            }
+            let unit_type = unit.unit_type(&self.utt);
+            data[index(3, y, x)] = unit_type.id as i32 + 1;
+            if let Some(assignment) = self.unit_actions.get(&unit.id) {
+                data[index(4, y, x)] = assignment.action.action_type;
+            }
+            if self.observer.is_some() && unit.player >= 0 {
                 if unit.player == player {
-                    friendly_units.push((unit.x, unit.y, sight_radius));
+                    friendly_units.push((unit.x, unit.y, unit_type.sight_radius));
                 } else {
-                    enemy_units.push((unit.x, unit.y, sight_radius));
+                    enemy_units.push((unit.x, unit.y, unit_type.sight_radius));
                 }
             }
-            observation[3][y][x] = unit.unit_type(&self.utt).id as i32 + 1;
-            if let Some(assignment) = self.unit_actions.get(&unit.id) {
-                observation[4][y][x] = assignment.action.action_type;
-            }
         }
-        for (y, row) in observation[5].iter_mut().enumerate() {
-            for (x, value) in row.iter_mut().enumerate() {
-                *value = self.pgs.get_terrain(x as i32, y as i32);
-            }
-        }
+
+        let terrain = self.pgs.terrain();
+        let terrain_feature = 5 * height * width;
+        data[terrain_feature..terrain_feature + height * width]
+            .copy_from_slice(&terrain[..height * width]);
 
         if self.observer.is_some() {
             let friendly_visibility =
@@ -721,13 +800,11 @@ impl GameState {
             let enemy_visibility = calculate_visibility(&enemy_units, width as i32, height as i32);
             for y in 0..height {
                 for x in 0..width {
-                    observation[6][y][x] = friendly_visibility[y][x];
-                    observation[7][y][x] = enemy_visibility[y][x];
+                    data[index(6, y, x)] = friendly_visibility[y][x];
+                    data[index(7, y, x)] = enemy_visibility[y][x];
                 }
             }
         }
-
-        observation
     }
 
     pub fn to_xml(&self) -> String {

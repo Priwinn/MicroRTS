@@ -28,7 +28,7 @@ pub use action::{
     TYPE_ATTACK_LOCATION, TYPE_HARVEST, TYPE_MOVE, TYPE_NONE, TYPE_PRODUCE, TYPE_RETURN,
 };
 pub use error::{Error, Result};
-pub use game_state::{GameState, UnitActionAssignment};
+pub use game_state::{GameState, ObservationBuffer, UnitActionAssignment};
 pub use map::{PhysicalGameState, TERRAIN_NONE, TERRAIN_WALL};
 pub use player::Player;
 pub use player_action::{ActionEntry, PlayerAction};
