@@ -9,7 +9,11 @@ pub mod json;
 pub mod rng;
 pub mod units;
 pub mod pgs;
+pub mod action;
+pub mod state;
 
+pub use action::{PlayerAction, ResourceUsage, UnitAction};
 pub use error::{Error, Result};
 pub use pgs::PhysicalGameState;
+pub use state::{GameState, UnitActionAssignment};
 pub use units::{Player, Unit, UnitType, UnitTypeTable};

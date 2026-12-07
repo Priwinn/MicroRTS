@@ -105,6 +105,7 @@ pub fn next_unit_slot() -> u64 {
 // damage and conflict resolution, matching the Java call sites.
 static DAMAGE_RNG: Mutex<Option<JavaRandom>> = Mutex::new(None);
 static CONFLICT_RNG: Mutex<Option<JavaRandom>> = Mutex::new(None);
+static GENERATOR_RNG: Mutex<Option<JavaRandom>> = Mutex::new(None);
 
 fn with_rng<T>(slot: &Mutex<Option<JavaRandom>>, f: impl FnOnce(&mut JavaRandom) -> T) -> T {
     let mut guard = slot.lock().unwrap_or_else(|p| p.into_inner());
@@ -135,10 +136,26 @@ pub fn set_conflict_seed(seed: i64) {
     *CONFLICT_RNG.lock().unwrap_or_else(|p| p.into_inner()) = Some(JavaRandom::new(seed));
 }
 
+/// Random integer used by `PlayerActionGenerator.randomizeOrder` and
+/// `getRandom`. Java uses a separate static `Random` there.
+pub fn generator_next_int(bound: i32) -> i32 {
+    with_rng(&GENERATOR_RNG, |r| r.next_int(bound))
+}
+
+pub fn set_generator_seed(seed: i64) {
+    *GENERATOR_RNG.lock().unwrap_or_else(|p| p.into_inner()) = Some(JavaRandom::new(seed));
+}
+
 /// Sets both engine seeds, as a test harness would after constructing a JVM.
 pub fn set_engine_seeds(damage_seed: i64, conflict_seed: i64) {
     set_damage_seed(damage_seed);
     set_conflict_seed(conflict_seed);
+}
+
+pub fn set_all_seeds(seed: i64) {
+    set_damage_seed(seed);
+    set_conflict_seed(seed);
+    set_generator_seed(seed);
 }
 
 #[cfg(test)]
