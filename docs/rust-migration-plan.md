@@ -660,4 +660,4 @@ The `lib/bots/*.jar` files are third-party; do not redistribute them with the Ru
 Do not add `rand` to the core for simulation; implement `JavaRandom` so nondeterministic modes can match Java when seeded. `rand` can be used for test data generation outside the engine.
 
 ## Note on DeepSeek versions
-Opencode DeepSeek V4.1 Flash Free was used for plan generation and implementation up to around the end of phase 3, from then  
+Opencode DeepSeek V4.1 Flash Free was used for plan generation and implementation up to around the end of phase 3, from then DeepSeek V4.1 Flash 1017
