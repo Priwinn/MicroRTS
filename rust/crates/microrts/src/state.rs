@@ -604,6 +604,128 @@ impl GameState {
         }
     }
 
+    pub fn to_xml(&self, include_constants: bool, compress_terrain: bool) -> String {
+        let mut w = crate::xml::XmlWriter::new();
+        self.write_xml(&mut w, include_constants, compress_terrain);
+        w.into_string()
+    }
+
+    pub fn write_xml(
+        &self,
+        w: &mut crate::xml::XmlWriter,
+        include_constants: bool,
+        compress_terrain: bool,
+    ) {
+        w.open_attrs(
+            "rts.GameState",
+            &format!("time=\"{}\"", self.time),
+        );
+        self.pgs
+            .write_xml(w, &self.utt, include_constants, compress_terrain);
+        w.open("actions");
+        for a in &self.unit_actions {
+            let unit_id = self
+                .pgs
+                .get_unit_by_slot(a.slot)
+                .map(|u| u.id)
+                .unwrap_or(0);
+            w.open_attrs(
+                "unitAction",
+                &format!("ID=\"{}\" time=\"{}\"", unit_id, a.time),
+            );
+            a.action.to_xml_named(w, &self.utt);
+            w.close("unitAction");
+        }
+        w.close("actions");
+        w.close("rts.GameState");
+    }
+
+    pub fn to_json(&self, include_constants: bool, compress_terrain: bool) -> String {
+        let mut s = String::new();
+        s.push_str("{\"time\":");
+        s.push_str(&self.time.to_string());
+        s.push_str(",\"pgs\":");
+        self.pgs
+            .write_json(&mut s, &self.utt, include_constants, compress_terrain);
+        s.push_str(",\"actions\":[");
+        for (i, a) in self.unit_actions.iter().enumerate() {
+            if i > 0 {
+                s.push(',');
+            }
+            let unit_id = self
+                .pgs
+                .get_unit_by_slot(a.slot)
+                .map(|u| u.id)
+                .unwrap_or(0);
+            s.push_str("{\"ID\":");
+            s.push_str(&unit_id.to_string());
+            s.push_str(", \"time\":");
+            s.push_str(&a.time.to_string());
+            s.push_str(", \"action\":");
+            a.action.to_json(&mut s, &self.utt);
+            s.push('}');
+        }
+        s.push_str("]}");
+        s
+    }
+
+    pub fn from_xml_str(s: &str, utt: &UnitTypeTable) -> Result<Self> {
+        let doc = crate::xml::parse(s)?;
+        Self::from_xml_node(crate::xml::root(&doc), utt)
+    }
+
+    pub fn from_xml_node(
+        n: roxmltree::Node<'_, '_>,
+        utt: &UnitTypeTable,
+    ) -> Result<Self> {
+        let pgs_node = crate::xml::req_child(n, "rts.PhysicalGameState")?;
+        let pgs = PhysicalGameState::from_xml_node(pgs_node, utt)?;
+        let mut gs = GameState::new(pgs, utt.clone());
+        gs.time = crate::xml::attr_i32(n, "time")?;
+        let actions_node = crate::xml::req_child(n, "actions")?;
+        for action_node in crate::xml::element_children(actions_node) {
+            let id = crate::xml::attr_i64(action_node, "ID")? as u64;
+            let time = crate::xml::attr_i32(action_node, "time")?;
+            let ua_node = crate::xml::req_child(action_node, "UnitAction")?;
+            let action = UnitAction::from_xml_node(ua_node, utt)?;
+            let unit = gs
+                .get_unit(id)
+                .ok_or_else(|| Error::Invalid(format!("unknown unit ID {id}")))?
+                .clone();
+            gs.put_assignment(UnitActionAssignment::new(unit.slot, action, time));
+        }
+        Ok(gs)
+    }
+
+    pub fn from_json_value(v: &serde_json::Value, utt: &UnitTypeTable) -> Result<Self> {
+        let pgs_value = v
+            .get("pgs")
+            .ok_or_else(|| Error::Json("missing pgs".to_string()))?;
+        let pgs = PhysicalGameState::from_json_value(pgs_value, utt)?;
+        let mut gs = GameState::new(pgs, utt.clone());
+        gs.time = crate::json::get_i32(v, "time", 0)?;
+        let actions = crate::json::get_array(v, "actions")?;
+        for item in actions {
+            let id = crate::json::get_i64(item, "ID", -1)? as u64;
+            let time = crate::json::get_i32(item, "time", 0)?;
+            let action_value = item
+                .get("action")
+                .ok_or_else(|| Error::Json("missing action".to_string()))?;
+            let action = UnitAction::from_json_value(action_value, utt)?;
+            let unit = gs
+                .get_unit(id)
+                .ok_or_else(|| Error::Invalid(format!("unknown unit ID {id}")))?
+                .clone();
+            gs.put_assignment(UnitActionAssignment::new(unit.slot, action, time));
+        }
+        Ok(gs)
+    }
+
+    pub fn from_json_str(s: &str, utt: &UnitTypeTable) -> Result<Self> {
+        let v = crate::json::parse(s)?;
+        Self::from_json_value(&v, utt)
+    }
+
     /// Java's `GameState.equals(Object)`.
     pub fn equals(&self, other: &GameState) -> bool {
         if self.time != other.time {

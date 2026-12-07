@@ -1193,12 +1193,17 @@ impl PlayerActionGenerator {
     }
 
     pub fn get_random(&self) -> PlayerAction {
+        let mut state = rng::generator_rng_copy();
+        self.get_random_with(&mut state)
+    }
+
+    pub fn get_random_with(&self, random: &mut crate::rng::JavaRandom) -> PlayerAction {
         let mut pa = PlayerAction::new();
         pa.set_resource_usage(self.base_ru.clone());
         for (unit, choices) in &self.choices {
             let mut l = choices.clone();
             loop {
-                let idx = rng::generator_next_int(l.len() as i32) as usize;
+                let idx = random.next_int(l.len() as i32) as usize;
                 let ua = l.remove(idx);
                 let r2 = ua.resource_usage(unit, &self.physical_game_state, &self.utt);
                 if pa

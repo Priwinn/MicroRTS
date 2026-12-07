@@ -146,6 +146,12 @@ pub fn set_generator_seed(seed: i64) {
     *GENERATOR_RNG.lock().unwrap_or_else(|p| p.into_inner()) = Some(JavaRandom::new(seed));
 }
 
+/// Returns a copy of the current generator RNG state. Used by callers that need
+/// an independently seeded generator (for example each `RandomAI` instance).
+pub fn generator_rng_copy() -> JavaRandom {
+    with_rng(&GENERATOR_RNG, |r| r.clone())
+}
+
 /// Sets both engine seeds, as a test harness would after constructing a JVM.
 pub fn set_engine_seeds(damage_seed: i64, conflict_seed: i64) {
     set_damage_seed(damage_seed);
