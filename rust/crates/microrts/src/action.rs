@@ -189,12 +189,15 @@ impl UnitAction {
     /// Executes the action on a unit that has already been detached from `pgs`.
     /// The caller reinserts the unit afterwards; this avoids aliasing while
     /// preserving Java's behavior for actions that inspect the map.
+    /// Returns the index of a unit removed from `pgs`, if any. The caller uses it
+    /// to reinsert a detached source unit at the correct list position.
     pub fn execute_on(
         &self,
         unit: &mut Unit,
         pgs: &mut PhysicalGameState,
         utt: &UnitTypeTable,
-    ) -> Result<()> {
+    ) -> Result<Option<usize>> {
+        let mut removed_index = None;
         match self.action_type {
             TYPE_NONE => {}
             TYPE_MOVE => match self.parameter {
@@ -217,6 +220,7 @@ impl UnitAction {
                     pgs.units[target_index].hitpoints -= damage;
                     if pgs.units[target_index].hitpoints <= 0 {
                         pgs.remove_unit(target_slot);
+                        removed_index = Some(target_index);
                     }
                 }
             }
@@ -239,6 +243,7 @@ impl UnitAction {
                             pgs.units[target_index].resources -= amount;
                             if pgs.units[target_index].resources <= 0 {
                                 pgs.remove_unit(target_slot);
+                                removed_index = Some(target_index);
                             }
                             unit.resources = amount;
                         }
@@ -300,7 +305,7 @@ impl UnitAction {
             }
             _ => {}
         }
-        Ok(())
+        Ok(removed_index)
     }
 
     pub fn to_xml_named(&self, w: &mut XmlWriter, utt: &UnitTypeTable) {
