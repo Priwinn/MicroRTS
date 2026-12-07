@@ -613,17 +613,19 @@ impl UnitTypeTable {
             let unit_object = value
                 .as_object()
                 .ok_or_else(|| Error::Json("unit type must be an object".to_string()))?;
-            let mut stub = UnitType::default();
-            stub.id = unit_object
-                .get("ID")
-                .and_then(Value::as_i64)
-                .map(|value| value as usize)
-                .unwrap_or(usize::MAX);
-            stub.name = unit_object
-                .get("name")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_string();
+            let stub = UnitType {
+                id: unit_object
+                    .get("ID")
+                    .and_then(Value::as_i64)
+                    .map(|value| value as usize)
+                    .unwrap_or(usize::MAX),
+                name: unit_object
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string(),
+                ..UnitType::default()
+            };
             let index = table.unit_types.len();
             if !name_to_index.contains_key(&stub.name) {
                 name_to_index.insert(stub.name.clone(), index);

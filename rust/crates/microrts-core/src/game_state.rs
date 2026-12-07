@@ -33,6 +33,9 @@ pub struct GameState {
     unit_cancelation_counter: i32,
     damage_rng: JavaRandom,
     conflict_rng: JavaRandom,
+    /// `None` for a fully observable state; `Some(player)` for a
+    /// `PartiallyObservableGameState` observer.
+    observer: Option<i32>,
 }
 
 impl GameState {
@@ -49,7 +52,37 @@ impl GameState {
             unit_cancelation_counter: 0,
             damage_rng: JavaRandom::new(0),
             conflict_rng: JavaRandom::new(0),
+            observer: None,
         }
+    }
+
+    /// Create a partially observable view for `observer`.
+    ///
+    /// Mirrors `PartiallyObservableGameState`: the state is cloned, then
+    /// units owned by another player are removed unless a friendly unit can
+    /// see their cell.
+    pub fn new_partially_observable(gs: &GameState, observer: i32) -> GameState {
+        let mut state = gs.clone_state();
+        state.observer = Some(observer);
+        let to_delete: Vec<i64> = state
+            .pgs
+            .get_units()
+            .iter()
+            .filter(|unit| unit.player != observer && !state.observable(unit.x, unit.y))
+            .map(|unit| unit.id)
+            .collect();
+        for id in to_delete {
+            state.remove_unit(id);
+        }
+        state
+    }
+
+    pub fn is_partially_observable(&self) -> bool {
+        self.observer.is_some()
+    }
+
+    pub fn observer(&self) -> Option<i32> {
+        self.observer
     }
 
     pub fn with_seeds(
@@ -171,8 +204,21 @@ impl GameState {
             .any(|unit| unit.player == player_id && !self.unit_actions.contains_key(&unit.id))
     }
 
-    pub fn observable(&self, _x: i32, _y: i32) -> bool {
-        true
+    pub fn observable(&self, x: i32, y: i32) -> bool {
+        let Some(observer) = self.observer else {
+            return true;
+        };
+        for unit in self.pgs.get_units() {
+            if unit.player == observer {
+                let unit_type = unit.unit_type(&self.utt);
+                let dx = unit.x - x;
+                let dy = unit.y - y;
+                if dx * dx + dy * dy <= unit_type.sight_radius * unit_type.sight_radius {
+                    return true;
+                }
+            }
+        }
+        false
     }
 
     pub fn free(&self, x: i32, y: i32) -> bool {
@@ -481,6 +527,7 @@ impl GameState {
             unit_cancelation_counter: self.unit_cancelation_counter,
             damage_rng: self.damage_rng.clone(),
             conflict_rng: self.conflict_rng.clone(),
+            observer: self.observer,
         };
         state.issue(player_action);
         state
@@ -630,11 +677,18 @@ impl GameState {
             .consistent_with(&reserved, self)
     }
 
-    /// Fully observable vector observation: `[feature][y][x]`.
+    /// Vector observation: `[feature][y][x]`.
+    ///
+    /// Fully observable states produce the six Java feature maps. Partially
+    /// observable states produce the eight-map layout, including friendly and
+    /// opponent visibility.
     pub fn get_vector_observation(&self, player: i32) -> Vec<Vec<Vec<i32>>> {
         let width = self.pgs.get_width() as usize;
         let height = self.pgs.get_height() as usize;
-        let mut observation = vec![vec![vec![0i32; width]; height]; 6];
+        let feature_count = if self.observer.is_some() { 8 } else { 6 };
+        let mut observation = vec![vec![vec![0i32; width]; height]; feature_count];
+        let mut friendly_units: Vec<(i32, i32, i32)> = Vec::new();
+        let mut enemy_units: Vec<(i32, i32, i32)> = Vec::new();
 
         for unit in self.pgs.get_units() {
             let x = unit.x as usize;
@@ -643,22 +697,36 @@ impl GameState {
             observation[1][y][x] = unit.resources;
             if unit.player >= 0 {
                 observation[2][y][x] = ((unit.player + player) % 2) + 1;
+                let sight_radius = unit.unit_type(&self.utt).sight_radius;
+                if unit.player == player {
+                    friendly_units.push((unit.x, unit.y, sight_radius));
+                } else {
+                    enemy_units.push((unit.x, unit.y, sight_radius));
+                }
             }
-            observation[3][y][x] = self
-                .utt
-                .get_unit_type(unit.unit_type)
-                .expect("unknown unit type")
-                .id as i32
-                + 1;
+            observation[3][y][x] = unit.unit_type(&self.utt).id as i32 + 1;
             if let Some(assignment) = self.unit_actions.get(&unit.id) {
                 observation[4][y][x] = assignment.action.action_type;
             }
         }
-        for y in 0..height {
-            for x in 0..width {
-                observation[5][y][x] = self.pgs.get_terrain(x as i32, y as i32);
+        for (y, row) in observation[5].iter_mut().enumerate() {
+            for (x, value) in row.iter_mut().enumerate() {
+                *value = self.pgs.get_terrain(x as i32, y as i32);
             }
         }
+
+        if self.observer.is_some() {
+            let friendly_visibility =
+                calculate_visibility(&friendly_units, width as i32, height as i32);
+            let enemy_visibility = calculate_visibility(&enemy_units, width as i32, height as i32);
+            for y in 0..height {
+                for x in 0..width {
+                    observation[6][y][x] = friendly_visibility[y][x];
+                    observation[7][y][x] = enemy_visibility[y][x];
+                }
+            }
+        }
+
         observation
     }
 
@@ -771,4 +839,27 @@ impl GameState {
         }
         Ok(state)
     }
+}
+
+/// Visibility raster used by the partial-observation feature maps.
+fn calculate_visibility(units: &[(i32, i32, i32)], width: i32, height: i32) -> Vec<Vec<i32>> {
+    let mut visibility = vec![vec![0i32; width.max(0) as usize]; height.max(0) as usize];
+    for &(ux, uy, sight_radius) in units {
+        let sight_radius_squared = sight_radius * sight_radius;
+        for dy in -sight_radius..=sight_radius {
+            for dx in -sight_radius..=sight_radius {
+                let x = ux + dx;
+                let y = uy + dy;
+                if x >= 0
+                    && x < width
+                    && y >= 0
+                    && y < height
+                    && dx * dx + dy * dy <= sight_radius_squared
+                {
+                    visibility[y as usize][x as usize] = 1;
+                }
+            }
+        }
+    }
+    visibility
 }

@@ -13,8 +13,10 @@ pub mod game_state;
 pub mod map;
 pub mod player;
 pub mod player_action;
+pub mod player_action_generator;
 pub mod random;
 pub mod resource_usage;
+pub mod reward;
 pub mod trace;
 pub mod unit;
 pub mod unit_type;
@@ -30,8 +32,14 @@ pub use game_state::{GameState, UnitActionAssignment};
 pub use map::{PhysicalGameState, TERRAIN_NONE, TERRAIN_WALL};
 pub use player::Player;
 pub use player_action::{ActionEntry, PlayerAction};
+pub use player_action_generator::PlayerActionGenerator;
 pub use random::JavaRandom;
 pub use resource_usage::ResourceUsage;
+pub use reward::{
+    AttackRewardFunction, CloserToEnemyBaseRewardFunction, CloserToEnemyUnitRewardFunction,
+    ProduceBuildingRewardFunction, ProduceCombatUnitRewardFunction, ProduceWorkerRewardFunction,
+    ResourceGatherRewardFunction, RewardFunction, RewardFunctionInterface, WinLossRewardFunction,
+};
 pub use trace::{Trace, TraceAction, TraceEntry};
 pub use unit::Unit;
 pub use unit_type::{

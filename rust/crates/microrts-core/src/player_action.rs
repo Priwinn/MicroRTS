@@ -177,6 +177,50 @@ impl PlayerAction {
         )
     }
 
+    /// Build a full player action from the RL vector-action layout.
+    ///
+    /// Mirrors `PlayerAction.fromVectorAction`: the `[0]` slot identifies the
+    /// unit by flat cell index, busy units and units of other players are
+    /// silently skipped, and resource-inconsistent actions are dropped.
+    pub fn from_vector_actions(
+        actions: &[[i32; 9]],
+        gs: &GameState,
+        utt: &UnitTypeTable,
+        current_player: i32,
+        max_attack_radius: i32,
+    ) -> Self {
+        let pgs = gs.get_physical_game_state();
+        let mut base_ru = ResourceUsage::new();
+        for unit in pgs.get_units() {
+            if let Some(assignment) = gs.get_action_assignment(unit.id) {
+                let usage = assignment.action.resource_usage(unit, pgs, utt);
+                base_ru.merge(&usage);
+            }
+        }
+
+        let mut player_action = PlayerAction::new();
+        player_action.set_resource_usage(base_ru);
+
+        for action in actions {
+            let x = action[0] % pgs.get_width();
+            let y = action[0] / pgs.get_width();
+            let Some(unit) = pgs.get_unit_at(x, y) else {
+                continue;
+            };
+            if unit.player != current_player || gs.has_assignment(unit.id) {
+                continue;
+            }
+            let unit_action =
+                UnitAction::from_vector_action(action, utt, gs, unit, max_attack_radius);
+            let usage = unit_action.resource_usage(unit, pgs, utt);
+            if usage.consistent_with(player_action.get_resource_usage(), gs) {
+                player_action.get_resource_usage_mut().merge(&usage);
+                player_action.add_unit_action(unit, unit_action);
+            }
+        }
+        player_action
+    }
+
     pub fn from_xml_node(node: &XmlNode, gs: &GameState, utt: &UnitTypeTable) -> Result<Self> {
         let mut player_action = PlayerAction::new();
         for action_node in node.children_named("action") {

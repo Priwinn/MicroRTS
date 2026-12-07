@@ -133,7 +133,7 @@ fn collect_attrs(e: &quick_xml::events::BytesStart<'_>, node: &mut XmlNode) -> R
     Ok(())
 }
 
-fn attach_node(stack: &mut Vec<XmlNode>, root: &mut Option<XmlNode>, node: XmlNode) {
+fn attach_node(stack: &mut [XmlNode], root: &mut Option<XmlNode>, node: XmlNode) {
     if let Some(parent) = stack.last_mut() {
         parent.children.push(node);
     } else if root.is_none() {

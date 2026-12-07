@@ -351,9 +351,9 @@ impl PhysicalGameState {
         let width = self.width.max(0) as usize;
         let height = self.height.max(0) as usize;
         let mut free = vec![vec![false; height]; width];
-        for x in 0..width {
-            for y in 0..height {
-                free[x][y] = self.get_terrain(x as i32, y as i32) == TERRAIN_NONE;
+        for (x, column) in free.iter_mut().enumerate() {
+            for (y, value) in column.iter_mut().enumerate() {
+                *value = self.get_terrain(x as i32, y as i32) == TERRAIN_NONE;
             }
         }
         for unit in &self.units {
@@ -550,8 +550,8 @@ pub fn get_terrain_from_unknown_string(
         )));
     }
     let mut terrain = Vec::with_capacity(size);
-    for i in 0..size {
-        let digit = chars[i]
+    for character in chars.iter().take(size) {
+        let digit = character
             .to_digit(10)
             .ok_or_else(|| Error::Invalid("invalid terrain character".to_string()))?;
         terrain.push(digit as i32);

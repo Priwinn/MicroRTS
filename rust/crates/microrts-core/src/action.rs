@@ -809,3 +809,107 @@ impl Unit {
 pub fn unit_type_of<'a>(unit: &Unit, utt: &'a UnitTypeTable) -> &'a UnitType {
     unit.unit_type(utt)
 }
+
+impl UnitAction {
+    /// Decode the vector action layout used by the RL clients.
+    ///
+    /// `action` is `[location, type, move_dir, harvest_dir, return_dir,
+    /// produce_dir, produce_type, attack_index, frameskip]`. The `location`
+    /// and `frameskip` slots are ignored here, exactly like Java.
+    pub fn from_vector_action(
+        action: &[i32],
+        utt: &UnitTypeTable,
+        _gs: &GameState,
+        unit: &Unit,
+        max_attack_range: i32,
+    ) -> Self {
+        let action_type = action[1];
+        let mut result = UnitAction::new(action_type);
+        let center_coordinate = max_attack_range / 2;
+        match action_type {
+            TYPE_NONE => {}
+            TYPE_MOVE => result.parameter = action[2],
+            TYPE_HARVEST => result.parameter = action[3],
+            TYPE_RETURN => result.parameter = action[4],
+            TYPE_PRODUCE => {
+                result.parameter = action[5];
+                let index = action[6];
+                assert!(index >= 0, "negative unit type index in vector action");
+                utt.get_unit_type(index as usize)
+                    .expect("unknown unit type index in vector action");
+                result.unit_type = Some(index as usize);
+            }
+            TYPE_ATTACK_LOCATION => {
+                let relative_x = action[7] % max_attack_range - center_coordinate;
+                let relative_y = action[7] / max_attack_range - center_coordinate;
+                result.x = unit.x + relative_x;
+                result.y = unit.y + relative_y;
+            }
+            _ => {}
+        }
+        result
+    }
+
+    /// Fill the flat action mask layout used by `JNIGridnetClient`.
+    ///
+    /// The `produce` slot uses the unit type's `ID` field, while the number of
+    /// produce slots is the unit-type count. This mismatch is intentional and
+    /// matters for XML unit type tables whose IDs are not list indices.
+    pub fn get_valid_action_array(
+        unit: &Unit,
+        gs: &GameState,
+        utt: &UnitTypeTable,
+        mask: &mut [i32],
+        max_attack_range: i32,
+        idx_offset: usize,
+    ) {
+        let actions = unit.get_unit_actions(gs);
+        let center_coordinate = max_attack_range / 2;
+        let num_unit_types = utt.get_unit_types().len();
+        for action in &actions {
+            mask[idx_offset + action.action_type as usize] = 1;
+            match action.action_type {
+                TYPE_NONE => {}
+                TYPE_MOVE => {
+                    mask[idx_offset + NUMBER_OF_ACTION_TYPES + action.parameter as usize] = 1;
+                }
+                TYPE_HARVEST => {
+                    mask[idx_offset + NUMBER_OF_ACTION_TYPES + 4 + action.parameter as usize] = 1;
+                }
+                TYPE_RETURN => {
+                    mask[idx_offset + NUMBER_OF_ACTION_TYPES + 4 + 4 + action.parameter as usize] =
+                        1;
+                }
+                TYPE_PRODUCE => {
+                    mask[idx_offset
+                        + NUMBER_OF_ACTION_TYPES
+                        + 4
+                        + 4
+                        + 4
+                        + action.parameter as usize] = 1;
+                    let unit_type_id = action
+                        .unit_type
+                        .and_then(|index| utt.get_unit_type(index))
+                        .expect("produce action without a unit type")
+                        .id;
+                    mask[idx_offset + NUMBER_OF_ACTION_TYPES + 4 + 4 + 4 + 4 + unit_type_id] = 1;
+                }
+                TYPE_ATTACK_LOCATION => {
+                    let relative_x = action.x - unit.x;
+                    let relative_y = action.y - unit.y;
+                    mask[idx_offset
+                        + NUMBER_OF_ACTION_TYPES
+                        + 4
+                        + 4
+                        + 4
+                        + 4
+                        + num_unit_types
+                        + ((center_coordinate + relative_y) * max_attack_range
+                            + (center_coordinate + relative_x))
+                            as usize] = 1;
+                }
+                _ => {}
+            }
+        }
+    }
+}
