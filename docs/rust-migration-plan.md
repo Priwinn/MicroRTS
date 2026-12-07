@@ -5,6 +5,15 @@
 **Reference snapshot:** `72f2fd9` (current `master`, 2026-12-07)
 **License:** GPLv3 (see [Licensing](#12-licensing-and-distribution))
 
+> **Implementation status (2026-12):** the headless core and format layer are
+> ported in `rust/`, and the semantic gate is green: 140/140 maps, 280/280
+> traces with exact snapshots, Java differential fixtures for action
+> generation, observations/masks, rewards, conflict policies, RNG and JSON
+> UTTs, plus deterministic cross-play digests. See `docs/equivalence.md` for
+> the evidence and `docs/benchmarks.md` for measured Java-vs-Rust numbers.
+> Bindings (`microrts-ffi`, `microrts-py`) and ported AI policies remain out
+> of scope for the core migration.
+
 ---
 
 ## 1. Executive summary
@@ -649,3 +658,6 @@ The `lib/bots/*.jar` files are third-party; do not redistribute them with the Ru
 | `dhat` / `heaptrack` | Allocation profiling |
 
 Do not add `rand` to the core for simulation; implement `JavaRandom` so nondeterministic modes can match Java when seeded. `rand` can be used for test data generation outside the engine.
+
+## Note on DeepSeek versions
+Opencode DeepSeek V4.1 Flash Free was used for plan generation and implementation up to around the end of phase 3, from then  

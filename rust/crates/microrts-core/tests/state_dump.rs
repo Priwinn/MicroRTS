@@ -4,7 +4,7 @@
 use microrts_core::{GameState, PhysicalGameState, PlayerAction, UnitAction, UnitTypeTable};
 use std::path::PathBuf;
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 struct Observation {
     features: usize,
     height: usize,
@@ -13,7 +13,7 @@ struct Observation {
     values: Vec<Vec<Vec<i32>>>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 struct StateCase {
     map: String,
     max_attack_range: i32,
@@ -25,21 +25,6 @@ struct StateCase {
     vec_player_actions: [Vec<(i64, i32)>; 2],
 }
 
-impl Default for StateCase {
-    fn default() -> Self {
-        Self {
-            map: String::new(),
-            max_attack_range: 0,
-            full: [None, None],
-            partial: [None, None],
-            po_units: [Vec::new(), Vec::new()],
-            po_observable: [Vec::new(), Vec::new()],
-            masks: [Vec::new(), Vec::new()],
-            vec_player_actions: [Vec::new(), Vec::new()],
-        }
-    }
-}
-
 fn parse_observation(
     lines: &[&str],
     start: &mut usize,
@@ -49,14 +34,14 @@ fn parse_observation(
     width: usize,
 ) -> Observation {
     let mut values = vec![vec![vec![0i32; width]; height]; features];
-    for feature in 0..features {
-        for y in 0..height {
+    for plane in values.iter_mut() {
+        for row in plane.iter_mut() {
             let line = lines[*start];
             *start += 1;
             let mut parts = line.split_whitespace();
             assert_eq!(parts.next(), Some(tag), "observation row tag");
-            for x in 0..width {
-                values[feature][y][x] = parts.next().unwrap().parse().unwrap();
+            for cell in row.iter_mut() {
+                *cell = parts.next().unwrap().parse().unwrap();
             }
             assert!(parts.next().is_none(), "extra observation values");
         }
@@ -166,11 +151,11 @@ fn assert_observation(actual: &[Vec<Vec<i32>>], expected: &Observation, context:
     assert_eq!(actual.len(), expected.features, "{context}: feature count");
     assert_eq!(actual[0].len(), expected.height, "{context}: height");
     assert_eq!(actual[0][0].len(), expected.width, "{context}: width");
-    for feature in 0..expected.features {
-        for y in 0..expected.height {
-            for x in 0..expected.width {
+    for (feature, plane) in expected.values.iter().enumerate() {
+        for (y, row) in plane.iter().enumerate() {
+            for (x, value) in row.iter().enumerate() {
                 assert_eq!(
-                    actual[feature][y][x], expected.values[feature][y][x],
+                    actual[feature][y][x], *value,
                     "{context}: feature {feature} at ({x}, {y})"
                 );
             }

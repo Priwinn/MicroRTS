@@ -10,9 +10,11 @@ use microrts_core::{
 };
 use std::path::PathBuf;
 
+type FixtureActionEntry = (i64, i32, i32, i32, i32, i32);
+
 #[derive(Debug)]
 struct FixtureAction {
-    entries: Vec<(i64, i32, i32, i32, i32, i32)>,
+    entries: Vec<FixtureActionEntry>,
     index: i64,
 }
 
@@ -42,7 +44,7 @@ fn repository_root() -> PathBuf {
 fn parse_fixture(text: &str) -> Vec<Case> {
     let mut cases = Vec::new();
     let mut current: Option<Case> = None;
-    let mut pending_action: Option<Vec<(i64, i32, i32, i32, i32, i32)>> = None;
+    let mut pending_action: Option<Vec<FixtureActionEntry>> = None;
 
     for line in text.lines() {
         if line.trim().is_empty() {
@@ -150,7 +152,7 @@ fn action_signature(
 
 fn assert_player_action(
     action: &PlayerAction,
-    expected: &[(i64, i32, i32, i32, i32, i32)],
+    expected: &[FixtureActionEntry],
     utt: &UnitTypeTable,
 ) {
     assert_eq!(action.actions.len(), expected.len(), "action entry count");
