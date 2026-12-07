@@ -340,4 +340,4 @@ Optimization order, driven by measurements:
 | 4 — Observations | `175ed48` | complete; full/partial tensors match |
 | 5 — Serialization, traces, runner | `cb1d8d9` | complete; Java↔Rust trace replay verified |
 | 6 — Differential harness | `d8badde` | complete; full 1,260-case matrix green |
-| 7 — Performance and final verification | final commit | complete; benchmarks and verification recorded |
+| 7 — Performance and final verification | `10f56ac` | complete; benchmarks and verification recorded |
