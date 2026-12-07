@@ -1,0 +1,18 @@
+[package]
+name = "microrts"
+version = "0.1.0"
+edition = "2021"
+description = "Rust port of the microRTS simulation core"
+license = "MIT"
+
+[dependencies]
+roxmltree = "0.20"
+serde_json = "1"
+
+[[bin]]
+name = "microrts"
+path = "src/bin/microrts.rs"
+
+[[bin]]
+name = "microrts-bench"
+path = "src/bin/benchmark.rs"
