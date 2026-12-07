@@ -11,6 +11,7 @@ pub mod units;
 pub mod pgs;
 pub mod action;
 pub mod state;
+pub mod observation;
 
 pub use action::{PlayerAction, ResourceUsage, UnitAction};
 pub use error::{Error, Result};
