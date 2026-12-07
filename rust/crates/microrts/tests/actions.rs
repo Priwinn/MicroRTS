@@ -2,8 +2,9 @@ use microrts::action::{
     DIRECTION_DOWN, DIRECTION_LEFT, DIRECTION_RIGHT, DIRECTION_UP, TYPE_ATTACK_LOCATION,
     TYPE_HARVEST, TYPE_MOVE, TYPE_NONE, TYPE_PRODUCE, TYPE_RETURN,
 };
+use microrts::action::PlayerActionGenerator;
 use microrts::units::{Unit, UnitTypeTable, VERSION_ORIGINAL};
-use microrts::{PhysicalGameState, Player, UnitAction};
+use microrts::{GameState, PhysicalGameState, Player, UnitAction};
 use std::path::Path;
 
 fn repo(path: &str) -> String {
@@ -57,6 +58,30 @@ fn legal_actions_match_java_order() {
             (TYPE_NONE, 10, None),
         ]
     );
+}
+
+#[test]
+fn player_action_generator_matches_java_order() {
+    let (pgs, utt) = load_bases_workers();
+    let gs = GameState::new(pgs, utt);
+    let mut pag = PlayerActionGenerator::new(&gs, 0, 10).expect("generator");
+    assert_eq!(pag.get_size(), 28);
+    let first = pag.get_next_action(None).expect("first action");
+    assert_eq!(first.actions.len(), 2);
+    let (u0, a0) = &first.actions[0];
+    let (u1, a1) = &first.actions[1];
+    assert_eq!(u0.id, 8);
+    assert_eq!(a0.action_type, TYPE_PRODUCE);
+    assert_eq!(a0.parameter, DIRECTION_UP);
+    assert_eq!(
+        first.actions[0].0.type_id,
+        3,
+        "worker unit type in the first pair"
+    );
+    assert_eq!(a0.unit_type, Some(2));
+    assert_eq!(u1.id, 6);
+    assert_eq!(a1.action_type, TYPE_NONE);
+    assert_eq!(first.r.resources_used[0], 5);
 }
 
 #[test]
@@ -177,6 +202,20 @@ fn resource_usage_matches_java() {
     assert_eq!(ru.positions_used, vec![3 + 2 * 5]);
     assert_eq!(ru.resources_used[0], 1);
     assert_eq!(ru.resources_used[1], 0);
+}
+
+#[test]
+fn player_action_from_vector_action() {
+    let (mut pgs, utt) = simple_state();
+    let u = worker(0, 2, 2);
+    pgs.add_unit(u.clone()).unwrap();
+    let gs = GameState::new(pgs, utt.clone());
+    let vector = vec![vec![12, TYPE_MOVE, DIRECTION_UP, 0, 0, 0, 0, 0]];
+    let pa = microrts::PlayerAction::from_vector_action(&vector, &gs, &utt, 0, 3);
+    assert_eq!(pa.actions.len(), 1);
+    assert_eq!(pa.actions[0].0.slot, u.slot);
+    assert_eq!(pa.actions[0].1.action_type, TYPE_MOVE);
+    assert_eq!(pa.actions[0].1.parameter, DIRECTION_UP);
 }
 
 #[test]
