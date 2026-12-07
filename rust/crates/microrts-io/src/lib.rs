@@ -10,6 +10,10 @@ use std::io::{Cursor, Read};
 use std::path::{Path, PathBuf};
 use zip::ZipArchive;
 
+pub mod replay;
+
+pub use replay::{compare_snapshot, replay_trace, ReplayReport};
+
 fn io_error(path: &Path, error: std::io::Error) -> Error {
     Error::Io(format!("{}: {error}", path.display()))
 }
@@ -77,6 +81,80 @@ pub fn load_utt_xml(path: impl AsRef<Path>) -> Result<UnitTypeTable> {
     let path = path.as_ref();
     let data = fs::read_to_string(path).map_err(|error| io_error(path, error))?;
     UnitTypeTable::from_xml_str(&data)
+}
+
+/// Find the map file that belongs to a trace.
+///
+/// The reference layout mirrors the trace tree:
+/// `data/traces/<group>/<map>/<bot>/trace.zip` corresponds to
+/// `maps/<group>/<map>.xml`. Some trace roots are maps themselves, so when the
+/// direct candidate is missing or ambiguous we fall back to a recursive search
+/// by file stem. Duplicate map names (identical copies under several group
+/// directories) resolve to the shallowest, then lexicographically first path.
+pub fn find_map_for_trace(
+    trace_path: impl AsRef<Path>,
+    maps_dir: impl AsRef<Path>,
+) -> Result<PathBuf> {
+    let trace_path = trace_path.as_ref();
+    let maps_dir = maps_dir.as_ref();
+
+    let bot_dir = trace_path.parent().ok_or_else(|| {
+        Error::Io(format!(
+            "{}: trace has no parent directory",
+            trace_path.display()
+        ))
+    })?;
+    let map_dir = bot_dir.parent().ok_or_else(|| {
+        Error::Io(format!(
+            "{}: trace directory has no parent",
+            trace_path.display()
+        ))
+    })?;
+    let group_dir = map_dir.parent().ok_or_else(|| {
+        Error::Io(format!(
+            "{}: map directory has no parent",
+            trace_path.display()
+        ))
+    })?;
+    let group = group_dir.file_name();
+    let map_name = map_dir.file_name();
+
+    if let (Some(group), Some(map_name)) = (group, map_name) {
+        let candidate = maps_dir.join(group).join(map_name).with_extension("xml");
+        if candidate.is_file() {
+            return Ok(candidate);
+        }
+    }
+
+    let Some(map_name) = map_name else {
+        return Err(Error::Io(format!(
+            "{}: cannot determine trace map name",
+            trace_path.display()
+        )));
+    };
+
+    let mut matches: Vec<PathBuf> = collect_files(maps_dir, "xml")
+        .into_iter()
+        .filter(|path| {
+            path.file_stem()
+                .map(|stem| stem == map_name)
+                .unwrap_or(false)
+        })
+        .collect();
+    matches.sort_by_key(|path| {
+        (
+            path.components().count(),
+            path.to_string_lossy().to_lowercase(),
+        )
+    });
+    matches.into_iter().next().ok_or_else(|| {
+        Error::Io(format!(
+            "{}: cannot find a map named {} under {}",
+            trace_path.display(),
+            map_name.to_string_lossy(),
+            maps_dir.display()
+        ))
+    })
 }
 
 /// Recursively collect files with the given extension, sorted for determinism.
@@ -175,6 +253,24 @@ mod tests {
         );
         for trace in traces {
             load_trace_zip(&trace).unwrap_or_else(|error| panic!("{}: {error}", trace.display()));
+        }
+    }
+
+    #[test]
+    fn replays_every_trace_with_matching_snapshots() {
+        let root = repository_root();
+        let traces = collect_files(root.join("data/traces"), "zip");
+        assert_eq!(traces.len(), 280);
+        for path in traces {
+            let trace =
+                load_trace_zip(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+            let map_path = find_map_for_trace(&path, root.join("maps"))
+                .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+            let pgs = load_map(&map_path, trace.get_unit_type_table())
+                .unwrap_or_else(|error| panic!("{}: {error}", map_path.display()));
+            let report = replay_trace(&trace, pgs, false)
+                .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+            assert!(report.entries > 0, "{}: empty trace", path.display());
         }
     }
 
