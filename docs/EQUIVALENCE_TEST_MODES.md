@@ -80,6 +80,23 @@ not be constructed, let alone compared. The reference now returns `null` for
 that sentinel, which is the contract its own parser loop already expects. This
 is a reference bug fix, not a Rust behavior change.
 
+### Minimax cost controls
+
+Minimax has a much larger branching factor than the abstraction or search AIs.
+The harness keeps its cases on the 8x8 map (`-MinimaxMaps`), caps them at 60
+cycles (`-MinimaxCycles`), and uses reduced search parameters:
+
+- `RTMinimax`: `-MinimaxLookahead 4`
+- `ABCD`: `-MinimaxAbcdDepth 2`, `-MinimaxAbcdPlayout 20`
+- `IDABCD`: `-MinimaxIterations 50` with its time budget disabled
+
+Measured worst-case Java action time on `basesWorkers8x8` over 60 cycles:
+RTMinimax 18.5 ms, ABCD 10.3 ms, IDABCD 27.1 ms. The Rust side is below 4 ms
+in the same runs. All are under the 100 ms per-cycle target.
+
+`IDRTMinimax` ignores Java's iteration budget and is wall-clock driven, so it
+remains a known-gap comparison until a fixed-horizon Java mode is available.
+
 Representative fast-mode families:
 
 | Family | Representative |
