@@ -1,7 +1,13 @@
 //! Rust side of the AI equivalence harness. Mirrors `rust/tools/java/AiDump.java`.
 
 use microrts::ai::ahtn::AHTNAI;
+use microrts::ai::mcts::{
+    BS1_NaiveMCTS, BS2_NaiveMCTS, BS3_NaiveMCTS, DownsamplingUCT, InformedNaiveMCTS, NaiveMCTS,
+    TwoPhaseNaiveMCTS, TwoPhaseNaiveMCTSPerNode, UCTFirstPlayUrgency, UCTUnitActions, MLPSMCTS,
+    UCT,
+};
 use microrts::ai::minimax::{IDRTMinimax, RTMinimax, ABCD, IDABCD};
+use microrts::ai::montecarlo::MonteCarlo;
 use microrts::ai::portfolio::portfoliogreedysearch::PGSAI;
 use microrts::ai::puppet::{PuppetNoPlan, PuppetSearchAB};
 use microrts::ai::{make_ai_with_utt, AIWithComputationBudget, AI};
@@ -149,7 +155,94 @@ impl AI for FixedHorizonIdrtMinimax {
 /// newly created units) run-dependent. Setting `AI_AHTN_ITERATIONS` switches
 /// both drivers to a fixed playout budget so the whole search, including unit
 /// allocation, is deterministic and exactly comparable.
+fn apply_time_budget<T: AIWithComputationBudget + 'static>(mut ai: T, ms: i32) -> Box<dyn AI> {
+    ai.set_time_budget(ms);
+    ai.set_iterations_budget(-1);
+    Box::new(ai)
+}
+
+/// Benchmark-only construction path for controllers whose effort scales with a
+/// wall-clock budget. Returns `None` for AIs handled by the normal registry.
+fn make_time_limited_ai(
+    name: &str,
+    seed: i64,
+    utt: &UnitTypeTable,
+    ms: i32,
+) -> Option<microrts::Result<Box<dyn AI>>> {
+    match name {
+        "UCT" | "ai.mcts.uct.UCT" => {
+            Some(Ok(apply_time_budget(UCT::java_default_with_seed(seed), ms)))
+        }
+        "NaiveMCTS" | "ai.mcts.naivemcts.NaiveMCTS" => Some(Ok(apply_time_budget(
+            NaiveMCTS::java_default_with_seed(seed),
+            ms,
+        ))),
+        "TwoPhaseNaiveMCTS" | "ai.mcts.naivemcts.TwoPhaseNaiveMCTS" => Some(Ok(apply_time_budget(
+            TwoPhaseNaiveMCTS::java_default_with_seed(seed),
+            ms,
+        ))),
+        "TwoPhaseNaiveMCTSPerNode" | "ai.mcts.naivemcts.TwoPhaseNaiveMCTSPerNode" => Some(Ok(
+            apply_time_budget(TwoPhaseNaiveMCTSPerNode::java_default_with_seed(seed), ms),
+        )),
+        "InformedNaiveMCTS" | "ai.mcts.informedmcts.InformedNaiveMCTS" => Some(Ok(
+            apply_time_budget(InformedNaiveMCTS::java_default_with_seed(seed), ms),
+        )),
+        "BS1_NaiveMCTS" | "ai.mcts.believestatemcts.BS1_NaiveMCTS" => Some(Ok(apply_time_budget(
+            BS1_NaiveMCTS::java_default_with_seed(seed),
+            ms,
+        ))),
+        "BS2_NaiveMCTS" | "ai.mcts.believestatemcts.BS2_NaiveMCTS" => Some(Ok(apply_time_budget(
+            BS2_NaiveMCTS::java_default_with_seed(seed),
+            ms,
+        ))),
+        "BS3_NaiveMCTS" | "ai.mcts.believestatemcts.BS3_NaiveMCTS" => Some(Ok(apply_time_budget(
+            BS3_NaiveMCTS::java_default_with_seed(seed),
+            ms,
+        ))),
+        "MLPSMCTS" | "ai.mcts.mlps.MLPSMCTS" => Some(Ok(apply_time_budget(
+            MLPSMCTS::java_default_with_seed(seed),
+            ms,
+        ))),
+        "DownsamplingUCT" | "ai.mcts.uct.DownsamplingUCT" => Some(Ok(apply_time_budget(
+            DownsamplingUCT::java_default_with_seed(seed),
+            ms,
+        ))),
+        "UCTUnitActions" | "ai.mcts.uct.UCTUnitActions" => Some(Ok(apply_time_budget(
+            UCTUnitActions::java_default_with_seed(seed),
+            ms,
+        ))),
+        "UCTFirstPlayUrgency" | "ai.mcts.uct.UCTFirstPlayUrgency" => Some(Ok(apply_time_budget(
+            UCTFirstPlayUrgency::java_default_with_seed(seed),
+            ms,
+        ))),
+        "AHTNAI" | "ai.ahtn.AHTNAI" => Some(AHTNAI::new(utt.clone()).map(|mut ai| {
+            ai.set_time_budget(ms);
+            ai.set_iterations_budget(-1);
+            Box::new(ai) as Box<dyn AI>
+        })),
+        "PuppetNoPlan" | "ai.puppet.PuppetNoPlan" => {
+            Some(Ok(apply_time_budget(PuppetNoPlan::new(utt), ms)))
+        }
+        "IDABCD" | "ai.minimax.ABCD.IDABCD" => {
+            Some(Ok(apply_time_budget(IDABCD::with_utt(utt), ms)))
+        }
+        "MonteCarlo" | "ai.montecarlo.MonteCarlo" => Some(Ok(apply_time_budget(
+            MonteCarlo::with_parameters(ms, -1, 100, -1, seed),
+            ms,
+        ))),
+        _ => None,
+    }
+}
+
 fn make_dump_ai(name: &str, seed: i64, utt: &UnitTypeTable) -> microrts::Result<Box<dyn AI>> {
+    if let Some(ms) = std::env::var("AI_TIME_BUDGET_MS")
+        .ok()
+        .and_then(|value| value.parse::<i32>().ok())
+    {
+        if let Some(result) = make_time_limited_ai(name, seed, utt, ms) {
+            return result;
+        }
+    }
     let is_ahtn = name == "AHTNAI" || name == "ai.ahtn.AHTNAI";
     let iterations = std::env::var("AI_AHTN_ITERATIONS")
         .ok()
@@ -402,6 +495,15 @@ fn main() {
                 gs.get_player(1).map(|p| p.resources).unwrap_or(0),
                 gs.winner()
             );
+        }
+    }
+    if std::env::var_os("AI_STATS").is_some() {
+        for (player, ai) in [(0, &ai1), (1, &ai2)] {
+            let stats = ai
+                .statistics_string()
+                .unwrap_or_else(|| "null".to_string())
+                .replace('\n', " ");
+            println!("STATS {} {}", player, stats);
         }
     }
     println!("FINAL {} {} {}", gs.get_time(), gs.winner(), total_actions);

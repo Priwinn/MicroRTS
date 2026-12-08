@@ -238,6 +238,10 @@ dependency maps, deviations and the bot smoke matrix.
 Run `rust/scripts/verify.ps1 -Mode fast|standard|full` for the tiered
 whole-port gates. Per-case progress, elapsed time and ETA are printed.
 
+AI-vs-Java controller speedups and 50 ms scaling measurements are in
+[`AI_PERFORMANCE.md`](AI_PERFORMANCE.md). The harness is
+`rust/scripts/ai_benchmark.ps1`; raw results are the `ai_benchmark_*.csv` files.
+
 ## Remaining outside the non-DSL scope
 
 1. Synthesis/DSL and GUI/socket/JNI/tournament integration (explicitly

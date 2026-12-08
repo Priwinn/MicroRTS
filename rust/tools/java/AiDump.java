@@ -102,10 +102,10 @@ public final class AiDump {
         }
         try {
             Constructor<?> ctor = c.getConstructor(UnitTypeTable.class);
-            return configurePortfolio(configureMinimax(configurePuppet((AI) ctor.newInstance(utt))));
+            return configureTimeBudget(configurePortfolio(configureMinimax(configurePuppet((AI) ctor.newInstance(utt)))));
         } catch (NoSuchMethodException ignored) {
             Constructor<?> ctor = c.getConstructor();
-            return configurePortfolio(configureMinimax(configurePuppet((AI) ctor.newInstance())));
+            return configureTimeBudget(configurePortfolio(configureMinimax(configurePuppet((AI) ctor.newInstance()))));
         }
     }
 
@@ -142,6 +142,21 @@ public final class AiDump {
                 budgeted.setTimeBudget(0);
                 budgeted.setIterationsBudget(Integer.parseInt(iterations));
             }
+        }
+        return ai;
+    }
+
+    /**
+     * Benchmark hook: force a wall-clock budget on any controller that
+     * supports one, disabling its iteration budget. Used only when
+     * `AI_TIME_BUDGET_MS` is set.
+     */
+    private static AI configureTimeBudget(AI ai) {
+        String value = System.getenv("AI_TIME_BUDGET_MS");
+        if (value != null && ai instanceof AIWithComputationBudget) {
+            AIWithComputationBudget budgeted = (AIWithComputationBudget) ai;
+            budgeted.setTimeBudget(Integer.parseInt(value));
+            budgeted.setIterationsBudget(-1);
         }
         return ai;
     }
@@ -294,6 +309,14 @@ public final class AiDump {
             return String.valueOf(method.invoke(plan));
         } catch (Exception e) {
             return "?" + e;
+        }
+    }
+
+    private static String safeStatistics(AI ai) {
+        try {
+            return String.valueOf(ai.statisticsString()).replace('\n', ' ');
+        } catch (Throwable error) {
+            return "error:" + error.getClass().getSimpleName();
         }
     }
 
@@ -454,6 +477,10 @@ public final class AiDump {
                         + gs.getPlayer(0).getResources() + " " + gs.getPlayer(1).getResources()
                         + " " + gs.winner());
             }
+        }
+        if (System.getenv("AI_STATS") != null) {
+            System.out.println("STATS 0 " + safeStatistics(ai1));
+            System.out.println("STATS 1 " + safeStatistics(ai2));
         }
         System.out.println("FINAL " + gs.getTime() + " " + gs.winner() + " " + totalActions);
     }
