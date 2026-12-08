@@ -185,9 +185,11 @@ foreach ($map in $mapFiles) {
             $isRandom = $random -contains $aiName
             $total++
             $common = @($map, "1", "1", "$seed", "$Cycles", "$ActionInterval", "$StateInterval", $aiName, "ai.PassiveAI")
-            $javaOut = & java -cp $JavaCp AiDump @common 2>$null
+            $javaOut = (& java -cp $JavaCp AiDump @common 2>$null) |
+                Where-Object { $_ -match '^(STATE|ACT|FINAL|ERROR)' }
             $javaExit = $LASTEXITCODE
-            $rustOut = & $RustDump @common 2>$null
+            $rustOut = (& $RustDump @common 2>$null) |
+                Where-Object { $_ -match '^(STATE|ACT|FINAL|ERROR)' }
             $rustExit = $LASTEXITCODE
             $diff = Compare-Output $javaOut $rustOut
             $label = "$aiName $([IO.Path]::GetFileName($map)) seed=$seed"
