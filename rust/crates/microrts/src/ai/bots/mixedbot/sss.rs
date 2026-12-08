@@ -52,154 +52,14 @@ use crate::pathfinding::AStarPathFinder;
 use crate::state::GameState;
 use crate::units::{Unit, UnitTypeTable};
 
-/// `ai.asymmetric.common.UnitScriptData`.
-#[derive(Clone, Debug)]
-pub struct UnitScriptData {
-    player: i32,
-    seed: usize,
-    assignments: Vec<(u64, usize)>,
-}
+pub use crate::ai::bots::common::strat::AdaptableStratType;
+pub use crate::ai::bots::common::unit_script::UnitScriptData as SharedUnitScriptData;
 
-impl UnitScriptData {
-    pub fn new(player: i32) -> Self {
-        Self {
-            player,
-            seed: 0,
-            assignments: Vec::new(),
-        }
-    }
+/// MixedBot's payload is the selected script index; the container itself is
+/// shared with Tiamat and Izanagi.
+pub type UnitScriptData = SharedUnitScriptData<usize>;
 
-    pub fn player(&self) -> i32 {
-        self.player
-    }
-
-    pub fn set_seed_units(&mut self, script: usize) {
-        self.seed = script;
-    }
-
-    pub fn reset(&mut self) {
-        self.assignments.clear();
-    }
-
-    pub fn set_unit_script(&mut self, unit_slot: u64, script: usize) {
-        if let Some((_, value)) = self
-            .assignments
-            .iter_mut()
-            .find(|(slot, _)| *slot == unit_slot)
-        {
-            *value = script;
-        } else {
-            self.assignments.push((unit_slot, script));
-        }
-    }
-
-    pub fn get_ai_unit(&self, unit_slot: u64) -> usize {
-        self.assignments
-            .iter()
-            .find(|(slot, _)| *slot == unit_slot)
-            .map(|(_, script)| *script)
-            .unwrap_or(self.seed)
-    }
-
-    pub fn units(&self) -> Vec<u64> {
-        self.assignments.iter().map(|(slot, _)| *slot).collect()
-    }
-}
-
-/// Java's `AdaptableStratType` identity (unit type id + hit-point bucket).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct AdaptableStratType {
-    pub unit_type: i32,
-    pub hp_level: i32,
-}
-
-/// Per-instance copy of `AdaptableStratType`'s static configuration.
-#[derive(Clone, Debug, Default)]
-pub struct AdaptableStratState {
-    knob: i32,
-    single_type: bool,
-    attack_type: bool,
-    number_types: Vec<usize>,
-}
-
-impl AdaptableStratState {
-    pub fn classify(&self, unit: &Unit, gs: &GameState) -> AdaptableStratType {
-        if self.single_type {
-            AdaptableStratType {
-                unit_type: -1,
-                hp_level: -1,
-            }
-        } else if self.attack_type {
-            let name = gs
-                .utt()
-                .get_unit_type(unit.type_id)
-                .map(|t| t.name.as_str())
-                .unwrap_or("");
-            let unit_type = if name == "Ranged" {
-                0
-            } else if name == "Heavy" || name == "Worker" || name == "Light" {
-                1
-            } else {
-                2
-            };
-            AdaptableStratType {
-                unit_type,
-                hp_level: -1,
-            }
-        } else {
-            let hp_level = if self.knob > 0 {
-                let max_hp = gs
-                    .utt()
-                    .get_unit_type(unit.type_id)
-                    .map(|t| t.hp)
-                    .unwrap_or(1);
-                let divisor = max_hp / self.knob;
-                if divisor == 0 {
-                    // Java throws ArithmeticException here (e.g. a Worker has
-                    // max HP 1 and knob 3). Keep the game alive.
-                    -1
-                } else {
-                    unit.hitpoints / divisor
-                }
-            } else {
-                -1
-            };
-            AdaptableStratType {
-                unit_type: unit.type_id as i32,
-                hp_level,
-            }
-        }
-    }
-
-    pub fn increase(&mut self, time_playout: f64, time_limit: i32, portfolio_size: usize) {
-        let Some(last) = self.number_types.last().copied() else {
-            return;
-        };
-        if (last as f64) * time_playout * (portfolio_size as f64) < time_limit as f64 {
-            self.number_types.pop();
-            if self.single_type {
-                self.single_type = false;
-            } else if self.attack_type {
-                self.attack_type = false;
-            } else if self.knob < 3 {
-                self.knob += 1;
-            }
-        }
-    }
-
-    pub fn decrease(&mut self, number_types: usize) {
-        if !self.single_type {
-            self.number_types.push(number_types);
-        }
-        if self.knob > 0 {
-            self.knob -= 1;
-        } else if !self.attack_type {
-            self.attack_type = true;
-        } else {
-            self.single_type = true;
-        }
-    }
-}
+use crate::ai::bots::common::strat::AdaptableStratState;
 
 fn default_evaluation() -> Arc<dyn EvaluationFunction> {
     Arc::new(SimpleSqrtEvaluationFunction::number3())
@@ -257,7 +117,7 @@ impl EditedSSSmRTS {
             qtd_sum_playout: qtd_playout,
             tupla_in_scripts: tupla.to_string(),
             cache: Vec::new(),
-            adaptable: AdaptableStratState::default(),
+            adaptable: AdaptableStratState::with_div_zero_hp_level(-1),
             number_types: 0,
             time_playout: 0.0,
         }
@@ -360,7 +220,7 @@ impl EditedSSSmRTS {
             if unit.player != player {
                 continue;
             }
-            let script = data.get_ai_unit(unit.slot);
+            let script = data.get_ai_unit(unit.slot).copied().unwrap_or(0);
             if let Some(action) = cache.get(script).and_then(|pa| pa.get_action(unit)) {
                 temp.add_unit_action(unit.clone(), action.clone());
             }
@@ -518,7 +378,7 @@ impl EditedSSSmRTS {
             let Some(unit) = gs.pgs().get_unit_by_slot(slot).cloned() else {
                 continue;
             };
-            let script = data.get_ai_unit(slot);
+            let script = data.get_ai_unit(slot).copied().unwrap_or(0);
             if let Some(action) = actions.get(script).and_then(|pa| pa.get_action(&unit)) {
                 pa.add_unit_action(unit.clone(), action.clone());
             }
@@ -558,7 +418,7 @@ impl AI for EditedSSSmRTS {
             qtd_sum_playout: self.qtd_sum_playout,
             tupla_in_scripts: self.tupla_in_scripts.clone(),
             cache: Vec::new(),
-            adaptable: AdaptableStratState::default(),
+            adaptable: AdaptableStratState::with_div_zero_hp_level(-1),
             number_types: 0,
             time_playout: 0.0,
         })
@@ -661,7 +521,7 @@ impl AIWithComputationBudget for EditedSSSmRTS {
             qtd_sum_playout: self.qtd_sum_playout,
             tupla_in_scripts: self.tupla_in_scripts.clone(),
             cache: Vec::new(),
-            adaptable: AdaptableStratState::default(),
+            adaptable: AdaptableStratState::with_div_zero_hp_level(-1),
             number_types: 0,
             time_playout: 0.0,
         };
@@ -786,7 +646,7 @@ impl EditedPGSmRTS {
             if unit.player != player {
                 continue;
             }
-            let script = data.get_ai_unit(unit.slot);
+            let script = data.get_ai_unit(unit.slot).copied().unwrap_or(0);
             if let Some(action) = cache.get(script).and_then(|pa| pa.get_action(unit)) {
                 temp.add_unit_action(unit.clone(), action.clone());
             }
@@ -952,7 +812,7 @@ impl EditedPGSmRTS {
             let Some(unit) = gs.pgs().get_unit_by_slot(slot).cloned() else {
                 continue;
             };
-            let script = data.get_ai_unit(slot);
+            let script = data.get_ai_unit(slot).copied().unwrap_or(0);
             if let Some(action) = actions.get(script).and_then(|pa| pa.get_action(&unit)) {
                 pa.add_unit_action(unit.clone(), action.clone());
             }

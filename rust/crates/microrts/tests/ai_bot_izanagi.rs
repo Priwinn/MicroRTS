@@ -4,7 +4,7 @@ use std::sync::Arc;
 use microrts::action::{PlayerAction, TYPE_NONE};
 use microrts::ai::bots::izanagi::Izanagi;
 use microrts::ai::bots::izanagi_cmab::{CmabAssymetricMCTS, ManagerKind};
-use microrts::ai::bots::izanagi_portfolio::{AdaptableStratType, ScriptPortfolioAI};
+use microrts::ai::bots::izanagi_portfolio::{reset_global_state, ScriptPortfolioAI};
 use microrts::ai::bots::izanagi_scripts::ScriptsCreator;
 use microrts::ai::evaluation::SimpleSqrtEvaluationFunction;
 use microrts::ai::{AIWithComputationBudget, PassiveAI, RandomBiasedAI, AI};
@@ -275,7 +275,7 @@ fn cmab_search_is_seeded_and_respects_iterations_budget() {
 fn portfolio_variants_return_legal_actions_and_are_seeded() {
     let utt = utt();
     let creator = ScriptsCreator::new(&utt, 300);
-    AdaptableStratType::reset_global_state();
+    reset_global_state();
 
     let gs9x8 = load("maps/NoWhereToRun9x8.xml");
     let mut sss = ScriptPortfolioAI::sss_random(
@@ -294,14 +294,14 @@ fn portfolio_variants_return_legal_actions_and_are_seeded() {
         30,
         9,
     );
-    AdaptableStratType::reset_global_state();
+    reset_global_state();
     let action = sss.get_action(0, &gs9x8).unwrap();
-    AdaptableStratType::reset_global_state();
+    reset_global_state();
     let _action2 = sss2.get_action(0, &gs9x8).unwrap();
     assert_legal_actions(&gs9x8, 0, &action);
     assert_eq!(sss.name(), "SSSmRTSScriptChoiceRandom");
 
-    AdaptableStratType::reset_global_state();
+    reset_global_state();
     let gs10 = load("maps/10x10/basesWorkers10x10.xml");
     let mut light =
         ScriptPortfolioAI::light_sss(utt.clone(), scripts(&creator, &[281]), 30, "Izanagi", 9);
@@ -309,7 +309,7 @@ fn portfolio_variants_return_legal_actions_and_are_seeded() {
     assert_legal_actions(&gs10, 0, &action);
     assert_eq!(light.name(), "LightSSSmRTSScriptChoice");
 
-    AdaptableStratType::reset_global_state();
+    reset_global_state();
     let gs16 = load("maps/16x16/basesWorkers16x16.xml");
     let mut pgs =
         ScriptPortfolioAI::light_pgs(utt.clone(), scripts(&creator, &[241, 25]), 30, "Izanagi", 9);

@@ -71,9 +71,7 @@ use std::sync::Arc;
 use crate::action::{PlayerAction, TYPE_HARVEST, TYPE_PRODUCE, TYPE_RETURN};
 use crate::ai::abstraction::POWorkerRush;
 use crate::ai::bots::mixedbot::capivara::CmabAssymetricMCTS;
-use crate::ai::bots::mixedbot::scripts::{
-    BasicExpandedConfigurableScript, ScriptConfig, ScriptsCreator,
-};
+use crate::ai::bots::mixedbot::scripts::{ScriptConfig, ScriptsCreator};
 use crate::ai::bots::mixedbot::sss::{EditedPGSmRTS, EditedSSSmRTS};
 use crate::ai::evaluation::{
     EvaluationFunction, LanchesterEvaluationFunction, SimpleSqrtEvaluationFunction,
@@ -470,12 +468,7 @@ impl ImprovedTiamat {
     fn make_scripts(&self, ids: &[usize]) -> Vec<Box<dyn AI>> {
         ids.iter()
             .filter_map(|index| self.configs.get(*index))
-            .map(|config| {
-                Box::new(BasicExpandedConfigurableScript::from_config(
-                    self.utt.clone(),
-                    config,
-                )) as Box<dyn AI>
-            })
+            .map(|config| Box::new(scripts::make_script(self.utt.clone(), config)) as Box<dyn AI>)
             .collect()
     }
 
@@ -701,12 +694,7 @@ impl ImprovedCapivara {
     fn make_scripts(&self, ids: &[usize]) -> Vec<Box<dyn AI>> {
         ids.iter()
             .filter_map(|index| self.configs.get(*index))
-            .map(|config| {
-                Box::new(BasicExpandedConfigurableScript::from_config(
-                    self.utt.clone(),
-                    config,
-                )) as Box<dyn AI>
-            })
+            .map(|config| Box::new(scripts::make_script(self.utt.clone(), config)) as Box<dyn AI>)
             .collect()
     }
 

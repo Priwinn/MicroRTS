@@ -49,6 +49,7 @@ use std::time::Instant;
 
 use crate::action::PlayerAction;
 use crate::ai::abstraction::POLightRush;
+use crate::ai::bots::common::unit_script::UnitScriptData as SharedUnitScriptData;
 use crate::ai::evaluation::EvaluationFunction;
 use crate::ai::{ParameterSpecification, ParameterType, ParameterValue, RandomBiasedAI, AI};
 use crate::error::{Error, Result};
@@ -91,206 +92,97 @@ impl PortfolioKind {
     }
 }
 
-/// `ai.asymmetric.SSS.AdaptableStratType` key plus its static state.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct AdaptableStratType {
-    pub unit_type: i32,
-    pub hp_level: i32,
-}
+/// `ai.asymmetric.SSS.AdaptableStratType` key plus its state.
+///
+/// The identity type and the state machine are shared with Tiamat and MixedBot;
+/// Izanagi keeps its process-global mutex storage so the refinement survives
+/// across controller instances, like the Java statics.
+pub use crate::ai::bots::common::strat::AdaptableStratType;
 
-#[derive(Clone, Debug)]
-struct StratTypeState {
-    single_type: bool,
-    attack_type: bool,
-    knob: i32,
-    number_types: Vec<i32>,
-}
+use crate::ai::bots::common::strat::AdaptableStratState;
 
-impl Default for StratTypeState {
-    fn default() -> Self {
-        Self {
-            single_type: false,
-            attack_type: false,
-            knob: 0,
-            number_types: Vec::new(),
-        }
-    }
-}
+static STRAT_TYPE_STATE: Mutex<Option<AdaptableStratState>> = Mutex::new(None);
 
-static STRAT_TYPE_STATE: Mutex<Option<StratTypeState>> = Mutex::new(None);
-
-fn with_strat_state<T>(f: impl FnOnce(&mut StratTypeState) -> T) -> T {
+fn with_strat_state<T>(f: impl FnOnce(&mut AdaptableStratState) -> T) -> T {
     let mut guard = STRAT_TYPE_STATE
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let state = guard.get_or_insert_with(StratTypeState::default);
+    let state = guard.get_or_insert_with(AdaptableStratState::default);
     f(state)
 }
 
-impl AdaptableStratType {
-    pub fn new(unit: &Unit, gs: &GameState) -> Self {
-        with_strat_state(|state| {
-            if state.single_type {
-                Self {
-                    unit_type: -1,
-                    hp_level: -1,
-                }
-            } else if state.attack_type {
-                let name = &gs.utt().unit_types[unit.type_id].name;
-                let unit_type = if name == "Ranged" {
-                    0
-                } else if name == "Heavy" || name == "Worker" || name == "Light" {
-                    1
-                } else {
-                    2
-                };
-                Self {
-                    unit_type,
-                    hp_level: -1,
-                }
-            } else {
-                let unit_type = gs.utt().unit_types[unit.type_id].id;
-                let hp_level = if state.knob > 0 {
-                    let max_hp = gs.utt().unit_types[unit.type_id].hp;
-                    let denominator = max_hp / state.knob;
-                    if denominator == 0 {
-                        // Java would throw ArithmeticException.
-                        0
-                    } else {
-                        unit.hitpoints / denominator
-                    }
-                } else {
-                    -1
-                };
-                Self {
-                    unit_type,
-                    hp_level,
-                }
-            }
-        })
-    }
+/// Reset the process-global type state. Java has no equivalent; this is for
+/// deterministic tests that run multiple Izanagi instances in one process.
+pub fn reset_global_state() {
+    let mut guard = STRAT_TYPE_STATE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    *guard = Some(AdaptableStratState::default());
+}
 
-    /// `AdaptableStratType.increase`.
-    pub fn increase(time_playout: f64, time_limit: i32, portfolio_size: usize) {
-        with_strat_state(|state| {
-            if state.number_types.is_empty() {
-                return;
-            }
-            let last = *state.number_types.last().unwrap();
-            if (last as f64 * time_playout * portfolio_size as f64) < time_limit as f64 {
-                state.number_types.pop();
-                if state.single_type {
-                    state.single_type = false;
-                } else if state.attack_type {
-                    state.attack_type = false;
-                } else if state.knob < 3 {
-                    state.knob += 1;
-                }
-            }
-        });
-    }
+fn classify_adaptable_strat_type(unit: &Unit, gs: &GameState) -> AdaptableStratType {
+    with_strat_state(|state| state.classify(unit, gs))
+}
 
-    /// `AdaptableStratType.decrease`.
-    pub fn decrease(number_types: i32) {
-        with_strat_state(|state| {
-            if !state.single_type {
-                state.number_types.push(number_types);
-            }
-            if state.knob > 0 {
-                state.knob -= 1;
-            } else if !state.attack_type {
-                state.attack_type = true;
-            } else {
-                state.single_type = true;
-            }
-        });
-    }
+fn increase_adaptable_strat_type(time_playout: f64, time_limit: i32, portfolio_size: usize) {
+    with_strat_state(|state| state.increase(time_playout, time_limit, portfolio_size));
+}
 
-    /// Reset the process-global type state. Java has no equivalent; this is for
-    /// deterministic tests that run multiple Izanagi instances in one process.
-    pub fn reset_global_state() {
-        let mut guard = STRAT_TYPE_STATE
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        *guard = Some(StratTypeState::default());
-    }
+fn decrease_adaptable_strat_type(number_types: i32) {
+    with_strat_state(|state| state.decrease(number_types.max(0) as usize));
+}
 
-    pub fn print_type() -> String {
-        with_strat_state(|state| {
-            if state.single_type {
-                "Type = -1".to_string()
-            } else if state.attack_type {
-                "Type = 0".to_string()
-            } else {
-                format!("Type = {}", state.knob + 1)
-            }
-        })
-    }
+/// One `ai.asymmetric.common.UnitScriptData` entry.
+pub struct ScriptAssignment {
+    pub ai: Box<dyn AI>,
+    pub index: usize,
+    /// `None` only for the seed script, which is not tied to a unit.
+    pub unit: Option<Unit>,
 }
 
 /// `ai.asymmetric.common.UnitScriptData`.
-#[derive(Clone)]
-pub struct UnitScriptData {
-    player_for_this_computation: i32,
-    entries: Vec<(Unit, Box<dyn AI>, usize)>,
-    seed: Option<(Box<dyn AI>, usize)>,
-}
+pub type UnitScriptData = SharedUnitScriptData<ScriptAssignment>;
 
 impl UnitScriptData {
-    pub fn new(player: i32) -> Self {
-        Self {
-            player_for_this_computation: player,
-            entries: Vec::new(),
-            seed: None,
-        }
+    /// `setSeedUnits(AI, index)`.
+    pub fn set_seed_script(&mut self, ai: &dyn AI, index: usize) {
+        self.set_seed_units(ScriptAssignment {
+            ai: ai.clone_box(),
+            index,
+            unit: None,
+        });
     }
 
-    pub fn set_seed_units(&mut self, script: &dyn AI, script_index: usize) {
-        self.seed = Some((script.clone_box(), script_index));
+    /// `setUnitScript(Unit, AI, index)`.
+    pub fn assign(&mut self, unit: &Unit, ai: &dyn AI, index: usize) {
+        self.set_unit_script(
+            unit.slot,
+            ScriptAssignment {
+                ai: ai.clone_box(),
+                index,
+                unit: Some(unit.clone()),
+            },
+        );
     }
 
-    pub fn get_units(&self) -> Vec<Unit> {
-        self.entries
+    /// Assigned units in insertion order.
+    pub fn unit_objects(&self) -> Vec<Unit> {
+        self.assignments()
             .iter()
-            .map(|(unit, _, _)| unit.clone())
+            .filter_map(|(_, entry)| entry.unit.clone())
             .collect()
     }
 
-    pub fn reset(&mut self) {
-        self.entries.clear();
-        if let Some((seed, index)) = &self.seed {
-            self.seed = Some((seed.clone_box(), *index));
-        }
-    }
-
-    pub fn set_unit_script(&mut self, unit: &Unit, script: &dyn AI, script_index: usize) {
-        let replacement = (unit.clone(), script.clone_box(), script_index);
-        if let Some(position) = self
-            .entries
-            .iter()
-            .position(|(stored, _, _)| stored.slot == unit.slot)
-        {
-            self.entries[position] = replacement;
-        } else {
-            self.entries.push(replacement);
-        }
-    }
-
-    pub fn get_ai_unit(&self, unit: &Unit) -> Option<(&dyn AI, usize)> {
-        if let Some((_, ai, index)) = self
-            .entries
-            .iter()
-            .find(|(stored, _, _)| stored.slot == unit.slot)
-        {
-            return Some((ai.as_ref(), *index));
-        }
-        self.seed.as_ref().map(|(ai, index)| (ai.as_ref(), *index))
+    /// `getAIUnit(Unit)` as the (AI, index) pair the controller needs.
+    pub fn script_for(&self, unit: &Unit) -> Option<(&dyn AI, usize)> {
+        self.get_ai_unit(unit.slot)
+            .map(|entry| (entry.ai.as_ref(), entry.index))
     }
 
     pub fn get_action(&mut self, player: i32, gs: &GameState) -> Result<PlayerAction> {
-        let mut actions: Vec<PlayerAction> = Vec::with_capacity(self.entries.len());
-        for (_, ai, _) in self.entries.iter_mut() {
-            actions.push(ai.get_action(player, gs)?);
+        let mut actions: Vec<PlayerAction> = Vec::with_capacity(self.assignments().len());
+        for (_, entry) in self.assignments_mut().iter_mut() {
+            actions.push(entry.ai.get_action(player, gs)?);
         }
 
         let mut result = PlayerAction::new();
@@ -299,13 +191,13 @@ impl UnitScriptData {
                 continue;
             }
             let position = self
-                .entries
+                .assignments()
                 .iter()
-                .position(|(stored, _, _)| stored.slot == unit.slot);
+                .position(|(slot, _)| *slot == unit.slot);
             let action = if let Some(position) = position {
                 actions[position].get_action(unit).cloned()
-            } else if let Some((seed, _)) = &self.seed {
-                let mut seed_clone = seed.clone_box();
+            } else if let Some(seed) = self.seed() {
+                let mut seed_clone = seed.ai.clone_box();
                 seed_clone.get_action(player, gs)?.get_action(unit).cloned()
             } else {
                 None
@@ -318,18 +210,21 @@ impl UnitScriptData {
     }
 
     pub fn clone_data(&self) -> Self {
-        Self {
-            player_for_this_computation: self.player_for_this_computation,
-            entries: self
-                .entries
-                .iter()
-                .map(|(unit, ai, index)| (unit.clone(), ai.clone_box(), *index))
-                .collect(),
-            seed: self
-                .seed
-                .as_ref()
-                .map(|(ai, index)| (ai.clone_box(), *index)),
+        let mut clone = Self::new(self.player());
+        if let Some(seed) = self.seed() {
+            clone.set_seed_script(seed.ai.as_ref(), seed.index);
         }
+        for (slot, entry) in self.assignments() {
+            clone.set_unit_script(
+                *slot,
+                ScriptAssignment {
+                    ai: entry.ai.clone_box(),
+                    index: entry.index,
+                    unit: entry.unit.clone(),
+                },
+            );
+        }
+        clone
     }
 }
 
@@ -605,7 +500,7 @@ impl ScriptPortfolioAI {
         data.reset();
         for unit in &gs.pgs().units {
             if unit.player == player {
-                data.set_unit_script(unit, self.scripts[seed].as_ref(), seed);
+                data.assign(unit, self.scripts[seed].as_ref(), seed);
             }
         }
     }
@@ -630,7 +525,7 @@ impl ScriptPortfolioAI {
             if unit.player != player {
                 continue;
             }
-            let Some((_, script_index)) = data.get_ai_unit(unit) else {
+            let Some(script_index) = data.get_ai_unit(unit.slot).map(|entry| entry.index) else {
                 continue;
             };
             let Some((_, cached)) = self.cache.iter().find(|(index, _)| *index == script_index)
@@ -650,7 +545,7 @@ impl ScriptPortfolioAI {
             if unit.player != player {
                 continue;
             }
-            let key = AdaptableStratType::new(unit, gs);
+            let key = classify_adaptable_strat_type(unit, gs);
             if let Some(position) = groups.iter().position(|(existing, _)| *existing == key) {
                 groups[position].1.push(unit.clone());
             } else {
@@ -682,7 +577,7 @@ impl ScriptPortfolioAI {
                 for script_index in 0..self.scripts.len() {
                     let script = self.scripts[script_index].clone_box();
                     for unit in &groups[type_index].1 {
-                        data.set_unit_script(unit, script.as_ref(), script_index);
+                        data.assign(unit, script.as_ref(), script_index);
                     }
                     let enemy = self.scripts[seed_enemy].clone_box();
                     let mut sum = 0.0;
@@ -699,7 +594,7 @@ impl ScriptPortfolioAI {
                 if let Some(script_index) = best_scripts[type_index] {
                     let script = self.scripts[script_index].clone_box();
                     for unit in &groups[type_index].1 {
-                        data.set_unit_script(unit, script.as_ref(), script_index);
+                        data.assign(unit, script.as_ref(), script_index);
                     }
                 }
                 if self.elapsed_ms() > self.time_budget_ms as f64 {
@@ -735,7 +630,7 @@ impl ScriptPortfolioAI {
                 }
                 for script_index in 0..self.scripts.len() {
                     let script = self.scripts[script_index].clone_box();
-                    current.set_unit_script(unit, script.as_ref(), script_index);
+                    current.assign(unit, script.as_ref(), script_index);
                     let enemy = self.scripts[seed_enemy].clone_box();
                     let mut sum = 0.0;
                     for _ in 0..self.qtd_sum_playout {
@@ -763,8 +658,8 @@ impl ScriptPortfolioAI {
             actions.push((index, action));
         }
         let mut result = PlayerAction::new();
-        for unit in data.get_units() {
-            let Some((_, script_index)) = data.get_ai_unit(&unit) else {
+        for unit in data.unit_objects() {
+            let Some((_, script_index)) = data.script_for(&unit) else {
                 continue;
             };
             if let Some((_, action)) = actions.iter().find(|(index, _)| *index == script_index) {
@@ -791,7 +686,7 @@ impl ScriptPortfolioAI {
         self.default_script = self.scripts[seed_player].clone_box();
 
         let mut data = UnitScriptData::new(player);
-        data.set_seed_units(self.scripts[seed_player].as_ref(), seed_player);
+        data.set_seed_script(self.scripts[seed_player].as_ref(), seed_player);
         self.set_all_scripts(player, &mut data, seed_player, &gs);
 
         if self.kind == PortfolioKind::LightPgs {
@@ -802,9 +697,13 @@ impl ScriptPortfolioAI {
             let (finished, number_types, time_playout) =
                 self.do_stratified_search(player, &mut data, seed_enemy, &gs)?;
             if finished {
-                AdaptableStratType::increase(time_playout, self.time_budget_ms, self.scripts.len());
+                increase_adaptable_strat_type(
+                    time_playout,
+                    self.time_budget_ms,
+                    self.scripts.len(),
+                );
             } else {
-                AdaptableStratType::decrease(number_types);
+                decrease_adaptable_strat_type(number_types);
             }
         }
 
