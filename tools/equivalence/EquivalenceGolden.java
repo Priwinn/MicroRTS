@@ -58,6 +58,12 @@ public class EquivalenceGolden {
         new Scenario("melee4x4-v1", "maps/melee4x4Mixed2.xml", 1, 1, 11L, 22L, 33L, 60),
         new Scenario("basesWorkers-v2", "maps/basesWorkers32x32A.xml", 2, 1, 7L, 8L, 9L, 40),
         new Scenario("barricades-v1", "maps/barricades24x24.xml", 1, 1, 5L, 6L, 7L, 40),
+        // Non-deterministic configurations: seeded random damage and/or random
+        // conflict cancellation, plus the alternating conflict policy.
+        new Scenario("melee4x4-v3-random", "maps/melee4x4Mixed2.xml", 3, 1, 41L, 42L, 43L, 60),
+        new Scenario("melee4x4-v2-alt", "maps/melee4x4Mixed2.xml", 2, 3, 51L, 52L, 53L, 60),
+        new Scenario("bases8x8-v1-randconflict", "maps/bases8x8.xml", 1, 2, 61L, 62L, 63L, 60),
+        new Scenario("melee14x12-v3-rand", "maps/melee14x12Mixed18.xml", 3, 2, 71L, 72L, 73L, 40),
     };
 
     public static void main(String[] args) throws Exception {
@@ -200,7 +206,7 @@ public class EquivalenceGolden {
     }
 
     /** Mirrors the Rust `state_io::fingerprint` byte for byte. */
-    private static String fingerprint(GameState gs) {
+    public static String fingerprint(GameState gs) {
         long hash = 0xcbf29ce484222325L;
         hash = fnv(hash, "time=");
         hash = fnv(hash, Long.toString(gs.getTime()));

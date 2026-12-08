@@ -8,9 +8,10 @@
 
 use crate::actions::{
     PlayerAction, ResourceUsage, UnitAction, DIRECTION_DOWN, DIRECTION_LEFT, DIRECTION_RIGHT,
-    DIRECTION_UP, TYPE_HARVEST, TYPE_MOVE, TYPE_RETURN,
+    DIRECTION_UP, TYPE_HARVEST, TYPE_MOVE, TYPE_PRODUCE, TYPE_RETURN,
 };
 use crate::engine::{GameState, TERRAIN_NONE, TERRAIN_WALL};
+use crate::types::JavaRandom;
 
 pub const MAX_ACTIONS: usize = 20_000;
 
@@ -182,6 +183,9 @@ pub struct PlayerActionGenerator<'a> {
     choices: Vec<(usize, Vec<UnitAction>)>,
     choice_sizes: Vec<usize>,
     current: Vec<usize>,
+    /// Scratch space reused across candidates to avoid per-candidate allocation.
+    chosen: Vec<usize>,
+    usage_buffer: ResourceUsage,
     more_actions: bool,
     pub generated: u64,
     pub size: u64,
@@ -212,8 +216,11 @@ impl<'a> PlayerActionGenerator<'a> {
                 "Move generator for player {player} created with no units that can execute actions!"
             ));
         }
+        let choice_count = choices.len();
         let choice_sizes = choices.iter().map(|(_, a)| a.len()).collect();
-        let current = vec![0; choices.len()];
+        let current = vec![0; choice_count];
+        let mut usage_buffer = base_usage.clone();
+        usage_buffer.positions_used.reserve(choice_count);
         Ok(Self {
             gs,
             player,
@@ -221,6 +228,8 @@ impl<'a> PlayerActionGenerator<'a> {
             choices,
             choice_sizes,
             current,
+            chosen: vec![0; choice_count],
+            usage_buffer,
             more_actions: true,
             generated: 0,
             size,
@@ -245,39 +254,120 @@ impl<'a> PlayerActionGenerator<'a> {
         }
     }
 
-    /// `PlayerActionGenerator.getNextAction(0)` (no time cutoff).
-    pub fn next_action(&mut self) -> Option<PlayerAction> {
-        let mut count = 0usize;
+    /// Advance to the next consistent combination and record its choice indices.
+    ///
+    /// The conflict check is performed directly against a reusable buffer, so
+    /// rejected candidates never allocate a `PlayerAction`. This is equivalent
+    /// to `ResourceUsage.consistentWith` followed by `merge` for every choice.
+    fn advance(&mut self) -> bool {
         while self.more_actions {
             let mut consistent = true;
-            let mut pa = PlayerAction::new();
-            let mut usage = self.base_usage.clone();
+            let base = &self.base_usage;
+            let usage = &mut self.usage_buffer;
+            usage.positions_used.clear();
+            usage.positions_used.extend_from_slice(&base.positions_used);
+            usage.resources_used = base.resources_used;
             let mut i = self.choices.len();
 
             while i > 0 {
                 i -= 1;
                 let (slot, actions) = &self.choices[i];
-                let action = actions[self.current[i]].clone();
+                let action = &actions[self.current[i]];
                 let unit = &self.gs.pgs.units[*slot];
-                let extra = action.resource_usage(unit, &self.gs.pgs);
-                if usage.consistent_with(&extra, self.gs) {
-                    usage.merge(&extra);
-                    pa.add(*slot, action);
-                } else {
-                    consistent = false;
-                    break;
+
+                // Only MOVE and PRODUCE reserve anything (see UnitAction.resourceUsage).
+                if action.type_ == TYPE_MOVE || action.type_ == TYPE_PRODUCE {
+                    let mut position = unit.x + unit.y * self.gs.pgs.width;
+                    match action.parameter {
+                        0 => position -= self.gs.pgs.width,
+                        1 => position += 1,
+                        2 => position += self.gs.pgs.width,
+                        3 => position -= 1,
+                        _ => {}
+                    }
+                    if usage.positions_used.contains(&position) {
+                        consistent = false;
+                        break;
+                    }
+                    let cost = if action.type_ == TYPE_PRODUCE {
+                        action.cost
+                    } else {
+                        0
+                    };
+                    if cost != 0 && unit.player >= 0 {
+                        let total = usage.resources_used[unit.player as usize] + cost;
+                        if total > 0 && total > self.gs.pgs.players[unit.player as usize].resources {
+                            consistent = false;
+                            break;
+                        }
+                    }
+                    usage.positions_used.push(position);
+                    if cost != 0 && unit.player >= 0 {
+                        usage.resources_used[unit.player as usize] += cost;
+                    }
                 }
+                self.chosen[i] = self.current[i];
             }
 
             self.increment_current_choice(i);
             if consistent {
                 self.generated += 1;
-                return Some(pa);
+                return true;
             }
-            count += 1;
-            let _ = count; // cutoff is deliberately disabled (matches getNextAction(0))
         }
-        None
+        false
+    }
+
+    fn materialize(&self) -> PlayerAction {
+        // Java adds pairs in reverse unit order.
+        let mut pa = PlayerAction::new();
+        for index in (0..self.choices.len()).rev() {
+            let slot = self.choices[index].0;
+            let action = self.choices[index].1[self.chosen[index]].clone();
+            pa.add(slot, action);
+        }
+        pa
+    }
+
+    /// `PlayerActionGenerator.getNextAction(0)` (no time cutoff).
+    pub fn next_action(&mut self) -> Option<PlayerAction> {
+        if self.advance() {
+            Some(self.materialize())
+        } else {
+            None
+        }
+    }
+
+    /// Restart enumeration from the first combination.
+    pub fn reset(&mut self) {
+        self.current.fill(0);
+        self.more_actions = true;
+        self.generated = 0;
+    }
+
+    /// Equivalent to Java's `all.get(rng.nextInt(all.size()))` where `all` is
+    /// the capped list returned by repeated `getNextAction(0)` calls, but only
+    /// materializes the selected action. O(count + index) in conflict checks.
+    pub fn select_one(&mut self, rng: &mut JavaRandom, cap: usize) -> Option<PlayerAction> {
+        let mut count = 0usize;
+        while count < cap && self.advance() {
+            count += 1;
+        }
+        if count == 0 {
+            return None;
+        }
+        let index = rng.next_int_bound(count as i32) as usize;
+        self.reset();
+        for _ in 0..index {
+            if !self.advance() {
+                return None;
+            }
+        }
+        if self.advance() {
+            Some(self.materialize())
+        } else {
+            None
+        }
     }
 
     /// Collect all valid actions, with the same cap as the golden generator.

@@ -5,7 +5,6 @@
 //! and only MOVE/PRODUCE reserve resources or positions.
 
 use crate::engine::{GameState, PhysicalGameState, Unit};
-use std::collections::HashSet;
 
 pub const TYPE_NONE: i32 = 0;
 pub const TYPE_MOVE: i32 = 1;
@@ -265,9 +264,10 @@ pub struct ResourceUsage {
 
 impl ResourceUsage {
     pub fn consistent_with(&self, other: &Self, gs: &GameState) -> bool {
-        let positions: HashSet<i32> = self.positions_used.iter().copied().collect();
+        // Java uses `LinkedList.contains`; the reserved-position list is
+        // normally 0-2 entries, so a linear scan avoids an allocation here.
         for position in &other.positions_used {
-            if positions.contains(position) {
+            if self.positions_used.contains(position) {
                 return false;
             }
         }

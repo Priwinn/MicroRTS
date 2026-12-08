@@ -1,0 +1,5 @@
+# Benchmark workloads: expected results produced by EquivalenceBench on Java master.
+# map version policy frames choiceSeed damageSeed conflictSeed fingerprint winner
+bench maps/barricades24x24.xml 1 1 500 12345 111 222 32f5440d66998c74 -1
+bench maps/melee14x12Mixed18.xml 2 1 400 777 333 444 a371bfa9930ace68 -1
+bench maps/basesWorkers32x32A.xml 1 1 300 999 555 666 c5671fb288708ad4 -1
