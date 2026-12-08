@@ -336,7 +336,8 @@ pub fn make_ai_with_utt(name: &str, seed: i64, utt: &UnitTypeTable) -> Result<Bo
     use crate::ai::ahtn::AHTNAI;
     use crate::ai::mcts::{
         BS1_NaiveMCTS, BS2_NaiveMCTS, BS3_NaiveMCTS, DownsamplingUCT, InformedNaiveMCTS, NaiveMCTS,
-        TwoPhaseNaiveMCTS, UCTFirstPlayUrgency, UCTUnitActions, MLPSMCTS, UCT,
+        TwoPhaseNaiveMCTS, TwoPhaseNaiveMCTSPerNode, UCTFirstPlayUrgency, UCTUnitActions, MLPSMCTS,
+        UCT,
     };
     use crate::ai::minimax::{IDRTMinimax, RTMinimax, RTMinimaxRandomized, ABCD, IDABCD};
     use crate::ai::montecarlo::MonteCarlo;
@@ -389,30 +390,39 @@ pub fn make_ai_with_utt(name: &str, seed: i64, utt: &UnitTypeTable) -> Result<Bo
         "RTMinimaxRandomized" | "ai.minimax.RTMiniMax.IDRTMinimaxRandomized" => {
             Ok(Box::new(RTMinimaxRandomized::new()))
         }
-        "UCT" | "ai.mcts.uct.UCT" => Ok(Box::new(UCT::new(100, 20))),
-        "NaiveMCTS" | "ai.mcts.naivemcts.NaiveMCTS" => Ok(Box::new(NaiveMCTS::new(100))),
-        "TwoPhaseNaiveMCTS" | "ai.mcts.naivemcts.TwoPhaseNaiveMCTS" => {
-            Ok(Box::new(TwoPhaseNaiveMCTS::new(100)))
+        "UCT" | "ai.mcts.uct.UCT" => Ok(Box::new(UCT::java_default_with_seed(seed))),
+        "NaiveMCTS" | "ai.mcts.naivemcts.NaiveMCTS" => {
+            Ok(Box::new(NaiveMCTS::java_default_with_seed(seed)))
         }
+        "TwoPhaseNaiveMCTS" | "ai.mcts.naivemcts.TwoPhaseNaiveMCTS" => {
+            Ok(Box::new(TwoPhaseNaiveMCTS::java_default_with_seed(seed)))
+        }
+        "TwoPhaseNaiveMCTSPerNode" | "ai.mcts.naivemcts.TwoPhaseNaiveMCTSPerNode" => Ok(Box::new(
+            TwoPhaseNaiveMCTSPerNode::java_default_with_seed(seed),
+        )),
         "InformedNaiveMCTS" | "ai.mcts.informedmcts.InformedNaiveMCTS" => {
-            Ok(Box::new(InformedNaiveMCTS::new(100)))
+            Ok(Box::new(InformedNaiveMCTS::java_default_with_seed(seed)))
         }
         "BS1_NaiveMCTS" | "ai.mcts.believestatemcts.BS1_NaiveMCTS" => {
-            Ok(Box::new(BS1_NaiveMCTS::new(100)))
+            Ok(Box::new(BS1_NaiveMCTS::java_default_with_seed(seed)))
         }
         "BS2_NaiveMCTS" | "ai.mcts.believestatemcts.BS2_NaiveMCTS" => {
-            Ok(Box::new(BS2_NaiveMCTS::new(100)))
+            Ok(Box::new(BS2_NaiveMCTS::java_default_with_seed(seed)))
         }
         "BS3_NaiveMCTS" | "ai.mcts.believestatemcts.BS3_NaiveMCTS" => {
-            Ok(Box::new(BS3_NaiveMCTS::new(100)))
+            Ok(Box::new(BS3_NaiveMCTS::java_default_with_seed(seed)))
         }
-        "MLPSMCTS" | "ai.mcts.mlps.MLPSMCTS" => Ok(Box::new(MLPSMCTS::new(100))),
+        "MLPSMCTS" | "ai.mcts.mlps.MLPSMCTS" => {
+            Ok(Box::new(MLPSMCTS::java_default_with_seed(seed)))
+        }
         "DownsamplingUCT" | "ai.mcts.uct.DownsamplingUCT" => {
-            Ok(Box::new(DownsamplingUCT::new(100)))
+            Ok(Box::new(DownsamplingUCT::java_default_with_seed(seed)))
         }
-        "UCTUnitActions" | "ai.mcts.uct.UCTUnitActions" => Ok(Box::new(UCTUnitActions::new(100))),
+        "UCTUnitActions" | "ai.mcts.uct.UCTUnitActions" => {
+            Ok(Box::new(UCTUnitActions::java_default_with_seed(seed)))
+        }
         "UCTFirstPlayUrgency" | "ai.mcts.uct.UCTFirstPlayUrgency" => {
-            Ok(Box::new(UCTFirstPlayUrgency::new(100)))
+            Ok(Box::new(UCTFirstPlayUrgency::java_default_with_seed(seed)))
         }
         "AHTNAI" | "ai.ahtn.AHTNAI" => Ok(Box::new(AHTNAI::new(utt.clone())?)),
         "PuppetNoPlan" | "ai.puppet.PuppetNoPlan" => Ok(Box::new(PuppetNoPlan::new(utt))),
