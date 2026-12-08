@@ -43,10 +43,11 @@ pub struct GameState {
     /// Mirrors Java's lazily allocated `vectorObservation` cache, one cell per
     /// player so both players' observations can be borrowed simultaneously.
     pub vector_observation: ObservationCache,
-    /// Set on the inner state of a `PartiallyObservableGameState`, mirroring
-    /// Java's `gs instanceof PartiallyObservableGameState` checks. `None` is a
-    /// fully observable state.
-    pub partial_observer: Option<i32>,
+    /// `Some(player)` when this state is the filtered view inside a
+    /// `PartiallyObservableGameState` (Java's subclass marker). This is what
+    /// lets an AI detect `gs instanceof PartiallyObservableGameState` even
+    /// though Rust passes `&GameState` through the `AI` interface.
+    pub observer: Option<i32>,
 }
 
 impl Clone for GameState {
@@ -66,7 +67,7 @@ impl GameState {
             unit_actions: Vec::new(),
             unit_cancellation_counter: 0,
             vector_observation: [RefCell::new(None), RefCell::new(None)],
-            partial_observer: None,
+            observer: None,
         }
     }
 
@@ -78,8 +79,14 @@ impl GameState {
             unit_actions: Vec::new(),
             unit_cancellation_counter: 0,
             vector_observation: [RefCell::new(None), RefCell::new(None)],
-            partial_observer: None,
+            observer: None,
         }
+    }
+
+    /// Whether this state is a partial-observation view (Java's
+    /// `PartiallyObservableGameState` marker).
+    pub fn is_partially_observable(&self) -> bool {
+        self.observer.is_some()
     }
 
     pub fn get_time(&self) -> i32 {
@@ -189,7 +196,7 @@ impl GameState {
             unit_actions: self.unit_actions.clone(),
             unit_cancellation_counter: self.unit_cancellation_counter,
             vector_observation: [RefCell::new(None), RefCell::new(None)],
-            partial_observer: self.partial_observer,
+            observer: self.observer,
         }
     }
 
@@ -469,7 +476,9 @@ impl GameState {
             unit_actions: self.unit_actions.clone(),
             unit_cancellation_counter: self.unit_cancellation_counter,
             vector_observation: [RefCell::new(None), RefCell::new(None)],
-            partial_observer: self.partial_observer,
+            // Java's cloneIssue constructs a plain GameState, dropping the POGS
+            // subclass, so the observer marker is intentionally not copied.
+            observer: None,
         };
         gs.issue(pa);
         gs
@@ -669,14 +678,17 @@ impl GameState {
         l
     }
 
-    pub fn observable(&self, _x: i32, _y: i32) -> bool {
-        true
+    pub fn observable(&self, x: i32, y: i32) -> bool {
+        match self.observer {
+            Some(observer) => self.observable_in_po(observer, x, y),
+            None => true,
+        }
     }
 
     /// Observer of the partial view wrapping this state, if any. This is the
     /// Rust equivalent of Java's `gs instanceof PartiallyObservableGameState`.
     pub fn partial_observer(&self) -> Option<i32> {
-        self.partial_observer
+        self.observer
     }
 
     pub fn dump_action_assignments(&self) {

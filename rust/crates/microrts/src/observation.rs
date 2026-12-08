@@ -118,7 +118,7 @@ impl PartiallyObservableGameState {
             unit_actions: gs.unit_actions.clone(),
             unit_cancellation_counter: gs.unit_cancellation_counter,
             vector_observation: [RefCell::new(None), RefCell::new(None)],
-            partial_observer: Some(player),
+            observer: Some(player),
         };
 
         let mut to_delete = Vec::new();
