@@ -61,7 +61,7 @@ $ErrorActionPreference = "Stop"
 $Root = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
 $Sep = [IO.Path]::PathSeparator
 $Classes = Join-Path $Root "rust\target\java-classes"
-$JavaCp = "$Classes$Sep$(Join-Path $Root 'lib\*')"
+$JavaCp = "$Classes$Sep$(Join-Path $Root 'lib\*')$Sep$(Join-Path $Root 'lib\bots\*')"
 $RustDump = Join-Path $Root "rust\target\release\examples\ai_dump.exe"
 $CargoDir = Join-Path $Root "rust"
 
@@ -151,7 +151,18 @@ $random = @(
     "ai.portfolio.PortfolioAI",
     "ai.montecarlo.MonteCarlo",
     "ai.stochastic.UnitActionProbabilityDistributionAI",
-    "ai.puppet.PuppetSearchMCTS"
+    "ai.puppet.PuppetSearchMCTS",
+    # External bots from lib/bots. Their Java references use time-seeded RNGs
+    # and/or millisecond search budgets, so these are smoke checks.
+    "ai.coac.CoacAI",
+    "mayariBot.mayari",
+    "ai.competition.tiamat.Tiamat",
+    "GNS.Droplet",
+    "ai.competition.GRojoA3N.GuidedRojoA3N",
+    "ai.competition.rojobot.Rojo",
+    "ai.CMAB.GuidedA3NW",
+    "ai.competition.IzanagiBot.Izanagi",
+    "ai.JZ.MixedBot"
 )
 
 if ($Ai.Count -eq 0) {
