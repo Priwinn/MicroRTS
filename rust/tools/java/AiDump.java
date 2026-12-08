@@ -212,6 +212,24 @@ public final class AiDump {
     }
 
     /**
+     * Deterministic fixed-horizon mode for `IDRTMinimax`, used only by the
+     * equivalence harness. Java's normal `getAction` is wall-clock driven, so
+     * exact action-stream comparison needs the public stack search called with
+     * an explicit horizon and an effectively infinite cutoff. Unset, AiDump
+     * behavior is unchanged.
+     */
+    private static PlayerAction fixedHorizonAction(
+            AI ai, int player, GameState gs, int horizon) throws Exception {
+        Method search = ai.getClass().getMethod(
+                "getActionFixedHorizon", int.class, GameState.class, int.class);
+        return (PlayerAction) search.invoke(ai, player, gs, horizon);
+    }
+
+    private static boolean isFixedHorizonMinimax(AI ai) {
+        return ai.getClass().getSimpleName().equals("IDRTMinimax");
+    }
+
+    /**
      * Java's AHTN tokenizer throws an NPE when a Lisp file ends in whitespace
      * (`LispTokenizer.nextToken` calls `currentToken.toString()` with a null
      * buffer). Every shipped domain file ends in a newline, so the stock
@@ -342,6 +360,11 @@ public final class AiDump {
         String ai1Name = args[7];
         String ai2Name = args[8];
         boolean partial = args.length > 9 && Boolean.parseBoolean(args[9]);
+        int idrtMinimaxHorizon = 0;
+        String idrtHorizonText = System.getenv("AI_IDRTMINIMAX_HORIZON");
+        if (idrtHorizonText != null && !idrtHorizonText.isEmpty()) {
+            idrtMinimaxHorizon = Integer.parseInt(idrtHorizonText);
+        }
 
         Unit.next_ID = 0;
         seedStatics(seed);
@@ -378,7 +401,13 @@ public final class AiDump {
                 if (partial) view = new PartiallyObservableGameState(gs, player);
                 long savedNextId = Unit.next_ID;
                 long actionStart = System.nanoTime();
-                PlayerAction pa = player == 0 ? ai1.getAction(player, view) : ai2.getAction(player, view);
+                AI current = player == 0 ? ai1 : ai2;
+                PlayerAction pa;
+                if (idrtMinimaxHorizon > 0 && isFixedHorizonMinimax(current)) {
+                    pa = fixedHorizonAction(current, player, view, idrtMinimaxHorizon);
+                } else {
+                    pa = current.getAction(player, view);
+                }
                 long actionNanos = System.nanoTime() - actionStart;
                 if (System.getenv("AI_TIMING") != null) {
                     System.out.println("TIME " + gs.getTime() + " " + player + " "

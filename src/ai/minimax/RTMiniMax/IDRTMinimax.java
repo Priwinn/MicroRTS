@@ -170,6 +170,26 @@ public class IDRTMinimax extends AIWithComputationBudget implements Interruptibl
     public PlayerAction getBestActionSoFar() throws Exception {
         return bestMove;
     }
+
+
+    /**
+     * Deterministic test hook for the Java/Rust equivalence harness: one
+     * complete search up to a fixed game-time horizon (in cycles ahead of the
+     * current time), with no wall-clock cutoff. Normal play still uses
+     * {@link #computeDuringOneGameFrame()} and its {@link #TIME_BUDGET}; this
+     * method is only called when the harness explicitly requests it.
+     */
+    public PlayerAction getActionFixedHorizon(int player, GameState gs, int horizon) throws Exception {
+        if (!gs.canExecuteAnyAction(player)) {
+            return new PlayerAction();
+        }
+        startNewComputation(player, gs.clone());
+        PlayerAction result = timeBoundedRealTimeMinimaxABOutsideStack(
+                gs_to_start_from, player, 1 - player,
+                gs_to_start_from.getTime() + horizon, Long.MAX_VALUE, true);
+        stack = null;
+        return result;
+    }
     
     
     public PlayerAction timeBoundedRealTimeMinimaxABOutsideStack(GameState initial_gs, int maxplayer, int minplayer, int lookAhead, long cutOffTime, boolean needAResult) throws Exception {

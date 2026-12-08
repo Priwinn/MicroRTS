@@ -382,11 +382,41 @@ impl IDRTMinimax {
             maxplayer,
             minplayer,
             lookahead,
-            cutoff,
+            Some(cutoff),
             need_a_result,
             false,
             0,
         )
+    }
+
+    /// Deterministic test hook for the Java/Rust equivalence harness: one
+    /// complete search up to a fixed game-time horizon (cycles ahead of the
+    /// current time), with no wall-clock cutoff. Normal play still uses
+    /// [`Self::compute_during_one_game_frame`](InterruptibleAI::compute_during_one_game_frame)
+    /// and its time budget; this method is only called when the harness
+    /// explicitly requests it.
+    pub fn get_action_fixed_horizon(
+        &mut self,
+        player: i32,
+        gs: &GameState,
+        horizon: i32,
+    ) -> Result<PlayerAction> {
+        if !gs.can_execute_any_action(player) {
+            return Ok(PlayerAction::new());
+        }
+        self.start_new_computation_inner(player, gs.clone());
+        let action = self.stack_search(
+            gs,
+            player,
+            1 - player,
+            gs.get_time() + horizon,
+            None,
+            true,
+            false,
+            0,
+        );
+        self.stack = None;
+        Ok(action.unwrap_or_default())
     }
 
     fn start_new_computation_inner(&mut self, player: i32, gs: GameState) {
@@ -436,7 +466,7 @@ impl IDRTMinimax {
                 maxplayer,
                 minplayer,
                 gs_to_start_from.get_time() + lookahead,
-                cutoff,
+                Some(cutoff),
                 false,
                 false,
                 0,
@@ -508,7 +538,9 @@ impl IDRTMinimax {
     }
 
     /// The explicit-stack search. `randomized` and `repeats` select the
-    /// randomized-root behavior of `IDRTMinimaxRandomized`.
+    /// randomized-root behavior of `IDRTMinimaxRandomized`. A `None` cutoff
+    /// disables wall-clock checking entirely, which is what the deterministic
+    /// fixed-horizon test hook uses.
     #[allow(clippy::too_many_arguments)]
     #[allow(clippy::unnecessary_unwrap)]
     fn stack_search(
@@ -517,7 +549,7 @@ impl IDRTMinimax {
         maxplayer: i32,
         minplayer: i32,
         lookahead: i32,
-        cutoff: Instant,
+        cutoff: Option<Instant>,
         need_a_result: bool,
         randomized: bool,
         repeats: i32,
@@ -536,7 +568,7 @@ impl IDRTMinimax {
         }
 
         while let Some(stack) = self.stack.as_mut() {
-            if Instant::now() >= cutoff {
+            if cutoff.is_some_and(|limit| Instant::now() >= limit) {
                 break;
             }
             let Some(current) = stack.front() else {
@@ -592,7 +624,7 @@ impl IDRTMinimax {
                         node.scores = Some(vec![0.0; repeats.max(1) as usize]);
                         node.iterations_run = 0;
                         node.best = None;
-                        let next = generator.get_next_action(Some(cutoff));
+                        let next = generator.get_next_action(cutoff);
                         node.actions = Some(generator);
                         if let Some(next) = next {
                             let mut next = next;
@@ -657,7 +689,7 @@ impl IDRTMinimax {
                                 .actions
                                 .as_mut()
                                 .expect("randomized root actions")
-                                .get_next_action(Some(cutoff));
+                                .get_next_action(cutoff);
                             if next.is_none() {
                                 self.last_result = node.best.clone();
                                 let generated =
@@ -692,7 +724,7 @@ impl IDRTMinimax {
                             self.max_potential_branching_so_far = l;
                         }
                         node.best = None;
-                        let next = generator.get_next_action(Some(cutoff));
+                        let next = generator.get_next_action(cutoff);
                         node.actions = Some(generator);
                         if let Some(next) = next {
                             let mut next = next;
@@ -741,7 +773,7 @@ impl IDRTMinimax {
                             .actions
                             .as_mut()
                             .expect("action node generator")
-                            .get_next_action(Some(cutoff));
+                            .get_next_action(cutoff);
                         let child = if pruned {
                             None
                         } else {
@@ -956,7 +988,7 @@ impl IDRTMinimaxRandomized {
             maxplayer,
             minplayer,
             lookahead,
-            cutoff,
+            Some(cutoff),
             need_a_result,
             true,
             self.repeats,
