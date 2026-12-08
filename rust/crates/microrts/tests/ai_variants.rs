@@ -1,8 +1,8 @@
 use microrts::ai::mcts::{
-    BS1_NaiveMCTS, BS2_NaiveMCTS, BS3_NaiveMCTS, DownsamplingUCT, InformedNaiveMCTS, MLPSMCTS,
-    TwoPhaseNaiveMCTS, UCTFirstPlayUrgency, UCTUnitActions,
+    BS1_NaiveMCTS, BS2_NaiveMCTS, BS3_NaiveMCTS, DownsamplingUCT, InformedNaiveMCTS,
+    TwoPhaseNaiveMCTS, UCTFirstPlayUrgency, UCTUnitActions, MLPSMCTS,
 };
-use microrts::ai::minimax::{ABCD, IDRTMinimax, IDABCD, RTMinimaxRandomized};
+use microrts::ai::minimax::{IDRTMinimax, RTMinimaxRandomized, ABCD, IDABCD};
 use microrts::ai::AI;
 
 #[test]
@@ -15,10 +15,7 @@ fn search_variant_names_are_stable() {
     assert_eq!(MLPSMCTS::new(2).name(), "MLPSMCTS");
     assert_eq!(DownsamplingUCT::new(2).name(), "DownsamplingUCT");
     assert_eq!(UCTUnitActions::new(2).name(), "UCTUnitActions");
-    assert_eq!(
-        UCTFirstPlayUrgency::new(2).name(),
-        "UCTFirstPlayUrgency"
-    );
+    assert_eq!(UCTFirstPlayUrgency::new(2).name(), "UCTFirstPlayUrgency");
     assert_eq!(IDRTMinimax::new().name(), "IDRTMinimax");
     assert_eq!(ABCD::new().name(), "ABCD");
     assert_eq!(IDABCD::new().name(), "IDABCD");

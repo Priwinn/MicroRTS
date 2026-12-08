@@ -323,11 +323,7 @@ impl AbstractionLayerAI {
     }
 
     fn put_action(&mut self, unit_slot: u64, action: AbstractAction) {
-        if let Some((_, existing)) = self
-            .actions
-            .iter_mut()
-            .find(|(slot, _)| *slot == unit_slot)
-        {
+        if let Some((_, existing)) = self.actions.iter_mut().find(|(slot, _)| *slot == unit_slot) {
             *existing = action;
         } else {
             self.actions.push((unit_slot, action));
@@ -335,7 +331,10 @@ impl AbstractionLayerAI {
     }
 
     pub fn get_abstract_action(&self, unit_slot: u64) -> Option<&AbstractAction> {
-        self.actions.iter().find(|(slot, _)| *slot == unit_slot).map(|(_, action)| action)
+        self.actions
+            .iter()
+            .find(|(slot, _)| *slot == unit_slot)
+            .map(|(_, action)| action)
     }
 
     pub fn move_to(&mut self, unit: &Unit, x: i32, y: i32) {
@@ -547,4 +546,3 @@ impl AbstractionLayerAI {
         true
     }
 }
-
