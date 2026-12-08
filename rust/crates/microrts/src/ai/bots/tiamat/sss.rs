@@ -455,7 +455,7 @@ impl SssScriptChoiceRandom {
 
         let mut player_action = PlayerAction::new();
         for slot in current_script_data.units() {
-            let key = ai_key(&current_script_data, slot)
+            let key = ai_key(current_script_data, slot)
                 .ok_or_else(|| Error::Invalid("Tiamat SSS: unit has no script".to_string()))?;
             let script_action = actions.get(key).ok_or_else(|| {
                 Error::Invalid(format!("Tiamat SSS: no cached action for script {key}"))

@@ -61,19 +61,14 @@ pub const NUNITSHARVEST: usize = 8;
 pub const BASE_RESOURCE_RADIUS: i32 = 8;
 
 /// Which radius `BehaviorDefense` compares the own base distance against.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum DefenseMeleeRatio {
     /// `DEFENSERADIOUS`, exactly as the Java `BehaviorDefense` does.
+    #[default]
     JavaDefenseRadius,
     /// `FORMATIONRADIUS`, as the Tiamat and MixedBot ports have always done.
     /// Kept so their decision streams do not change in this refactor.
     LegacyFormationRadius,
-}
-
-impl Default for DefenseMeleeRatio {
-    fn default() -> Self {
-        DefenseMeleeRatio::JavaDefenseRadius
-    }
 }
 
 /// `ai.configurablescript.Parameters`.
@@ -906,7 +901,8 @@ mod tests {
         assert_eq!(creator.complete.len(), 448);
         assert_eq!(creator.reduced.len(), 300);
         // Values dumped from the jar with ai.JZ.configurablescript.ScriptsCreator.
-        let expected: &[(usize, i32, i32, i32, i32, i32, i32, i32, i32, i32)] = &[
+        type ExpectedConfig = (usize, i32, i32, i32, i32, i32, i32, i32, i32, i32);
+        let expected: &[ExpectedConfig] = &[
             (0, 3, 18, 0, 0, 1, 2, 2, -1, -1),
             (1, 4, 18, 0, 0, 1, 2, 2, -1, -1),
             (48, 3, 18, 0, 0, 1, 4, 2, -1, -1),

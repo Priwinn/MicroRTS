@@ -461,10 +461,8 @@ impl CoacAI {
                 } else {
                     self.enemy_combat_units.push(unit.id);
                 }
-            } else if unit.type_id == self.barracks_type {
-                if self.is_ally_unit(unit) {
-                    self.my_barracks.push(unit.id);
-                }
+            } else if unit.type_id == self.barracks_type && self.is_ally_unit(unit) {
+                self.my_barracks.push(unit.id);
                 // `enemyBarracks` is not read by the jar's decision paths.
             }
 
@@ -515,9 +513,9 @@ impl CoacAI {
         let mut my_workers_busy_and_free = self.my_workers.clone();
         my_workers_busy_and_free.extend_from_slice(&self.my_workers_busy);
         for (&harvester_id, &base_id) in &self.harvesting {
-            if !my_workers_busy_and_free.contains(&harvester_id) {
-                to_be_removed.push(harvester_id);
-            } else if !self.my_bases.contains(&base_id) {
+            if !my_workers_busy_and_free.contains(&harvester_id)
+                || !self.my_bases.contains(&base_id)
+            {
                 to_be_removed.push(harvester_id);
             }
         }
@@ -612,9 +610,7 @@ impl CoacAI {
             })
             .count();
         for barrack_id in self.my_barracks.clone() {
-            if heavy_count > 3 {
-                self.train(gs, barrack_id, self.ranged_type);
-            } else if self.was_separated {
+            if heavy_count > 3 || self.was_separated {
                 self.train(gs, barrack_id, self.ranged_type);
             } else {
                 self.train(gs, barrack_id, self.heavy_type);
@@ -633,9 +629,7 @@ impl CoacAI {
             })
             .count();
         for barrack_id in self.my_barracks.clone() {
-            if heavy_count > 0 {
-                self.train(gs, barrack_id, self.ranged_type);
-            } else if self.was_separated {
+            if heavy_count > 0 || self.was_separated {
                 self.train(gs, barrack_id, self.ranged_type);
             } else {
                 self.train(gs, barrack_id, self.heavy_type);
@@ -833,7 +827,6 @@ impl CoacAI {
         }
 
         let worker_per_base = 2i64;
-        let mut producing_worker = 0i64;
         let producing_count = self
             .my_bases
             .iter()
@@ -842,9 +835,9 @@ impl CoacAI {
                     .is_some_and(|base| gs.get_action_assignment(base).is_some())
             })
             .count() as i64;
-        for base_id in self.my_bases.clone() {
+        for (producing_worker, base_id) in self.my_bases.clone().into_iter().enumerate() {
             let total = (self.my_workers.len() + self.my_workers_busy.len()) as i64
-                + producing_worker
+                + producing_worker as i64
                 + producing_count;
             if total >= worker_per_base * self.my_bases.len() as i64
                 && self.player_resources(gs) - self.resource_used < 15
@@ -852,7 +845,6 @@ impl CoacAI {
                 return;
             }
             self.train(gs, base_id, self.worker_type);
-            producing_worker += 1;
         }
     }
 
@@ -940,7 +932,7 @@ impl CoacAI {
         let barracks_produce_time = self.utt.unit_types[self.barracks_type].produce_time;
         let worker_move_time = self.utt.unit_types[self.worker_type].move_time;
         if self.my_barracks.is_empty()
-            && self.player_resources(gs) - self.resource_used >= barracks_cost + 1
+            && self.player_resources(gs) - self.resource_used > barracks_cost
         {
             for base_id in self.my_bases.clone() {
                 if self.constructing_barracks_for_base.contains(&base_id) {

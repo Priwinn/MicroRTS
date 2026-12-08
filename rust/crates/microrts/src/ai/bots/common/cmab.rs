@@ -623,10 +623,7 @@ fn select_leaf_using_local_mabs(
             } else {
                 let mut dist_l = distribution.clone();
                 let mut outputs: Vec<usize> = (0..distribution.len()).collect();
-                loop {
-                    let Some(position) = outputs.iter().position(|value| *value == code) else {
-                        break;
-                    };
+                while let Some(position) = outputs.iter().position(|value| *value == code) {
                     dist_l.remove(position);
                     outputs.remove(position);
                     let Some(next_code) = weighted_outputs(rng, &dist_l, &outputs) else {
