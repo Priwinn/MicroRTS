@@ -9,6 +9,7 @@ use crate::rng::JavaRandom;
 use crate::state::GameState;
 use crate::units::UnitTypeTable;
 
+pub mod abstraction;
 pub mod core;
 
 pub use core::{
