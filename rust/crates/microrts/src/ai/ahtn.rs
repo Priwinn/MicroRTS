@@ -44,6 +44,7 @@
 mod domain;
 mod lisp;
 mod planner;
+mod playout;
 mod predefined;
 mod symbol;
 mod term;
@@ -54,7 +55,6 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use crate::action::PlayerAction;
-use crate::ai::abstraction::WorkerRush;
 use crate::ai::evaluation::EvaluationFunction;
 use crate::ai::{ParameterSpecification, ParameterType, ParameterValue, AI};
 use crate::error::Result;
@@ -182,7 +182,7 @@ impl AHTNAI {
             domain,
             utt: utt.clone(),
             evaluation_function: Arc::new(JavaSimpleSqrtEvaluationFunction3),
-            playout_ai: Box::new(WorkerRush::new(utt)),
+            playout_ai: Box::new(playout::JavaWorkerRush::new(utt)),
             time_budget: 100,
             iterations_budget: -1,
             playout_lookahead: 100,
@@ -266,7 +266,7 @@ impl AI for AHTNAI {
 
     fn reset_with_utt(&mut self, utt: &UnitTypeTable) {
         self.utt = utt.clone();
-        self.playout_ai = Box::new(WorkerRush::new(utt.clone()));
+        self.playout_ai = Box::new(playout::JavaWorkerRush::new(utt.clone()));
         self.reset();
     }
 

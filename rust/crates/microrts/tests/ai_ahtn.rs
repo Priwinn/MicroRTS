@@ -303,6 +303,64 @@ fn ahtn_melee_unit_165_choice_matches_java() {
     }
 }
 
+/// Regression for the late 8x8 divergence. At cycle 190 Java's AHTN plan
+/// issues `move(right)` for worker 12 and `move(down)` for worker 14. Rust
+/// previously chose up/right because AHTN's WorkerRush playout kept a stale
+/// Harvest action for the reserved worker after the player's base had been
+/// destroyed; Java instead falls back to attacking with that worker.
+#[test]
+fn ahtn_8x8_cycle_190_choice_matches_java() {
+    use microrts::ai::abstraction::WorkerRush;
+
+    let _guard = AHTN_TEST_LOCK.lock().unwrap();
+    let utt = UnitTypeTable::new(1, 1);
+    rng::reset_next_unit_id(0);
+    rng::set_all_seeds(12345);
+    let map = repo_root().join("maps/8x8/basesWorkers8x8.xml");
+    let pgs = PhysicalGameState::load(map.to_str().unwrap(), &utt).unwrap();
+
+    let mut gs = GameState::new(pgs, utt.clone());
+    let mut ai = AHTNAI::new(utt.clone()).unwrap();
+    ai.set_time_budget(0);
+    ai.set_iterations_budget(100);
+    let mut opponent = WorkerRush::new(utt.clone());
+    ai.reset_with_utt(&utt);
+    opponent.reset_with_utt(&utt);
+
+    while gs.get_time() < 190 {
+        for player in 0..2 {
+            let saved_next_id = rng::current_next_unit_id();
+            let mut action = if player == 0 {
+                ai.get_action(0, &gs).unwrap()
+            } else {
+                opponent.get_action(1, &gs).unwrap()
+            };
+            // Matches the harness's AI_ISOLATE_UNIT_IDS mode.
+            rng::reset_next_unit_id(saved_next_id);
+            gs.issue_safe(&mut action).unwrap();
+        }
+        gs.cycle().unwrap();
+    }
+
+    let action = ai.get_action(0, &gs).unwrap();
+    let action_for = |unit_id: u64| {
+        action
+            .actions
+            .iter()
+            .find(|(unit, _)| unit.id == unit_id)
+            .map(|(_, unit_action)| unit_action)
+    };
+    // Java reference at ACT 190 0.
+    assert_eq!(
+        action_for(12).map(|action| (action.action_type, action.parameter)),
+        Some((TYPE_MOVE, DIRECTION_RIGHT))
+    );
+    assert_eq!(
+        action_for(14).map(|action| (action.action_type, action.parameter)),
+        Some((TYPE_MOVE, DIRECTION_DOWN))
+    );
+}
+
 #[test]
 fn ahtn_ai_survives_several_execution_cycles() {
     let _guard = AHTN_TEST_LOCK.lock().unwrap();
