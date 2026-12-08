@@ -115,7 +115,9 @@ public final class AiDump {
      */
     private static AI configurePuppet(AI ai) throws Exception {
         String value = System.getenv("AI_PUPPET_ITERATIONS");
-        if (value == null || !(ai instanceof AIWithComputationBudget)) {
+        if (value == null
+                || !ai.getClass().getSimpleName().startsWith("Puppet")
+                || !(ai instanceof AIWithComputationBudget)) {
             return ai;
         }
         AIWithComputationBudget budgeted = (AIWithComputationBudget) ai;

@@ -43,7 +43,7 @@ if (-not $NoCore) {
     Write-Host "== engine differential ($Mode) =="
     if ($Mode -eq "fast") {
         powershell -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot "differential.ps1") `
-            -Maps "maps\8x8\basesWorkers8x8.xml" "maps\melee14x12Mixed18.xml" `
+            -Maps "maps\8x8\basesWorkers8x8.xml,maps\melee14x12Mixed18.xml" `
             -Versions 1 -Policies 1 -Cycles 100 -Interval 50 -SkipInterop -SkipBuild
     } elseif ($Mode -eq "standard") {
         powershell -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot "differential.ps1") -SkipBuild

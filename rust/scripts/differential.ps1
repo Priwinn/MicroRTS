@@ -89,7 +89,10 @@ if ($Full) {
     $mapFiles = Get-ChildItem (Join-Path $Root "maps") -Recurse -Filter *.xml |
         ForEach-Object { $_.FullName }
 } elseif ($Maps.Count -gt 0) {
-    $mapFiles = $Maps | ForEach-Object { Resolve-Map $_ }
+    # Accept both `-Maps a,b` (when invoked with powershell -File) and
+    # `-Maps @('a','b')` (when invoked from another PowerShell script).
+    $mapFiles = $Maps | ForEach-Object { $_ -split ',' } |
+        Where-Object { $_ } | ForEach-Object { Resolve-Map $_ }
 } else {
     $defaults = @(
         "maps\8x8\basesWorkers8x8.xml",
