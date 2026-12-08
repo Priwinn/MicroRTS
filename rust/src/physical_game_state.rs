@@ -335,7 +335,7 @@ where
     })
 }
 
-fn decode_terrain(text: &str, expected_size: usize) -> Result<Vec<u8>> {
+pub(crate) fn decode_terrain(text: &str, expected_size: usize) -> Result<Vec<u8>> {
     let mut terrain = Vec::with_capacity(expected_size);
     if text.contains('A') || text.contains('B') {
         let bytes = text.as_bytes();

@@ -7,3 +7,4 @@ license = "GPL-3.0-only"
 
 [dependencies]
 roxmltree = "0.21"
+serde_json = "1"

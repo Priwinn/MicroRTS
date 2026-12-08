@@ -378,6 +378,38 @@ impl GameState {
         Ok(usage)
     }
 
+    /// Builds the Java-compatible six-layer full-state feature tensor.
+    pub fn vector_observation(&self, player: usize) -> Result<Vec<Vec<Vec<i32>>>> {
+        if player > 1 {
+            return Err(EngineError::new(
+                "vector observations support the two-player rules table",
+            ));
+        }
+        let width = self.physical_state.width();
+        let height = self.physical_state.height();
+        let mut observation = vec![vec![vec![0; width]; height]; 6];
+        for unit in self.physical_state.units() {
+            if self.unit_types.unit_type(unit.unit_type).is_none() {
+                return Err(EngineError::new("unit has an unknown type"));
+            }
+            observation[0][unit.y][unit.x] = unit.hit_points;
+            observation[1][unit.y][unit.x] = unit.resources;
+            if unit.player >= 0 {
+                observation[2][unit.y][unit.x] = ((unit.player + player as i32) % 2) + 1;
+            }
+            observation[3][unit.y][unit.x] = unit.unit_type as i32 + 1;
+            if let Some(action) = self.unit_action(unit.id) {
+                observation[4][unit.y][unit.x] = action.action_type();
+            }
+        }
+        for (y, row) in observation[5].iter_mut().enumerate() {
+            for (x, cell) in row.iter_mut().enumerate() {
+                *cell = self.physical_state.terrain()[y * width + x] as i32;
+            }
+        }
+        Ok(observation)
+    }
+
     /// Issue actions using the configured simultaneous-move conflict policy.
     pub fn issue(&mut self, player_action: &PlayerAction) -> Result<bool> {
         let mut issued_non_none = false;
@@ -674,6 +706,24 @@ impl GameState {
         } else {
             self.unit_actions.push(assignment);
         }
+    }
+
+    pub(crate) fn set_time_for_loading(&mut self, time: i32) {
+        self.time = time;
+    }
+
+    pub(crate) fn add_assignment_for_loading(
+        &mut self,
+        assignment: UnitActionAssignment,
+    ) -> Result<()> {
+        if self.physical_state.unit(assignment.unit_id).is_none() {
+            return Err(EngineError::new(format!(
+                "serialized action references missing unit {}",
+                assignment.unit_id
+            )));
+        }
+        self.set_assignment(assignment);
+        Ok(())
     }
 
     fn execute_action(&mut self, actor: &Unit, action: &UnitAction) -> Result<()> {
@@ -1013,5 +1063,34 @@ mod tests {
             state.unit_action(1),
             Some(UnitAction::None { duration: 10 })
         ));
+    }
+
+    #[test]
+    fn full_vector_observation_exposes_java_feature_layers_and_active_action_type() {
+        let mut state = basic_state(4, 3);
+        add_unit(&mut state, 1, 0, "Worker", 1, 1);
+        add_unit(&mut state, 2, -1, "Resource", 2, 1);
+        state.physical_state.unit_mut(2).unwrap().resources = 10;
+        state
+            .physical_state
+            .set_terrain(3, 2, TERRAIN_WALL)
+            .unwrap();
+
+        let initial = state.vector_observation(0).unwrap();
+        assert_eq!(initial.len(), 6);
+        assert_eq!(initial[0][1][1], 1);
+        assert_eq!(initial[2][1][1], 1);
+        assert_eq!(initial[3][1][1], 4);
+        assert_eq!(initial[5][2][3], 1);
+
+        let mut action = PlayerAction::new();
+        action.add_unit_action(
+            1,
+            UnitAction::Harvest {
+                direction: Direction::Right,
+            },
+        );
+        state.issue_safe(&mut action).unwrap();
+        assert_eq!(state.vector_observation(0).unwrap()[4][1][1], 2);
     }
 }

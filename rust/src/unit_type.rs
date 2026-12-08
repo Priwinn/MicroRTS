@@ -38,10 +38,11 @@ pub struct UnitType {
 }
 
 impl UnitType {
-    fn named(name: &str) -> Self {
+    /// Creates a custom unit definition with the same defaults as Java's UnitType constructor.
+    pub fn new(name: impl Into<String>) -> Self {
         Self {
             id: 0,
-            name: name.to_owned(),
+            name: name.into(),
             cost: 1,
             hp: 1,
             min_damage: 1,
@@ -98,14 +99,14 @@ impl UnitTypeTable {
             return table;
         }
 
-        let mut resource = UnitType::named("Resource");
+        let mut resource = UnitType::new("Resource");
         resource.is_resource = true;
         resource.can_move = false;
         resource.can_attack = false;
         resource.sight_radius = 0;
         table.add_unit_type(resource);
 
-        let mut base = UnitType::named("Base");
+        let mut base = UnitType::new("Base");
         base.cost = 10;
         base.hp = 10;
         base.produce_time = match version {
@@ -119,7 +120,7 @@ impl UnitTypeTable {
         base.sight_radius = 5;
         table.add_unit_type(base);
 
-        let mut barracks = UnitType::named("Barracks");
+        let mut barracks = UnitType::new("Barracks");
         barracks.cost = 5;
         barracks.hp = 4;
         barracks.produce_time = match version {
@@ -132,7 +133,7 @@ impl UnitTypeTable {
         barracks.sight_radius = 3;
         table.add_unit_type(barracks);
 
-        let mut worker = UnitType::named("Worker");
+        let mut worker = UnitType::new("Worker");
         worker.cost = 1;
         worker.hp = 1;
         if version == VERSION_NON_DETERMINISTIC {
@@ -147,7 +148,7 @@ impl UnitTypeTable {
         worker.sight_radius = 3;
         table.add_unit_type(worker);
 
-        let mut light = UnitType::named("Light");
+        let mut light = UnitType::new("Light");
         light.cost = 2;
         light.hp = 4;
         if version == VERSION_NON_DETERMINISTIC {
@@ -164,7 +165,7 @@ impl UnitTypeTable {
         light.sight_radius = 2;
         table.add_unit_type(light);
 
-        let mut heavy = UnitType::named("Heavy");
+        let mut heavy = UnitType::new("Heavy");
         if version == VERSION_NON_DETERMINISTIC {
             heavy.min_damage = 0;
             heavy.max_damage = 6;
@@ -187,7 +188,7 @@ impl UnitTypeTable {
         heavy.sight_radius = 2;
         table.add_unit_type(heavy);
 
-        let mut ranged = UnitType::named("Ranged");
+        let mut ranged = UnitType::new("Ranged");
         ranged.cost = 2;
         ranged.hp = 1;
         if version == VERSION_NON_DETERMINISTIC {
@@ -222,6 +223,17 @@ impl UnitTypeTable {
     fn add_production(&mut self, producer: UnitTypeId, produced: UnitTypeId) {
         self.unit_types[producer].produces.push(produced);
         self.unit_types[produced].produced_by.push(producer);
+    }
+
+    pub fn add_production_relation(
+        &mut self,
+        producer: UnitTypeId,
+        produced: UnitTypeId,
+    ) -> Result<()> {
+        self.validate_type_id(producer)?;
+        self.validate_type_id(produced)?;
+        self.add_production(producer, produced);
+        Ok(())
     }
 
     pub fn unit_type(&self, id: UnitTypeId) -> Option<&UnitType> {
@@ -291,5 +303,15 @@ mod tests {
         assert_eq!(fine_tuned.unit_type(5).unwrap().cost, 3);
         assert_eq!(nondeterministic.unit_type(3).unwrap().max_damage, 2);
         assert_eq!(nondeterministic.unit_type(5).unwrap().min_damage, 0);
+    }
+
+    #[test]
+    fn custom_unit_types_can_be_registered_in_an_empty_table() {
+        let mut table = UnitTypeTable::with_version(VERSION_EMPTY_TYPE_TABLE);
+        let worker = table.add_unit_type(UnitType::new("CustomWorker"));
+        let factory = table.add_unit_type(UnitType::new("CustomFactory"));
+        table.add_production_relation(factory, worker).unwrap();
+        assert_eq!(table.unit_type(worker).unwrap().produced_by, vec![factory]);
+        assert_eq!(table.unit_type(factory).unwrap().produces, vec![worker]);
     }
 }
