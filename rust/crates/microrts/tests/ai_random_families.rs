@@ -1,6 +1,7 @@
 //! Regression tests for the randomized AI families.
 
 use std::path::Path;
+use std::sync::{Mutex, MutexGuard};
 
 use microrts::ai::abstraction::{
     EMRDeterministico, EconomyMilitaryRush, EconomyRush, EconomyRushBurster, SimpleEconomyRush,
@@ -12,6 +13,18 @@ use microrts::units::{UnitTypeTable, VERSION_ORIGINAL};
 use microrts::{GameState, PhysicalGameState, PlayerAction};
 
 const MAP: &str = "maps/8x8/basesWorkers8x8.xml";
+
+/// `MonteCarlo` follows Java and uses the process-global
+/// `PlayerActionGenerator` RNG for `randomizeOrder`. Tests in one Cargo test
+/// binary run in parallel threads, so any test that exercises that path must
+/// hold this lock or those streams will interleave.
+static GENERATOR_RNG_LOCK: Mutex<()> = Mutex::new(());
+
+fn lock_generator_rng() -> MutexGuard<'static, ()> {
+    GENERATOR_RNG_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
 
 fn state() -> GameState {
     let utt = UnitTypeTable::new(VERSION_ORIGINAL, 1);
@@ -35,7 +48,16 @@ fn assert_legal(gs: &GameState, player: i32, action: &PlayerAction) {
 
 fn assert_same_action(expected: &PlayerAction, actual: &PlayerAction) {
     assert_eq!(expected.actions.len(), actual.actions.len());
-    assert_eq!(expected.r, actual.r);
+    assert_eq!(expected.r.resources_used, actual.r.resources_used);
+
+    // `ResourceUsage.positions_used` is a Java `List`, but its only consumer
+    // (`consistentWith`) does membership checks: order carries no semantics.
+    let mut expected_positions = expected.r.positions_used.clone();
+    let mut actual_positions = actual.r.positions_used.clone();
+    expected_positions.sort_unstable();
+    actual_positions.sort_unstable();
+    assert_eq!(expected_positions, actual_positions);
+
     for ((expected_unit, expected_action), (actual_unit, actual_action)) in
         expected.actions.iter().zip(&actual.actions)
     {
@@ -189,6 +211,7 @@ fn monte_carlo_returns_empty_when_the_player_cannot_act() {
 
 #[test]
 fn monte_carlo_zero_budgets_do_not_hang_or_panic() {
+    let _guard = lock_generator_rng();
     let gs = state();
     let mut ai = MonteCarlo::with_parameters(0, 0, 5, 20, 3);
     let action = ai.get_action(0, &gs).unwrap();
@@ -198,6 +221,7 @@ fn monte_carlo_zero_budgets_do_not_hang_or_panic() {
 
 #[test]
 fn monte_carlo_fixed_iterations_are_seed_reproducible() {
+    let _guard = lock_generator_rng();
     let gs = state();
     let mut a = MonteCarlo::with_parameters(-1, 3, 5, 20, 42);
     let mut b = MonteCarlo::with_parameters(-1, 3, 5, 20, 42);
