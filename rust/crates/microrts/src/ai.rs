@@ -11,6 +11,7 @@ use crate::units::UnitTypeTable;
 
 pub mod abstraction;
 pub mod ahtn;
+pub mod bots;
 pub mod core;
 pub mod evaluation;
 pub mod machinelearning;
@@ -335,6 +336,7 @@ pub fn make_ai_with_utt(name: &str, seed: i64, utt: &UnitTypeTable) -> Result<Bo
         WorkerDefense, WorkerRush, WorkerRushPlusPlus,
     };
     use crate::ai::ahtn::AHTNAI;
+    use crate::ai::bots::mayari::Mayari;
     use crate::ai::mcts::{
         BS1_NaiveMCTS, BS2_NaiveMCTS, BS3_NaiveMCTS, DownsamplingUCT, InformedNaiveMCTS, NaiveMCTS,
         TwoPhaseNaiveMCTS, TwoPhaseNaiveMCTSPerNode, UCTFirstPlayUrgency, UCTUnitActions, MLPSMCTS,
@@ -357,6 +359,7 @@ pub fn make_ai_with_utt(name: &str, seed: i64, utt: &UnitTypeTable) -> Result<Bo
             Ok(Box::new(RandomBiasedSingleUnitAI::new(seed)))
         }
         "passive" | "ai.PassiveAI" | "PassiveAI" => Ok(Box::new(PassiveAI)),
+        "mayari" | "mayariBot.mayari" => Ok(Box::new(Mayari::new(utt.clone()))),
         "WorkerRush" | "ai.abstraction.WorkerRush" => Ok(Box::new(WorkerRush::new(utt.clone()))),
         "LightRush" | "ai.abstraction.LightRush" => Ok(Box::new(LightRush::new(utt.clone()))),
         "HeavyRush" | "ai.abstraction.HeavyRush" => Ok(Box::new(HeavyRush::new(utt.clone()))),
