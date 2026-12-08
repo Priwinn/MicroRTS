@@ -41,11 +41,11 @@ param(
     [int]$MinimaxAbcdDepth = 2,
     [int]$MinimaxAbcdPlayout = 20,
     # IDRTMinimax's Java runtime is wall-clock driven, so its stock action
-    # stream is not exactly comparable. Setting this > 0 makes both drivers
+    # stream is not exactly comparable. A positive value makes both drivers
     # call its deterministic fixed-horizon search directly (a complete search
     # to that many game cycles ahead, with no wall-clock cutoff); 0 keeps the
-    # stock wall-clock behavior used by the default profiles.
-    [int]$IdrtMinimaxHorizon = 0,
+    # stock wall-clock behavior.
+    [int]$IdrtMinimaxHorizon = 16,
     # PGSAI defaults to a 100 ms search; fixed playouts make it deterministic.
     [int]$PgsIterations = 20,
     [int]$PgsLookahead = 5,
@@ -115,11 +115,10 @@ $fast = @(
 # These controllers are still Java-faithful wrappers over the simplified
 # Rust minimax core. Report mismatches separately instead of failing the whole
 # profile; `-Strict` turns them back into failures.
-$knownGaps = @(
-    # IDRTMinimax is wall-clock driven in Java and ignores its iteration budget;
-    # it needs a Java-side fixed-horizon mode for exact stream comparison.
-    "ai.minimax.RTMiniMax.IDRTMinimax"
-)
+# No controllers are currently classified as known gaps. IDRTMinimax runs in
+# deterministic fixed-horizon mode by default; set -IdrtMinimaxHorizon 0 to test
+# its stock wall-clock behavior (smoke comparison only).
+$knownGaps = @()
 
 $minimax = @(
     "ai.minimax.RTMiniMax.RTMinimax",

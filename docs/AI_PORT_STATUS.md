@@ -84,8 +84,9 @@ Tests: `tests/ai_evaluation.rs`.
 - Java-compatible integer-HP evaluation; the randomized variant reproduces
   Java’s unused randomized search path during play.
 - Exact equivalence: `RTMinimax`/`ABCD` 80 cycles; `IDABCD` with a fixed
-  iteration budget; `IDRTMinimax` with a fixed horizon. `IDRTMinimax` default
-  play is wall-clock driven and remains a known-gap comparison.
+  iteration budget; `IDRTMinimax` with a fixed search horizon. Stock
+  `IDRTMinimax` play is wall-clock driven; the harness uses horizon 16 for exact
+  streams and keeps stock timing as an optional smoke mode.
 - Harness cost bounds: 8x8 only, 60-cycle cap, lookahead 4, ABCD depth 2 /
   playout 20, IDABCD 50 iterations. Measured Java worst case is 27 ms/action.
 

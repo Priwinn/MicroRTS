@@ -94,8 +94,10 @@ Measured worst-case Java action time on `basesWorkers8x8` over 60 cycles:
 RTMinimax 18.5 ms, ABCD 10.3 ms, IDABCD 27.1 ms. The Rust side is below 4 ms
 in the same runs. All are under the 100 ms per-cycle target.
 
-`IDRTMinimax` ignores Java's iteration budget and is wall-clock driven, so it
-remains a known-gap comparison until a fixed-horizon Java mode is available.
+`IDRTMinimax` ignores Java's iteration budget and is wall-clock driven. The
+harness therefore defaults to its deterministic fixed-horizon mode (16 cycles);
+pass `-IdrtMinimaxHorizon 0` to compare stock wall-clock behavior as a smoke
+run.
 
 Representative fast-mode families:
 
@@ -106,10 +108,9 @@ Representative fast-mode families:
 | Puppet search | `ai.puppet.PuppetNoPlan` |
 
 Standard mode adds the other rush/defense families, `PuppetSearchAB`,
-`RTMinimax`, `IDRTMinimax`, `ABCD` and `IDABCD`. The remaining known controller gap
-(default `IDRTMinimax` wall-clock play) is reported as
-`known_gap_differences` and does not fail the profile. Use `-Strict` to treat it
-as a failure when checking whether that controller has been finished.
+`RTMinimax`, `IDRTMinimax`, `ABCD` and `IDABCD`. There are currently no known
+controller gaps in the standard profile. `-Strict` still forces any future
+known-gap case to fail instead of being reported separately.
 
 Full mode adds the randomized families (`RandomBiasedAI`, MCTS, portfolio,
 Monte Carlo, stochastic, MCTS-backed puppet). They are seeded through Java
