@@ -98,6 +98,17 @@ impl ABCD {
         )
     }
 
+    /// Java defaults with an explicit depth/playout horizon, used by the
+    /// equivalence harness to keep per-cycle cost bounded.
+    pub fn with_limits(utt: &UnitTypeTable, max_depth: i32, max_playout_time: i32) -> Self {
+        Self::with_playout(
+            max_depth,
+            Box::new(WorkerRushPlayout::new(utt.clone())),
+            max_playout_time,
+            Arc::new(SimpleSqrtEvaluationFunction3::new()),
+        )
+    }
+
     pub fn with_playout(
         max_depth: i32,
         playout_ai: Box<dyn AI>,

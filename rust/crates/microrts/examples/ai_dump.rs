@@ -1,8 +1,9 @@
 //! Rust side of the AI equivalence harness. Mirrors `rust/tools/java/AiDump.java`.
 
 use microrts::ai::ahtn::AHTNAI;
+use microrts::ai::minimax::{RTMinimax, ABCD, IDABCD};
 use microrts::ai::puppet::{PuppetNoPlan, PuppetSearchAB};
-use microrts::ai::{make_ai_with_utt, AI, AIWithComputationBudget};
+use microrts::ai::{make_ai_with_utt, AIWithComputationBudget, AI};
 use microrts::observation::PartiallyObservableGameState;
 use microrts::rng;
 use microrts::units::UnitTypeTable;
@@ -116,6 +117,44 @@ fn make_dump_ai(name: &str, seed: i64, utt: &UnitTypeTable) -> microrts::Result<
         }
     }
 
+    let minimax_lookahead = std::env::var("AI_MINIMAX_LOOKAHEAD")
+        .ok()
+        .and_then(|value| value.parse::<i32>().ok());
+    let minimax_iterations = std::env::var("AI_MINIMAX_ITERATIONS")
+        .ok()
+        .and_then(|value| value.parse::<i32>().ok());
+    let abcd_depth = std::env::var("AI_MINIMAX_ABCD_DEPTH")
+        .ok()
+        .and_then(|value| value.parse::<i32>().ok());
+    let abcd_playout = std::env::var("AI_MINIMAX_ABCD_PLAYOUT")
+        .ok()
+        .and_then(|value| value.parse::<i32>().ok());
+    match name {
+        "RTMinimax" | "ai.minimax.RTMiniMax.RTMinimax" => {
+            if let Some(lookahead) = minimax_lookahead {
+                return Ok(Box::new(RTMinimax::new(lookahead)));
+            }
+        }
+        "ABCD" | "ai.minimax.ABCD.ABCD" => {
+            if abcd_depth.is_some() || abcd_playout.is_some() {
+                return Ok(Box::new(ABCD::with_limits(
+                    utt,
+                    abcd_depth.unwrap_or(4),
+                    abcd_playout.unwrap_or(100),
+                )));
+            }
+        }
+        "IDABCD" | "ai.minimax.ABCD.IDABCD" => {
+            if let Some(iterations) = minimax_iterations {
+                let mut ai = IDABCD::with_utt(utt);
+                ai.set_time_budget(0);
+                ai.set_iterations_budget(iterations);
+                return Ok(Box::new(ai));
+            }
+        }
+        _ => {}
+    }
+
     let puppet_iterations = std::env::var("AI_PUPPET_ITERATIONS")
         .ok()
         .and_then(|value| value.parse::<i32>().ok());
@@ -199,6 +238,7 @@ fn main() {
     while !gameover && gs.get_time() < cycles {
         for player in 0..2 {
             let saved_next_id = rng::current_next_unit_id();
+            let action_start = std::time::Instant::now();
             let action = if partial {
                 let view = PartiallyObservableGameState::new(&gs, player);
                 if player == 0 {
@@ -211,6 +251,10 @@ fn main() {
             } else {
                 ai2.get_action(player, &gs)
             };
+            let action_ms = action_start.elapsed().as_secs_f64() * 1000.0;
+            if std::env::var_os("AI_TIMING").is_some() {
+                println!("TIME {} {} {:.3}", gs.get_time(), player, action_ms);
+            }
             if std::env::var_os("AI_ISOLATE_UNIT_IDS").is_some() {
                 rng::reset_next_unit_id(saved_next_id);
             }

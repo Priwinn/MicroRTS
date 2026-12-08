@@ -34,6 +34,16 @@ param(
     # search deterministic. Use 0 to test the stock time-budget behavior.
     [int]$PuppetIterations = 1000,
     [int]$PuppetPlanPlayouts = 1000,
+    # RTMinimax's Java default horizon is 50 game cycles, which is impractical
+    # on melee maps. IDABCD needs a fixed iteration budget to be deterministic.
+    [int]$MinimaxLookahead = 4,
+    [int]$MinimaxIterations = 50,
+    [int]$MinimaxAbcdDepth = 2,
+    [int]$MinimaxAbcdPlayout = 20,
+    # Keep minimax cases on the small map and cap their length; its branching
+    # factor makes the melee map and full 250-cycle runs disproportionately slow.
+    [string[]]$MinimaxMaps = @(),
+    [int]$MinimaxCycles = 60,
     [switch]$KeepPlanningUnitIds,
     # Treat known-simplified controllers as failures instead of reporting them
     # separately. Use this when checking whether a wrapper has been finished.
@@ -87,8 +97,15 @@ $fast = @(
 # Rust minimax core. Report mismatches separately instead of failing the whole
 # profile; `-Strict` turns them back into failures.
 $knownGaps = @(
+    # IDRTMinimax is wall-clock driven in Java and ignores its iteration budget;
+    # it needs a Java-side fixed-horizon mode for exact stream comparison.
+    "ai.minimax.RTMiniMax.IDRTMinimax"
+)
+
+$minimax = @(
     "ai.minimax.RTMiniMax.RTMinimax",
     "ai.minimax.RTMiniMax.IDRTMinimax",
+    "ai.minimax.RTMiniMax.IDRTMinimaxRandomized",
     "ai.minimax.ABCD.ABCD",
     "ai.minimax.ABCD.IDABCD"
 )
@@ -139,6 +156,11 @@ if ($Maps.Count -eq 0) {
 }
 $mapFiles = $Maps | ForEach-Object { Resolve-Map $_ }
 
+if ($MinimaxMaps.Count -eq 0) {
+    $MinimaxMaps = @("maps\8x8\basesWorkers8x8.xml")
+}
+$minimaxMapFiles = $MinimaxMaps | ForEach-Object { Resolve-Map $_ }
+
 if ($Seeds.Count -eq 0) {
     $Seeds = switch ($Mode) {
         "fast" { @(12345) }
@@ -179,15 +201,41 @@ if (-not $SkipBuild) {
     $aiFiles = Get-ChildItem (Join-Path $Root "src\ai") -Recurse -Filter *.java |
         Where-Object { $_.FullName -notmatch "\\ahtn\\visualization\\" } |
         ForEach-Object { $_.FullName }
-    $args = @("-encoding", "UTF-8", "-cp", $JavaCp, "-sourcepath", (Join-Path $Root "src"), "-d", $Classes) +
-        $core + $units + $aiFiles + (Join-Path $Root "rust\tools\java\AiDump.java")
-    & javac @args
-    if ($LASTEXITCODE -ne 0) { throw "javac failed" }
+    # A worktree path can push the full javac argument list past the Windows
+    # command-line limit. Put the same arguments in an @argfile.
+    $argFile = Join-Path $Classes "ai-equivalence-javac.args"
+    # javac's argfile parser does not reliably expand `lib/*`; enumerate jars.
+    $libJars = Get-ChildItem (Join-Path $Root "lib") -Filter *.jar |
+        ForEach-Object { $_.FullName }
+    $compileCp = (@($Classes) + $libJars) -join $Sep
+    $argLines = @(
+        "-encoding", "UTF-8",
+        "-cp", "`"$($compileCp.Replace('\', '/'))`"",
+        "-sourcepath", "`"$((Join-Path $Root 'src').Replace('\', '/'))`"",
+        "-d", "`"$($Classes.Replace('\', '/'))`""
+    )
+    $argLines += ($core + $units + $aiFiles + (Join-Path $Root "rust\tools\java\AiDump.java")) |
+        ForEach-Object { "`"$($_.Replace('\', '/'))`"" }
+    Set-Content -Path $argFile -Value $argLines -Encoding ASCII
+    $javacLog = Join-Path $Classes "ai-equivalence-javac.log"
+    $previousEap = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    & javac "@$argFile" 2> $javacLog
+    $javacExit = $LASTEXITCODE
+    $ErrorActionPreference = $previousEap
+    if ($javacExit -ne 0) {
+        Get-Content $javacLog -ErrorAction SilentlyContinue
+        throw "javac failed"
+    }
 
     Push-Location $CargoDir
     try {
-        cargo build --release --example ai_dump
-        if ($LASTEXITCODE -ne 0) { throw "cargo build failed" }
+        $previousEap = $ErrorActionPreference
+        $ErrorActionPreference = "Continue"
+        cargo build --release --example ai_dump 2>&1 | Write-Host
+        $cargoExit = $LASTEXITCODE
+        $ErrorActionPreference = $previousEap
+        if ($cargoExit -ne 0) { throw "cargo build failed" }
     } finally {
         Pop-Location
     }
@@ -214,6 +262,10 @@ $ErrorActionPreference = "Continue"
 $previousAhtnIterations = $env:AI_AHTN_ITERATIONS
 $previousPuppetIterations = $env:AI_PUPPET_ITERATIONS
 $previousPuppetPlanPlayouts = $env:AI_PUPPET_PLAN_PLAYOUTS
+$previousMinimaxLookahead = $env:AI_MINIMAX_LOOKAHEAD
+$previousMinimaxIterations = $env:AI_MINIMAX_ITERATIONS
+$previousMinimaxAbcdDepth = $env:AI_MINIMAX_ABCD_DEPTH
+$previousMinimaxAbcdPlayout = $env:AI_MINIMAX_ABCD_PLAYOUT
 $previousIsolateUnitIds = $env:AI_ISOLATE_UNIT_IDS
 if ($AhtnIterations -gt 0) {
     $env:AI_AHTN_ITERATIONS = "$AhtnIterations"
@@ -227,6 +279,18 @@ if ($PuppetIterations -gt 0) {
     Remove-Item Env:\AI_PUPPET_ITERATIONS -ErrorAction SilentlyContinue
     Remove-Item Env:\AI_PUPPET_PLAN_PLAYOUTS -ErrorAction SilentlyContinue
 }
+if ($MinimaxLookahead -gt 0) {
+    $env:AI_MINIMAX_LOOKAHEAD = "$MinimaxLookahead"
+} else {
+    Remove-Item Env:\AI_MINIMAX_LOOKAHEAD -ErrorAction SilentlyContinue
+}
+if ($MinimaxIterations -gt 0) {
+    $env:AI_MINIMAX_ITERATIONS = "$MinimaxIterations"
+} else {
+    Remove-Item Env:\AI_MINIMAX_ITERATIONS -ErrorAction SilentlyContinue
+}
+$env:AI_MINIMAX_ABCD_DEPTH = "$MinimaxAbcdDepth"
+$env:AI_MINIMAX_ABCD_PLAYOUT = "$MinimaxAbcdPlayout"
 if ($KeepPlanningUnitIds) {
     Remove-Item Env:\AI_ISOLATE_UNIT_IDS -ErrorAction SilentlyContinue
 } else {
@@ -240,8 +304,17 @@ foreach ($map in $mapFiles) {
             foreach ($opponent in $Opponents) {
                 $isRandom = ($random -contains $aiName) -or ($random -contains $opponent)
                 $isKnownGap = (-not $Strict) -and (($knownGaps -contains $aiName) -or ($knownGaps -contains $opponent))
+                $isMinimax = $minimax -contains $aiName
+                if ($isMinimax -and ($minimaxMapFiles -notcontains $map)) {
+                    continue
+                }
+                $caseCycles = if ($isMinimax -and $MinimaxCycles -gt 0) {
+                    [Math]::Min($Cycles, $MinimaxCycles)
+                } else {
+                    $Cycles
+                }
                 $total++
-                $common = @($map, "1", "1", "$seed", "$Cycles", "$ActionInterval", "$StateInterval", $aiName, $opponent)
+                $common = @($map, "1", "1", "$seed", "$caseCycles", "$ActionInterval", "$StateInterval", $aiName, $opponent)
                 $javaOut = (& java -cp $JavaCp AiDump @common 2>$null) |
                     Where-Object { $_ -match '^(STATE|ACT|FINAL|ERROR)' }
                 $javaExit = $LASTEXITCODE
@@ -289,6 +362,10 @@ foreach ($map in $mapFiles) {
         @("AI_AHTN_ITERATIONS", $previousAhtnIterations),
         @("AI_PUPPET_ITERATIONS", $previousPuppetIterations),
         @("AI_PUPPET_PLAN_PLAYOUTS", $previousPuppetPlanPlayouts),
+        @("AI_MINIMAX_LOOKAHEAD", $previousMinimaxLookahead),
+        @("AI_MINIMAX_ITERATIONS", $previousMinimaxIterations),
+        @("AI_MINIMAX_ABCD_DEPTH", $previousMinimaxAbcdDepth),
+        @("AI_MINIMAX_ABCD_PLAYOUT", $previousMinimaxAbcdPlayout),
         @("AI_ISOLATE_UNIT_IDS", $previousIsolateUnitIds)
     )) {
         $name = $entry[0]

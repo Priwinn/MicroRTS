@@ -102,11 +102,48 @@ public final class AiDump {
         }
         try {
             Constructor<?> ctor = c.getConstructor(UnitTypeTable.class);
-            return configurePuppet((AI) ctor.newInstance(utt));
+            return configureMinimax(configurePuppet((AI) ctor.newInstance(utt)));
         } catch (NoSuchMethodException ignored) {
             Constructor<?> ctor = c.getConstructor();
-            return configurePuppet((AI) ctor.newInstance());
+            return configureMinimax(configurePuppet((AI) ctor.newInstance()));
         }
+    }
+
+    /**
+     * Minimax lookahead is an absolute game-time horizon in Java. Bound it so
+     * melee-map and long-game comparisons finish in both implementations, and
+     * give IDABCD a deterministic iteration budget instead of wall-clock time.
+     */
+    private static AI configureMinimax(AI ai) throws Exception {
+        String name = ai.getClass().getSimpleName();
+        if (name.equals("RTMinimax")) {
+            String lookahead = System.getenv("AI_MINIMAX_LOOKAHEAD");
+            if (lookahead != null) {
+                Method setter = ai.getClass().getMethod("setLookAhead", int.class);
+                setter.invoke(ai, Integer.parseInt(lookahead));
+            }
+        }
+        if (name.equals("ABCD")) {
+            String depth = System.getenv("AI_MINIMAX_ABCD_DEPTH");
+            if (depth != null) {
+                Method setter = ai.getClass().getMethod("setMaxDepth", int.class);
+                setter.invoke(ai, Integer.parseInt(depth));
+            }
+            String playout = System.getenv("AI_MINIMAX_ABCD_PLAYOUT");
+            if (playout != null) {
+                Method setter = ai.getClass().getMethod("setPlayoutLookahead", int.class);
+                setter.invoke(ai, Integer.parseInt(playout));
+            }
+        }
+        if (name.equals("IDABCD") && ai instanceof AIWithComputationBudget) {
+            String iterations = System.getenv("AI_MINIMAX_ITERATIONS");
+            if (iterations != null) {
+                AIWithComputationBudget budgeted = (AIWithComputationBudget) ai;
+                budgeted.setTimeBudget(0);
+                budgeted.setIterationsBudget(Integer.parseInt(iterations));
+            }
+        }
+        return ai;
     }
 
     /**
@@ -310,7 +347,13 @@ public final class AiDump {
                 GameState view = gs;
                 if (partial) view = new PartiallyObservableGameState(gs, player);
                 long savedNextId = Unit.next_ID;
+                long actionStart = System.nanoTime();
                 PlayerAction pa = player == 0 ? ai1.getAction(player, view) : ai2.getAction(player, view);
+                long actionNanos = System.nanoTime() - actionStart;
+                if (System.getenv("AI_TIMING") != null) {
+                    System.out.println("TIME " + gs.getTime() + " " + player + " "
+                            + String.format(java.util.Locale.ROOT, "%.3f", actionNanos / 1_000_000.0));
+                }
                 if (System.getenv("AI_ISOLATE_UNIT_IDS") != null) {
                     // Search AIs create units in simulated states, advancing the
                     // JVM-global counter by an amount that depends on their
