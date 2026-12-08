@@ -11,6 +11,7 @@ use crate::units::UnitTypeTable;
 
 pub mod abstraction;
 pub mod ahtn;
+pub mod bots;
 pub mod core;
 pub mod evaluation;
 pub mod machinelearning;
@@ -335,6 +336,7 @@ pub fn make_ai_with_utt(name: &str, seed: i64, utt: &UnitTypeTable) -> Result<Bo
         WorkerDefense, WorkerRush, WorkerRushPlusPlus,
     };
     use crate::ai::ahtn::AHTNAI;
+    use crate::ai::bots::izanagi::Izanagi;
     use crate::ai::mcts::{
         BS1_NaiveMCTS, BS2_NaiveMCTS, BS3_NaiveMCTS, DownsamplingUCT, InformedNaiveMCTS, NaiveMCTS,
         TwoPhaseNaiveMCTS, TwoPhaseNaiveMCTSPerNode, UCTFirstPlayUrgency, UCTUnitActions, MLPSMCTS,
@@ -464,6 +466,9 @@ pub fn make_ai_with_utt(name: &str, seed: i64, utt: &UnitTypeTable) -> Result<Bo
         | "ai.stochastic.UnitActionProbabilityDistributionAI" => Ok(Box::new(
             UnitActionProbabilityDistributionAI::uniform(utt.clone()),
         )),
+        "Izanagi" | "ai.competition.IzanagiBot.Izanagi" => {
+            Ok(Box::new(Izanagi::with_seed(utt.clone(), seed)))
+        }
         other => Err(Error::Unsupported(format!("unknown AI '{other}'"))),
     }
 }
