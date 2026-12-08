@@ -337,6 +337,7 @@ pub fn make_ai_with_utt(name: &str, seed: i64, utt: &UnitTypeTable) -> Result<Bo
     };
     use crate::ai::ahtn::AHTNAI;
     use crate::ai::bots::tiamat::{Tiamat, TiamatConfig};
+    use crate::ai::bots::Droplet;
     use crate::ai::mcts::{
         BS1_NaiveMCTS, BS2_NaiveMCTS, BS3_NaiveMCTS, DownsamplingUCT, InformedNaiveMCTS, NaiveMCTS,
         TwoPhaseNaiveMCTS, TwoPhaseNaiveMCTSPerNode, UCTFirstPlayUrgency, UCTUnitActions, MLPSMCTS,
@@ -473,6 +474,7 @@ pub fn make_ai_with_utt(name: &str, seed: i64, utt: &UnitTypeTable) -> Result<Bo
                 ..TiamatConfig::default()
             },
         ))),
+        "Droplet" | "GNS.Droplet" => Ok(Box::new(Droplet::with_seed(utt.clone(), seed))),
         other => Err(Error::Unsupported(format!("unknown AI '{other}'"))),
     }
 }

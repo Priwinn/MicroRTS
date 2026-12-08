@@ -1,23 +1,18 @@
-//! Competition bots that do not have a counterpart in the `src/ai` core tree.
+//! Controllers that ship as external microRTS jars.
 //!
-//! The first bot here is Tiamat (`ai.competition.tiamat.Tiamat`).  Its support
-//! code lives in the `tiamat` submodule so the rest of the Rust AI tree only
-//! needs a registry entry.
+//! Ported bots:
 //!
-//! Reused shared Rust modules: [`crate::ai::abstraction::AbstractionLayerAI`]
-//! (abstract actions/build-position bug), [`crate::ai::abstraction::POLightRush`],
-//! [`crate::ai::evaluation::SimpleSqrtEvaluationFunction`] (number 3),
-//! [`crate::pathfinding::AStarPathFinder`], [`crate::ai::RandomBiasedAI`], and
-//! the budget/AI traits in [`crate::ai::core`].
+//! - `tiamat` (`ai.competition.tiamat.Tiamat`)
+//! - `droplet` (`GNS.Droplet`)
 //!
-//! Bot-local pieces that were missing and may deserve centralization if a
-//! second bot needs them: the `ai.configurablescript` expanded-script family
-//! (`Parameters`, `ScriptsCreator`, `BasicExpandedConfigurableScript`, the
-//! three behavior classes) and the asymmetric SSS stack
-//! (`UnitScriptData`, `AdaptableStratType`, `SSSmRTSScriptChoiceRandom`).
+//! The support code for each bot lives in its own submodule so the rest of the
+//! Rust AI tree only needs a registry entry. Bot-local pieces that may be
+//! shared by later bots are documented in `docs/BOTS_PORT_PLAN.md`.
 
+pub mod droplet;
 pub mod tiamat;
 
+pub use droplet::Droplet;
 pub use tiamat::{
     BasicExpandedConfigurableScript, ScriptsCreator, SssScriptChoiceRandom, Tiamat, TiamatConfig,
 };
