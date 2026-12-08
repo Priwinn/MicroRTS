@@ -1,4 +1,23 @@
 //! Board evaluation functions (`ai.evaluation`).
+//!
+//! Numeric behavior mirrors the Java reference, including its integer
+//! arithmetic:
+//!
+//! * `SimpleSqrtEvaluationFunction`/`3` compute
+//!   `Math.sqrt(getHitPoints() / getMaxHitPoints())`; both operands are Java
+//!   `int`s, so damaged units contribute `sqrt(0) == 0`. Only
+//!   `SimpleSqrtEvaluationFunction2` uses `sqrt(hp) / maxHP`.
+//! * `SimpleEvaluationFunction`/`SimpleOptEvaluationFunction` multiply
+//!   `cost * hitPoints` as `int` before converting to `float`.
+//! * `upperBound` accumulates `int` resource counts before converting.
+//! * `LanchesterEvaluationFunction` keeps Java's `float` weight literals and
+//!   computes `Math.pow` in `double`.
+//!
+//! One implementation detail can still differ in the last bit: Java's
+//! `Math.pow` is fdlibm, while Rust's `f64::powf` delegates to the platform
+//! libm. The Java-golden tests cover the reachable `Lanchester` inputs used by
+//! the port (including the 128-wide weight column) and match bit-for-bit; a
+//! platform with a differently-rounded `pow` is the only residual risk.
 
 use crate::state::GameState;
 use crate::units::Unit;
@@ -11,18 +30,14 @@ pub trait EvaluationFunction {
     fn name(&self) -> &'static str;
 }
 
-fn unit_max_hp(gs: &GameState, unit: &Unit) -> f32 {
+/// Java `Unit.getCost()`/`Unit.getMaxHitPoints()` are `int`; keep the integer
+/// values so that call sites can reproduce Java's integer division and
+/// `int`-to-`float` conversion order.
+fn unit_cost_max_hp(gs: &GameState, unit: &Unit) -> (i32, i32) {
     gs.utt()
         .get_unit_type(unit.type_id)
-        .map(|t| t.hp as f32)
-        .unwrap_or(1.0)
-}
-
-fn unit_cost(gs: &GameState, unit: &Unit) -> f32 {
-    gs.utt()
-        .get_unit_type(unit.type_id)
-        .map(|t| t.cost as f32)
-        .unwrap_or(0.0)
+        .map(|t| (t.cost, t.hp))
+        .unwrap_or((0, 1))
 }
 
 fn resources(gs: &GameState, player: i32) -> f32 {
@@ -52,7 +67,8 @@ impl SimpleEvaluationFunction {
     pub fn optimized() -> Self {
         Self {
             resource: 0.19059792,
-            resource_in_worker: 0.605_135_3,
+            // Java's 0.60513535f; shortest `f32` spelling is identical.
+            resource_in_worker: 0.6051353,
             unit_bonus_multiplier: 0.30983887,
         }
     }
@@ -64,8 +80,13 @@ impl SimpleEvaluationFunction {
                 continue;
             }
             score += unit.resources as f32 * self.resource_in_worker;
-            score += self.unit_bonus_multiplier
-                * (unit_cost(gs, unit) * unit.hitpoints as f32 / unit_max_hp(gs, unit));
+            let (cost, max_hp) = unit_cost_max_hp(gs, unit);
+            // Java: UNIT_BONUS_MULTIPLIER * (getCost() * getHitPoints())
+            //       / (float) getMaxHitPoints()
+            // `getCost() * getHitPoints()` is an int multiplication first.
+            let hp_bonus = self.unit_bonus_multiplier * (cost.wrapping_mul(unit.hitpoints) as f32)
+                / (max_hp as f32);
+            score += hp_bonus;
         }
         score
     }
@@ -77,17 +98,24 @@ impl EvaluationFunction for SimpleEvaluationFunction {
     }
 
     fn upper_bound(&self, gs: &GameState) -> f32 {
-        let mut free_resources = 0.0;
-        let mut player_resources = [resources(gs, 0), resources(gs, 1)];
+        let mut free_resources: i32 = 0;
+        let mut player_resources = [
+            gs.get_player(0).map(|p| p.resources).unwrap_or(0),
+            gs.get_player(1).map(|p| p.resources).unwrap_or(0),
+        ];
         for unit in &gs.pgs().units {
             match unit.player {
-                -1 => free_resources += unit.resources as f32,
-                0 => player_resources[0] += unit.resources as f32 + unit_cost(gs, unit),
-                1 => player_resources[1] += unit.resources as f32 + unit_cost(gs, unit),
+                -1 => free_resources = free_resources.wrapping_add(unit.resources),
+                player @ (0 | 1) => {
+                    let (cost, _) = unit_cost_max_hp(gs, unit);
+                    let slot = &mut player_resources[player as usize];
+                    *slot = slot.wrapping_add(unit.resources).wrapping_add(cost);
+                }
                 _ => {}
             }
         }
-        (free_resources + player_resources[0].max(player_resources[1])) * self.unit_bonus_multiplier
+        (free_resources.wrapping_add(player_resources[0].max(player_resources[1]))) as f32
+            * self.unit_bonus_multiplier
     }
 
     fn name(&self) -> &'static str {
@@ -162,13 +190,30 @@ impl SimpleSqrtEvaluationFunction {
             }
             any_unit = true;
             score += unit.resources as f32 * self.resource_in_worker;
-            let hp_ratio = unit.hitpoints as f32 / unit_max_hp(gs, unit);
-            let factor = if self.victory_bonus {
-                (unit.hitpoints as f32).sqrt() / unit_max_hp(gs, unit)
+            let (cost, max_hp) = unit_cost_max_hp(gs, unit);
+            // Java computes the HP term in `double` and the compound `score +=`
+            // casts the sum back to `float` once per unit.
+            let hp_bonus = if self.victory_bonus {
+                // SimpleSqrtEvaluationFunction2:
+                // UNIT_BONUS_MULTIPLIER * (cost * Math.sqrt(hp) / max_hp)
+                self.unit_bonus_multiplier as f64
+                    * (cost as f64 * (unit.hitpoints as f64).sqrt() / max_hp as f64)
             } else {
-                hp_ratio.sqrt()
+                // SimpleSqrtEvaluationFunction1/3:
+                // Math.sqrt(getHitPoints() / getMaxHitPoints()) is *integer*
+                // division in Java: 1 for an undamaged unit, 0 otherwise.
+                let ratio = (unit.hitpoints / max_hp) as f64;
+                if self.normalized {
+                    // SimpleSqrtEvaluationFunction3:
+                    // UNIT_BONUS_MULTIPLIER * cost * Math.sqrt(ratio)
+                    ((self.unit_bonus_multiplier * (cost as f32)) as f64) * ratio.sqrt()
+                } else {
+                    // SimpleSqrtEvaluationFunction:
+                    // UNIT_BONUS_MULTIPLIER * (cost * Math.sqrt(ratio))
+                    (self.unit_bonus_multiplier as f64) * (cost as f64 * ratio.sqrt())
+                }
             };
-            score += self.unit_bonus_multiplier * unit_cost(gs, unit) * factor;
+            score = (score as f64 + hp_bonus) as f32;
         }
         if !any_unit {
             return 0.0;
@@ -219,26 +264,29 @@ impl EvaluationFunction for SimpleSqrtEvaluationFunction {
 pub struct LanchesterEvaluationFunction;
 
 impl LanchesterEvaluationFunction {
-    const W_BASE: [f32; 2] = [0.12900641, 0.48944974];
-    const W_RAX: [f32; 2] = [0.23108197, 0.55022866];
-    const W_WORKER: [f32; 2] = [0.18122298, -0.00785147];
-    const W_LIGHT: [f32; 2] = [1.7496678, 0.125_872_4];
-    const W_RANGE: [f32; 2] = [1.679384, 0.02991837];
+    // Java's float literals rounded to their shortest `f32` representation.
+    const W_BASE: [f32; 2] = [0.12900642, 0.48944974];
+    const W_RAX: [f32; 2] = [0.23108198, 0.55022866];
+    const W_WORKER: [f32; 2] = [0.18122299, -0.007851469];
+    const W_LIGHT: [f32; 2] = [1.7496678, 0.12587242];
+    const W_RANGE: [f32; 2] = [1.679384, 0.029918374];
     const W_HEAVY: [f32; 2] = [3.9012442, 0.1641424];
     const W_MINERALS_CARRIED: [f32; 2] = [0.35662296, 0.010614901];
     const W_MINERALS_MINED: [f32; 2] = [0.30141655, 0.38643843];
     const ORDER: f32 = 1.7;
 
     fn sigmoid(x: f32) -> f32 {
-        1.0 / (1.0 + (-x).exp())
+        // Java: (float) (1.0f / (1.0f + Math.pow(Math.E, (0.0f - x))))
+        let exponent = (0.0f32 - x) as f64;
+        (1.0f64 / (1.0f64 + std::f64::consts::E.powf(exponent))) as f32
     }
 
     pub fn base_score(&self, player: i32, gs: &GameState) -> f32 {
         let index = if gs.pgs().width() == 128 { 1 } else { 0 };
-        let mut score = 0.0;
-        let mut score_buildings = 0.0;
+        let mut score = 0.0f32;
+        let mut score_buildings = 0.0f32;
         let mut nr_units: f32 = 0.0;
-        let mut res_carried = 0.0;
+        let mut res_carried = 0.0f32;
         for unit in &gs.pgs().units {
             if unit.player != player {
                 continue;
@@ -249,33 +297,39 @@ impl LanchesterEvaluationFunction {
                 .get_unit_type(unit.type_id)
                 .map(|t| t.name.as_str())
                 .unwrap_or("");
-            let max_hp = unit_max_hp(gs, unit).max(1.0);
+            let (_, max_hp) = unit_cost_max_hp(gs, unit);
+            let hit_points = unit.hitpoints as f32;
             match name {
-                "Base" => score_buildings += Self::W_BASE[index] * unit.hitpoints as f32,
-                "Barracks" => score_buildings += Self::W_RAX[index] * unit.hitpoints as f32,
+                "Base" => score_buildings += Self::W_BASE[index] * hit_points,
+                "Barracks" => score_buildings += Self::W_RAX[index] * hit_points,
                 "Worker" => {
                     nr_units += 1.0;
-                    score += Self::W_WORKER[index] * unit.hitpoints as f32;
+                    score += Self::W_WORKER[index] * hit_points;
                 }
                 "Light" => {
                     nr_units += 1.0;
-                    score += Self::W_LIGHT[index] * unit.hitpoints as f32 / max_hp;
+                    score += Self::W_LIGHT[index] * hit_points / max_hp as f32;
                 }
                 "Ranged" => {
                     nr_units += 1.0;
-                    score += Self::W_RANGE[index] * unit.hitpoints as f32;
+                    score += Self::W_RANGE[index] * hit_points;
                 }
                 "Heavy" => {
                     nr_units += 1.0;
-                    score += Self::W_HEAVY[index] * unit.hitpoints as f32 / max_hp;
+                    score += Self::W_HEAVY[index] * hit_points / max_hp as f32;
                 }
                 _ => {}
             }
         }
-        score * nr_units.powf(Self::ORDER - 1.0)
-            + score_buildings
+        // Java: (float) (score * Math.pow(nr_units, order - 1))
+        let exponent = (Self::ORDER - 1.0f32) as f64;
+        let mut final_score = ((score as f64) * (nr_units as f64).powf(exponent)) as f32;
+        // Java: score += score_buildings + res_carried * W + resources * W
+        let extra = score_buildings
             + res_carried * Self::W_MINERALS_CARRIED[index]
-            + resources(gs, player) * Self::W_MINERALS_MINED[index]
+            + resources(gs, player) * Self::W_MINERALS_MINED[index];
+        final_score += extra;
+        final_score
     }
 }
 
