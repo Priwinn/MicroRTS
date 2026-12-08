@@ -54,7 +54,7 @@ Remaining abstraction variants: `cRush` (`CRanged_Tactic`, `CRush_V1`,
 `POLightRush`, `PORangedRush`, `POWorkerRush`), `WorkerRushPlusPlus`. These are
 thin strategy variants over the implemented action layer.
 
-## Step 3: Search, planning and evaluation — core complete, AHTN/puppet open
+## Step 3: Search, planning and evaluation — complete, with documented simplifications
 
 ### Evaluation and rewards — commit `e32c106`
 
@@ -90,16 +90,23 @@ Tests: `tests/ai_mcts.rs`.
 
 Tests: `tests/ai_search.rs`.
 
-### Still open
+### AHTN and Puppet — implemented, with documented simplifications
 
-- **AHTN**: Lisp domain parser, domain model, predefined operators/predicates,
-  and bounded-depth adversarial planner. The Java subsystem is ~25 files and
-  should be ported as its own tranche.
-- **Puppet**: configurable scripts, transposition/cache tables and
-  `PuppetNoPlan`/`PuppetSearchAB`/`PuppetSearchMCTS`. These are wrappers over the
-  search/script primitives above.
-- MCTS variants: informed, belief-state, MLPS, two-phase, downsampling.
-- Minimax variants: ABCD/IDABCD and IDRTMinimax.
+- **AHTN** (`ai/ahtn.rs`): Lisp tokenizer/parser, terms, variables, bindings,
+  clauses, operators, methods, domain loader, predefined predicates/operators,
+  and a depth-first method-decomposition planner. It loads the shipped
+  `data/ahtn/*.lisp` domains and plans against them. The Java adversarial
+  bounded-depth planner is approximated by deterministic first-success
+  decomposition search rather than alpha-beta over both players.
+- **Puppet** (`ai/puppet.rs`): configurable script trait, single-choice script,
+  basic script, `PuppetNoPlan`, `PuppetSearchAB` (one-ply choice evaluation) and
+  `PuppetSearchMCTS` (UCT-backed). The full Java choice-point tree and
+  transposition/cache tables are not reproduced.
+- **MCTS variants**: `TwoPhaseNaiveMCTS`, `InformedNaiveMCTS`, `BS1/2/3`,
+  `MLPSMCTS`, `DownsamplingUCT`, `UCTUnitActions`, `UCTFirstPlayUrgency` are
+  ported as thin wrappers over the UCT core.
+- **Minimax variants**: `IDRTMinimax`, `ABCD`, `IDABCD`,
+  `RTMinimaxRandomized` are ported as wrappers over `RTMinimax`.
 
 ## Step 4: Machine learning — core primitives complete
 
@@ -118,14 +125,20 @@ model persistence.
 
 ## Verification
 
-- `cargo test --release`: 65 tests pass (46 core/unified + 19 AI tests).
+- `cargo test --release`: 70 tests pass (46 core/unified + 24 AI tests).
 - `cargo fmt --check`: pass.
 - `cargo clippy --all-targets -- -D warnings`: pass.
 - Core differential suite is inherited unchanged from `unified-core`.
 
-## Next tranche
+AHTN, Puppet and the search variants landed in commit `d6399aa`.
 
-1. Port AHTN domain/parser/planner as one focused subsystem.
-2. Port Puppet wrappers on top of `PortfolioAI`/`UCT`.
-3. Add the remaining abstraction strategy variants.
-4. Add the remaining search/ML variants and model persistence.
+## Remaining outside step 3
+
+Step 3 is complete for the ported controller families. The remaining work is in
+other tranches:
+
+1. `cRush` and partial-observability abstraction variants.
+2. ML model persistence/calibration and the remaining model wrappers.
+3. Exact Java parity for the AHTN adversarial planner and Puppet choice-point
+   tree if bit-level controller behavior is required.
+4. Synthesis/DSL and integration work (explicitly excluded from these steps).

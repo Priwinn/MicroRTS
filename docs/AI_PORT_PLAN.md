@@ -111,5 +111,6 @@ One commit per coherent subtype:
 11. registry/docs/benchmarks
 
 Progress is reported after each commit with tests and any intentional
-deviations. Current implementation status, including the remaining AHTN and
-puppet tranches, is tracked in [`AI_PORT_STATUS.md`](AI_PORT_STATUS.md).
+deviations. Current implementation status, including the AHTN/Puppet
+simplifications and the remaining non-step-3 variants, is tracked in
+[`AI_PORT_STATUS.md`](AI_PORT_STATUS.md).
