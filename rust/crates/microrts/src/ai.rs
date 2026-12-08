@@ -340,7 +340,7 @@ pub fn make_ai_with_utt(name: &str, seed: i64, utt: &UnitTypeTable) -> Result<Bo
         TwoPhaseNaiveMCTS, TwoPhaseNaiveMCTSPerNode, UCTFirstPlayUrgency, UCTUnitActions, MLPSMCTS,
         UCT,
     };
-    use crate::ai::minimax::{IDRTMinimax, RTMinimax, RTMinimaxRandomized, ABCD, IDABCD};
+    use crate::ai::minimax::{IDRTMinimax, IDRTMinimaxRandomized, RTMinimax, ABCD, IDABCD};
     use crate::ai::montecarlo::lsi::LSI;
     use crate::ai::montecarlo::MonteCarlo;
     use crate::ai::portfolio::portfoliogreedysearch::PGSAI;
@@ -403,13 +403,15 @@ pub fn make_ai_with_utt(name: &str, seed: i64, utt: &UnitTypeTable) -> Result<Bo
         "PORangedRush" | "ai.abstraction.partialobservability.PORangedRush" => {
             Ok(Box::new(PORangedRush::new(utt.clone())))
         }
-        "RTMinimax" | "ai.minimax.RTMiniMax.RTMinimax" => Ok(Box::new(RTMinimax::new(10))),
-        "IDRTMinimax" | "ai.minimax.RTMiniMax.IDRTMinimax" => Ok(Box::new(IDRTMinimax::new())),
-        "ABCD" | "ai.minimax.ABCD.ABCD" => Ok(Box::new(ABCD::new())),
-        "IDABCD" | "ai.minimax.ABCD.IDABCD" => Ok(Box::new(IDABCD::new())),
-        "RTMinimaxRandomized" | "ai.minimax.RTMiniMax.IDRTMinimaxRandomized" => {
-            Ok(Box::new(RTMinimaxRandomized::new()))
+        "RTMinimax" | "ai.minimax.RTMiniMax.RTMinimax" => Ok(Box::new(RTMinimax::new(50))),
+        "IDRTMinimax" | "ai.minimax.RTMiniMax.IDRTMinimax" => {
+            Ok(Box::new(IDRTMinimax::with_utt(utt)))
         }
+        "ABCD" | "ai.minimax.ABCD.ABCD" => Ok(Box::new(ABCD::with_utt(utt))),
+        "IDABCD" | "ai.minimax.ABCD.IDABCD" => Ok(Box::new(IDABCD::with_utt(utt))),
+        "IDRTMinimaxRandomized"
+        | "ai.minimax.RTMiniMax.IDRTMinimaxRandomized"
+        | "RTMinimaxRandomized" => Ok(Box::new(IDRTMinimaxRandomized::with_utt(utt))),
         "UCT" | "ai.mcts.uct.UCT" => Ok(Box::new(UCT::java_default_with_seed(seed))),
         "NaiveMCTS" | "ai.mcts.naivemcts.NaiveMCTS" => {
             Ok(Box::new(NaiveMCTS::java_default_with_seed(seed)))
