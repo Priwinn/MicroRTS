@@ -43,6 +43,10 @@ pub struct GameState {
     /// Mirrors Java's lazily allocated `vectorObservation` cache, one cell per
     /// player so both players' observations can be borrowed simultaneously.
     pub vector_observation: ObservationCache,
+    /// Set on the inner state of a `PartiallyObservableGameState`, mirroring
+    /// Java's `gs instanceof PartiallyObservableGameState` checks. `None` is a
+    /// fully observable state.
+    pub partial_observer: Option<i32>,
 }
 
 impl Clone for GameState {
@@ -62,6 +66,7 @@ impl GameState {
             unit_actions: Vec::new(),
             unit_cancellation_counter: 0,
             vector_observation: [RefCell::new(None), RefCell::new(None)],
+            partial_observer: None,
         }
     }
 
@@ -73,6 +78,7 @@ impl GameState {
             unit_actions: Vec::new(),
             unit_cancellation_counter: 0,
             vector_observation: [RefCell::new(None), RefCell::new(None)],
+            partial_observer: None,
         }
     }
 
@@ -183,6 +189,7 @@ impl GameState {
             unit_actions: self.unit_actions.clone(),
             unit_cancellation_counter: self.unit_cancellation_counter,
             vector_observation: [RefCell::new(None), RefCell::new(None)],
+            partial_observer: self.partial_observer,
         }
     }
 
@@ -462,6 +469,7 @@ impl GameState {
             unit_actions: self.unit_actions.clone(),
             unit_cancellation_counter: self.unit_cancellation_counter,
             vector_observation: [RefCell::new(None), RefCell::new(None)],
+            partial_observer: self.partial_observer,
         };
         gs.issue(pa);
         gs
@@ -663,6 +671,12 @@ impl GameState {
 
     pub fn observable(&self, _x: i32, _y: i32) -> bool {
         true
+    }
+
+    /// Observer of the partial view wrapping this state, if any. This is the
+    /// Rust equivalent of Java's `gs instanceof PartiallyObservableGameState`.
+    pub fn partial_observer(&self) -> Option<i32> {
+        self.partial_observer
     }
 
     pub fn dump_action_assignments(&self) {

@@ -329,9 +329,10 @@ pub fn make_ai(name: &str, seed: i64) -> Result<Box<dyn AI>> {
 /// both accepted; unknown names are reported rather than silently falling back.
 pub fn make_ai_with_utt(name: &str, seed: i64, utt: &UnitTypeTable) -> Result<Box<dyn AI>> {
     use crate::ai::abstraction::{
-        EMRDeterministico, EconomyMilitaryRush, EconomyRush, EconomyRushBurster, HeavyDefense,
-        HeavyRush, LightDefense, LightRush, RangedDefense, RangedRush, SimpleEconomyRush,
-        WorkerDefense, WorkerRush,
+        CRush_V1, CRush_V2, EMRDeterministico, EconomyMilitaryRush, EconomyRush,
+        EconomyRushBurster, HeavyDefense, HeavyRush, LightDefense, LightRush, POHeavyRush,
+        POLightRush, PORangedRush, POWorkerRush, RangedDefense, RangedRush, SimpleEconomyRush,
+        WorkerDefense, WorkerRush, WorkerRushPlusPlus,
     };
     use crate::ai::ahtn::AHTNAI;
     use crate::ai::mcts::{
@@ -383,6 +384,23 @@ pub fn make_ai_with_utt(name: &str, seed: i64, utt: &UnitTypeTable) -> Result<Bo
         }
         "EMRDeterministico" | "ai.abstraction.EMRDeterministico" => {
             Ok(Box::new(EMRDeterministico::new(utt.clone())))
+        }
+        "WorkerRushPlusPlus" | "ai.abstraction.WorkerRushPlusPlus" => {
+            Ok(Box::new(WorkerRushPlusPlus::new(utt.clone())))
+        }
+        "CRush_V1" | "ai.abstraction.cRush.CRush_V1" => Ok(Box::new(CRush_V1::new(utt.clone()))),
+        "CRush_V2" | "ai.abstraction.cRush.CRush_V2" => Ok(Box::new(CRush_V2::new(utt.clone()))),
+        "POWorkerRush" | "ai.abstraction.partialobservability.POWorkerRush" => {
+            Ok(Box::new(POWorkerRush::new(utt.clone())))
+        }
+        "POLightRush" | "ai.abstraction.partialobservability.POLightRush" => {
+            Ok(Box::new(POLightRush::new(utt.clone())))
+        }
+        "POHeavyRush" | "ai.abstraction.partialobservability.POHeavyRush" => {
+            Ok(Box::new(POHeavyRush::new(utt.clone())))
+        }
+        "PORangedRush" | "ai.abstraction.partialobservability.PORangedRush" => {
+            Ok(Box::new(PORangedRush::new(utt.clone())))
         }
         "RTMinimax" | "ai.minimax.RTMiniMax.RTMinimax" => Ok(Box::new(RTMinimax::new(10))),
         "IDRTMinimax" | "ai.minimax.RTMiniMax.IDRTMinimax" => Ok(Box::new(IDRTMinimax::new())),
