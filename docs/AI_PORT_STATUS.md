@@ -232,7 +232,8 @@ dependency maps, deviations and the bot smoke matrix.
 - `cargo clippy --all-targets -- -D warnings`: pass.
 - Core engine differential: pass (108 standard cases; 1260 full cases).
 - AI equivalence: exact action/state hashes for deterministic families;
-  randomized families are seeded smoke checks.
+  randomized families are seeded smoke checks. The standard profile is
+  **252/252 exact** in 15m44s (engine 42.7s, AI 13m20s).
 
 Run `rust/scripts/verify.ps1 -Mode fast|standard|full` for the tiered
 whole-port gates. Per-case progress, elapsed time and ETA are printed.
