@@ -147,6 +147,16 @@ pub struct GoldenCandidate {
 }
 
 #[derive(Clone, Debug)]
+pub struct GoldenPO {
+    pub frame: i32,
+    pub player: i32,
+    pub feature: usize,
+    pub width: usize,
+    pub height: usize,
+    pub values: Vec<i32>,
+}
+
+#[derive(Clone, Debug)]
 pub struct GoldenScenario {
     pub name: String,
     pub map: String,
@@ -157,6 +167,7 @@ pub struct GoldenScenario {
     pub choice_seed: i64,
     pub frames: Vec<GoldenFrame>,
     pub candidates: Vec<GoldenCandidate>,
+    pub partial_observations: Vec<GoldenPO>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -201,6 +212,7 @@ impl GoldenFile {
                         choice_seed: parse_i64(tokens[7])?,
                         frames: Vec::new(),
                         candidates: Vec::new(),
+                        partial_observations: Vec::new(),
                     });
                 }
                 "frame" => {
@@ -251,6 +263,25 @@ impl GoldenFile {
                         actions.push(GoldenAction::from_fields(&tokens, 3 + i * 6, -1)?);
                     }
                     pending.actions.push(actions);
+                }
+                "po" => {
+                    if tokens.len() < 7 {
+                        return Err(format!("line {}: short po record", line_number + 1));
+                    }
+                    let scenario = current.as_mut().ok_or("po outside scenario")?;
+                    let values = tokens[6]
+                        .split(',')
+                        .filter(|v| !v.is_empty())
+                        .map(parse_i32)
+                        .collect::<Result<Vec<i32>, String>>()?;
+                    scenario.partial_observations.push(GoldenPO {
+                        frame: parse_i32(tokens[1])?,
+                        player: parse_i32(tokens[2])?,
+                        feature: parse_usize(tokens[3])?,
+                        width: parse_usize(tokens[4])?,
+                        height: parse_usize(tokens[5])?,
+                        values,
+                    });
                 }
                 other => return Err(format!("line {}: unknown record '{other}'", line_number + 1)),
             }

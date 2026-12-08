@@ -22,6 +22,25 @@ To cite microRTS, please cite this paper:
 
 Santiago Ontañón (2013) The Combinatorial Multi-Armed Bandit Problem and its Application to Real-Time Strategy Games, In AIIDE 2013. pp. 58 - 64.
 
+## Rust core (migration branch `rust-migration/Hy4-Flash`)
+
+A Rust reimplementation of the deterministic simulation core lives in [`rust/`](rust/).
+It covers unit types, units, the physical/game state, action generation, conflict
+resolution, the headless game loop, partial observability and trace replay.
+Behavioural equivalence with this Java engine is checked by golden files in
+[`rust/golden/`](rust/golden/) (action lists, winners and state hashes compared
+frame by frame), and measured throughput is 3–7× the Java engine on the same
+seeded games ([`docs/BENCHMARKS.md`](docs/BENCHMARKS.md)).
+
+```sh
+cd rust && cargo test --all-targets           # equivalence + engine tests
+cargo build --release --bin bench              # benchmark binary
+```
+
+The phased migration contract and scope are in
+[`docs/MIGRATION_PLAN.md`](docs/MIGRATION_PLAN.md). The Java engine, AIs and GUI
+remain unchanged; the Rust crate is additive.
+
 ## Setting up microRTS in an IDE
 
 Watch [this YouTube video](https://www.youtube.com/watch?v=_jVOMNqw3Qs) to learn how to acquire microRTS and setup a project using Netbeans.

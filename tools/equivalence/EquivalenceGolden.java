@@ -10,6 +10,7 @@ import java.util.Random;
 
 import rts.GameState;
 import rts.PhysicalGameState;
+import rts.PartiallyObservableGameState;
 import rts.PlayerAction;
 import rts.PlayerActionGenerator;
 import rts.UnitAction;
@@ -105,6 +106,10 @@ public class EquivalenceGolden {
             if (t <= 2 || t == 5 || t == scenario.frames - 1) {
                 dumpCandidates(dumpBlocks, gs, 0, t);
                 dumpCandidates(dumpBlocks, gs, 1, t);
+                if (t == 0) {
+                    dumpPartialObservation(dumpBlocks, gs, 0, t);
+                    dumpPartialObservation(dumpBlocks, gs, 1, t);
+                }
             }
 
             gs.issue(pa0);
@@ -203,6 +208,27 @@ public class EquivalenceGolden {
             out.append('\n');
         }
         blocks.add(out.toString());
+    }
+
+    /** Dump the eight feature planes of a partially observable view. */
+    private static void dumpPartialObservation(List<String> blocks, GameState gs, int player, int frame) {
+        PartiallyObservableGameState po = new PartiallyObservableGameState(gs, player);
+        int[][][] observation = po.getVectorObservation(player);
+        int features = observation.length;
+        int height = features == 0 ? 0 : observation[0].length;
+        int width = height == 0 ? 0 : observation[0][0].length;
+        for (int feature = 0; feature < features; ++feature) {
+            StringBuilder out = new StringBuilder();
+            out.append("po ").append(frame).append(' ').append(player).append(' ')
+               .append(feature).append(' ').append(width).append(' ').append(height).append(' ');
+            for (int y = 0; y < height; ++y) {
+                for (int x = 0; x < width; ++x) {
+                    if (x > 0 || y > 0) out.append(',');
+                    out.append(observation[feature][y][x]);
+                }
+            }
+            blocks.add(out.append('\n').toString());
+        }
     }
 
     /** Mirrors the Rust `state_io::fingerprint` byte for byte. */

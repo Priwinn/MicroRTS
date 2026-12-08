@@ -9,7 +9,9 @@ pub mod engine;
 pub mod game;
 pub mod generator;
 pub mod map;
+pub mod partial;
 pub mod state_io;
+pub mod trace;
 pub mod types;
 
 pub use actions::{PlayerAction, ResourceUsage, UnitAction, TYPE_NONE};

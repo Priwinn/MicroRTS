@@ -78,6 +78,19 @@ Java AIs. They can consume the Rust engine through a later FFI/process boundary.
 * Map XML is parsed with a small purpose-built reader (no external crates), so the crate
   builds offline; only constructs used by `maps/*.xml` are supported.
 
+## Status
+
+All phases 0–5 are implemented and committed on this branch:
+
+* `rust/src/` contains the complete core crate (types, map loader, state engine,
+  generator, headless game loop, partial observability, trace replay).
+* `rust/golden/` contains Java-generated frame hashes, candidate action lists,
+  partial observations and benchmark workloads.
+* `cargo test --all-targets` passes; measured speedups and exact commands are in
+  `docs/BENCHMARKS.md`.
+* `.github/workflows/rust-core.yml` runs the tests and verifies that the golden
+  data can be regenerated from the Java engine.
+
 ## Commands
 
 ```sh

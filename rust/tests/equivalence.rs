@@ -9,6 +9,8 @@ use microrts_core::actions::PlayerAction;
 use microrts_core::engine::{GameState, PhysicalGameState};
 use microrts_core::generator::{action_tuple, PlayerActionGenerator};
 use microrts_core::map::MapData;
+use microrts_core::partial::PartiallyObservableGameState;
+use microrts_core::trace::Trace;
 use microrts_core::state_io::{fingerprint, GoldenAction, GoldenFile, GoldenScenario};
 use microrts_core::types::{JavaRandom, UnitTypeTable};
 use std::path::PathBuf;
@@ -40,6 +42,17 @@ fn golden_tuples<'a>(actions: impl IntoIterator<Item = &'a GoldenAction>) -> Vec
             )
         })
         .collect()
+}
+
+fn initial_state(scenario: &GoldenScenario) -> (GameState, UnitTypeTable) {
+    let utt = UnitTypeTable::with_version_and_policy(scenario.utt_version, scenario.policy);
+    let map = MapData::load(&repo_path(&scenario.map))
+        .unwrap_or_else(|e| panic!("{}: {e}", scenario.name));
+    let pgs = PhysicalGameState::from_map(&map, &utt);
+    (
+        GameState::with_seeds(pgs, utt.clone(), scenario.damage_seed, scenario.conflict_seed),
+        utt,
+    )
 }
 
 fn recorded_pa(gs: &GameState, frame: &microrts_core::state_io::GoldenFrame, player: i32, utt: &UnitTypeTable) -> PlayerAction {
@@ -161,6 +174,64 @@ fn java_golden_generation_and_execution_match_rust() {
     for scenario in &golden.scenarios {
         replay(scenario);
         println!("{}: {} frames matched", scenario.name, scenario.frames.len());
+    }
+}
+
+#[test]
+fn partial_observations_match_java() {
+    let golden = GoldenFile::load(&repo_path("rust/golden/golden.txt")).unwrap();
+    for scenario in &golden.scenarios {
+        let (gs, _utt) = initial_state(scenario);
+        let dumps: Vec<_> = scenario
+            .partial_observations
+            .iter()
+            .filter(|po| po.frame == 0)
+            .collect();
+        assert_eq!(dumps.len(), 16, "{}: expected 8 planes for each player", scenario.name);
+        for po in dumps {
+            let view = PartiallyObservableGameState::new(&gs, po.player);
+            let planes = view.vector_observation(po.player as usize);
+            assert_eq!(po.width, planes[0].len() / po.height.max(1));
+            assert_eq!(
+                planes[po.feature], po.values,
+                "{}: PO plane {} for player {} differs",
+                scenario.name, po.feature, po.player
+            );
+        }
+    }
+}
+
+#[test]
+fn trace_replay_matches_golden_frames() {
+    let golden = GoldenFile::load(&repo_path("rust/golden/golden.txt")).unwrap();
+    let scenario = golden.scenario("bases8x8-v1");
+    let (mut gs, utt) = initial_state(scenario);
+    let mut trace = Trace::new(utt.clone());
+    for frame in &scenario.frames {
+        let mut actions = Vec::new();
+        for action in &frame.actions {
+            assert!(gs.pgs.unit_by_id(action.unit_id).is_some());
+            actions.push((action.unit_id, action.unit_action(&utt)));
+        }
+        trace.add_entry(frame.time - 1, gs.pgs.clone(), actions);
+        for player in 0..2 {
+            let mut pa = recorded_pa(&gs, frame, player, &utt);
+            gs.issue(&mut pa);
+        }
+        gs.cycle();
+    }
+    assert_eq!(trace.get_length(), scenario.frames.last().unwrap().time - 1);
+    for frame in &scenario.frames {
+        let replayed = trace
+            .get_game_state_at_cycle(frame.time, scenario.damage_seed, scenario.conflict_seed)
+            .unwrap();
+        assert_eq!(
+            fingerprint(&replayed),
+            frame.hash,
+            "{}: trace replay diverged at frame {}",
+            scenario.name,
+            frame.time
+        );
     }
 }
 
