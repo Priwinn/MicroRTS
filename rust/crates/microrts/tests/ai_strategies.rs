@@ -1,8 +1,9 @@
 use std::path::Path;
 
 use microrts::ai::abstraction::{
-    HeavyDefense, HeavyRush, LightDefense, LightRush, RangedDefense, RangedRush, WorkerDefense,
-    WorkerRush,
+    EMRDeterministico, EconomyMilitaryRush, EconomyRush, EconomyRushBurster, HeavyDefense,
+    HeavyRush, LightDefense, LightRush, RangedDefense, RangedRush, SimpleEconomyRush,
+    WorkerDefense, WorkerRush,
 };
 use microrts::ai::AI;
 use microrts::units::UnitTypeTable;
@@ -29,7 +30,12 @@ fn every_standard_strategy_returns_a_legal_player_action() {
         Box::new(WorkerDefense::new(utt.clone())),
         Box::new(LightDefense::new(utt.clone())),
         Box::new(HeavyDefense::new(utt.clone())),
-        Box::new(RangedDefense::new(utt)),
+        Box::new(RangedDefense::new(utt.clone())),
+        Box::new(EconomyRush::new(utt.clone())),
+        Box::new(SimpleEconomyRush::new(utt.clone())),
+        Box::new(EconomyMilitaryRush::new(utt.clone())),
+        Box::new(EconomyRushBurster::new(utt.clone())),
+        Box::new(EMRDeterministico::new(utt)),
     ];
     for ai in &mut ais {
         let action = ai.get_action(0, &gs).unwrap();

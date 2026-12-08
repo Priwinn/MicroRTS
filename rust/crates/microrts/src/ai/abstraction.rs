@@ -7,7 +7,8 @@
 pub mod strategies;
 
 pub use strategies::{
-    HeavyDefense, HeavyRush, LightDefense, LightRush, RangedDefense, RangedRush, RushAI,
+    EMRDeterministico, EconomyMilitaryRush, EconomyRush, EconomyRushBurster, HeavyDefense,
+    HeavyRush, LightDefense, LightRush, RangedDefense, RangedRush, RushAI, SimpleEconomyRush,
     WorkerDefense, WorkerRush,
 };
 

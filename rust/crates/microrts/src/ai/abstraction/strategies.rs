@@ -510,6 +510,400 @@ rush_wrapper!(LightDefense, light_defense);
 rush_wrapper!(HeavyDefense, heavy_defense);
 rush_wrapper!(RangedDefense, ranged_defense);
 
+#[derive(Clone, Copy, Debug)]
+enum EconomyKind {
+    EconomyRush,
+    Simple,
+    Military,
+    Burster,
+    Deterministic,
+}
+
+impl EconomyKind {
+    fn worker_limit(self, bases: usize, barracks: usize) -> usize {
+        match self {
+            EconomyKind::EconomyRush => 4 + bases,
+            EconomyKind::Simple => 3 * bases.max(1),
+            EconomyKind::Military => {
+                if barracks == 0 {
+                    4
+                } else {
+                    8 * bases.max(1)
+                }
+            }
+            EconomyKind::Burster => 6 * bases.max(1),
+            EconomyKind::Deterministic => {
+                if barracks == 0 {
+                    4
+                } else {
+                    6 * bases.max(1)
+                }
+            }
+        }
+    }
+
+    fn deterministic(self) -> bool {
+        matches!(self, EconomyKind::Deterministic)
+    }
+}
+
+pub struct EconomyAI {
+    layer: AbstractionLayerAI,
+    utt: UnitTypeTable,
+    kind: PathFinderKind,
+    economy: EconomyKind,
+    worker_type: UnitTypeId,
+    base_type: UnitTypeId,
+    barracks_type: UnitTypeId,
+    light_type: Option<UnitTypeId>,
+    ranged_type: Option<UnitTypeId>,
+    heavy_type: Option<UnitTypeId>,
+    rng: crate::rng::JavaRandom,
+    name: &'static str,
+}
+
+impl EconomyAI {
+    fn new(utt: UnitTypeTable, kind: EconomyKind, name: &'static str) -> Self {
+        let worker_type = utt.index_of_name("Worker").unwrap_or(0);
+        let base_type = utt.index_of_name("Base").unwrap_or(0);
+        let barracks_type = utt.index_of_name("Barracks").unwrap_or(0);
+        let light_type = utt.index_of_name("Light");
+        let ranged_type = utt.index_of_name("Ranged");
+        let heavy_type = utt.index_of_name("Heavy");
+        Self {
+            layer: AbstractionLayerAI::from_boxed(PathFinderKind::AStar.make()),
+            utt,
+            kind: PathFinderKind::AStar,
+            economy: kind,
+            worker_type,
+            base_type,
+            barracks_type,
+            light_type,
+            ranged_type,
+            heavy_type,
+            rng: crate::rng::JavaRandom::new(0),
+            name,
+        }
+    }
+
+    pub fn economy_rush(utt: UnitTypeTable) -> Self {
+        Self::new(utt, EconomyKind::EconomyRush, "EconomyRush")
+    }
+    pub fn simple_economy_rush(utt: UnitTypeTable) -> Self {
+        Self::new(utt, EconomyKind::Simple, "SimpleEconomyRush")
+    }
+    pub fn economy_military_rush(utt: UnitTypeTable) -> Self {
+        Self::new(utt, EconomyKind::Military, "EconomyMilitaryRush")
+    }
+    pub fn economy_rush_burster(utt: UnitTypeTable) -> Self {
+        Self::new(utt, EconomyKind::Burster, "EconomyRushBurster")
+    }
+    pub fn emr_deterministico(utt: UnitTypeTable) -> Self {
+        Self::new(utt, EconomyKind::Deterministic, "EMRDeterministico")
+    }
+
+    fn count(&self, gs: &GameState, player: i32, type_id: UnitTypeId) -> usize {
+        gs.pgs()
+            .units
+            .iter()
+            .filter(|u| u.player == player && u.type_id == type_id)
+            .count()
+    }
+
+    fn cost(&self, type_id: UnitTypeId) -> i32 {
+        self.utt
+            .get_unit_type(type_id)
+            .map(|t| t.cost)
+            .unwrap_or(i32::MAX)
+    }
+
+    fn base_behavior(&mut self, gs: &GameState, player: i32, unit: &Unit) {
+        let bases = self.count(gs, player, self.base_type).max(1);
+        let barracks = self.count(gs, player, self.barracks_type);
+        let limit = self.economy.worker_limit(bases, barracks);
+        let workers = self.count(gs, player, self.worker_type);
+        if workers < limit
+            && gs
+                .get_player(player)
+                .is_some_and(|p| p.resources >= self.cost(self.worker_type))
+        {
+            self.layer.train(unit, self.worker_type);
+        }
+    }
+
+    fn barracks_behavior(&mut self, gs: &GameState, player: i32, unit: &Unit) {
+        let Some(light) = self.light_type else {
+            return;
+        };
+        let Some(ranged) = self.ranged_type else {
+            return;
+        };
+        let Some(heavy) = self.heavy_type else {
+            return;
+        };
+        let n_light = self.count(gs, player, light);
+        let n_ranged = self.count(gs, player, ranged);
+        let n_heavy = self.count(gs, player, heavy);
+        let resources = gs.get_player(player).map(|p| p.resources).unwrap_or(0);
+        let choice = if n_light == 0 {
+            light
+        } else if n_ranged == 0 {
+            ranged
+        } else if n_heavy == 0 {
+            heavy
+        } else if self.economy.deterministic() {
+            [light, ranged, heavy][(n_light + n_ranged + n_heavy) % 3]
+        } else {
+            [light, ranged, heavy][self.rng.next_int(3) as usize]
+        };
+        if resources >= self.cost(choice) {
+            self.layer.train(unit, choice);
+        }
+    }
+
+    fn combat_behavior(&mut self, gs: &GameState, player: i32, unit: &Unit) {
+        let mut closest = None;
+        let mut distance = 0;
+        for other in &gs.pgs().units {
+            if other.player < 0 || other.player == player {
+                continue;
+            }
+            let d = (other.x - unit.x).abs() + (other.y - unit.y).abs();
+            if closest.is_none() || d < distance {
+                closest = Some(other);
+                distance = d;
+            }
+        }
+        if let Some(enemy) = closest {
+            self.layer.attack(unit, enemy.slot);
+        }
+    }
+
+    fn workers_behavior(&mut self, gs: &GameState, player: i32, workers: &[Unit]) {
+        if workers.is_empty() {
+            return;
+        }
+        let bases = self.count(gs, player, self.base_type);
+        let barracks = self.count(gs, player, self.barracks_type);
+        let mut free = workers.to_vec();
+        let mut reserved = Vec::new();
+        let resources = gs.get_player(player).map(|p| p.resources).unwrap_or(0);
+        let base_cost = self.cost(self.base_type);
+        let barracks_cost = self.cost(self.barracks_type);
+
+        if bases == 0 && !free.is_empty() && resources >= base_cost {
+            let unit = free.remove(0);
+            self.layer.build_if_not_already_building(
+                &unit,
+                self.base_type,
+                unit.x,
+                unit.y,
+                &mut reserved,
+                gs.pgs(),
+            );
+        }
+        if barracks == 0 && !free.is_empty() && resources >= barracks_cost {
+            let unit = free.remove(0);
+            self.layer.build_if_not_already_building(
+                &unit,
+                self.barracks_type,
+                unit.x,
+                unit.y,
+                &mut reserved,
+                gs.pgs(),
+            );
+        }
+
+        for unit in &free {
+            let mut closest_base = None;
+            let mut base_distance = 0;
+            let mut closest_resource = None;
+            let mut resource_distance = 0;
+            for other in &gs.pgs().units {
+                if other.player == player
+                    && self
+                        .utt
+                        .get_unit_type(other.type_id)
+                        .is_some_and(|t| t.is_stockpile)
+                {
+                    let d = (other.x - unit.x).abs() + (other.y - unit.y).abs();
+                    if closest_base.is_none() || d < base_distance {
+                        closest_base = Some(other);
+                        base_distance = d;
+                    }
+                }
+                if self
+                    .utt
+                    .get_unit_type(other.type_id)
+                    .is_some_and(|t| t.is_resource)
+                {
+                    let d = (other.x - unit.x).abs() + (other.y - unit.y).abs();
+                    if closest_resource.is_none() || d < resource_distance {
+                        closest_resource = Some(other);
+                        resource_distance = d;
+                    }
+                }
+            }
+            if unit.resources > 0 {
+                if let Some(base) = closest_base {
+                    self.layer.harvest(unit, None, Some(base.slot));
+                }
+            } else if let (Some(resource), Some(base)) = (closest_resource, closest_base) {
+                self.layer
+                    .harvest(unit, Some(resource.slot), Some(base.slot));
+            } else {
+                self.combat_behavior(gs, player, unit);
+            }
+        }
+    }
+}
+
+impl AI for EconomyAI {
+    fn reset(&mut self) {
+        self.layer.reset();
+    }
+
+    fn reset_with_utt(&mut self, utt: &UnitTypeTable) {
+        self.utt = utt.clone();
+        self.worker_type = self.utt.index_of_name("Worker").unwrap_or(0);
+        self.base_type = self.utt.index_of_name("Base").unwrap_or(0);
+        self.barracks_type = self.utt.index_of_name("Barracks").unwrap_or(0);
+        self.light_type = self.utt.index_of_name("Light");
+        self.ranged_type = self.utt.index_of_name("Ranged");
+        self.heavy_type = self.utt.index_of_name("Heavy");
+        self.layer.reset();
+    }
+
+    fn get_action(&mut self, player: i32, gs: &GameState) -> Result<PlayerAction> {
+        let units = gs.pgs().units.clone();
+        for unit in &units {
+            if unit.player != player || gs.get_action_assignment(unit).is_some() {
+                continue;
+            }
+            if unit.type_id == self.base_type {
+                self.base_behavior(gs, player, unit);
+            } else if unit.type_id == self.barracks_type {
+                self.barracks_behavior(gs, player, unit);
+            }
+        }
+        for unit in &units {
+            if unit.player != player || gs.get_action_assignment(unit).is_some() {
+                continue;
+            }
+            if unit.type_id == self.worker_type || unit.type_id == self.base_type {
+                continue;
+            }
+            if self
+                .utt
+                .get_unit_type(unit.type_id)
+                .is_some_and(|t| t.can_attack && !t.can_harvest)
+            {
+                self.combat_behavior(gs, player, unit);
+            }
+        }
+        let workers: Vec<Unit> = units
+            .iter()
+            .filter(|u| u.player == player && u.type_id == self.worker_type)
+            .cloned()
+            .collect();
+        self.workers_behavior(gs, player, &workers);
+        Ok(self.layer.translate_actions(player, gs))
+    }
+
+    fn clone_box(&self) -> Box<dyn AI> {
+        Box::new(Self {
+            layer: AbstractionLayerAI::from_boxed(self.kind.make()),
+            utt: self.utt.clone(),
+            kind: self.kind,
+            economy: self.economy,
+            worker_type: self.worker_type,
+            base_type: self.base_type,
+            barracks_type: self.barracks_type,
+            light_type: self.light_type,
+            ranged_type: self.ranged_type,
+            heavy_type: self.heavy_type,
+            rng: self.rng.clone(),
+            name: self.name,
+        })
+    }
+
+    fn name(&self) -> &'static str {
+        self.name
+    }
+
+    fn get_parameters(&self) -> Vec<ParameterSpecification> {
+        vec![ParameterSpecification::new(
+            "PathFinding",
+            crate::ai::ParameterType::String,
+            crate::ai::ParameterValue::String("AStar".to_string()),
+        )]
+    }
+}
+
+macro_rules! economy_wrapper {
+    ($name:ident, $factory:ident) => {
+        pub struct $name {
+            inner: EconomyAI,
+        }
+
+        impl $name {
+            pub fn new(utt: UnitTypeTable) -> Self {
+                Self {
+                    inner: EconomyAI::$factory(utt),
+                }
+            }
+        }
+
+        impl AI for $name {
+            fn reset(&mut self) {
+                self.inner.reset();
+            }
+            fn reset_with_utt(&mut self, utt: &UnitTypeTable) {
+                self.inner.reset_with_utt(utt);
+            }
+            fn get_action(&mut self, player: i32, gs: &GameState) -> Result<PlayerAction> {
+                self.inner.get_action(player, gs)
+            }
+            fn clone_box(&self) -> Box<dyn AI> {
+                Box::new(Self {
+                    inner: self.inner.clone_ai(),
+                })
+            }
+            fn name(&self) -> &'static str {
+                self.inner.name()
+            }
+            fn get_parameters(&self) -> Vec<ParameterSpecification> {
+                self.inner.get_parameters()
+            }
+        }
+    };
+}
+
+economy_wrapper!(EconomyRush, economy_rush);
+economy_wrapper!(SimpleEconomyRush, simple_economy_rush);
+economy_wrapper!(EconomyMilitaryRush, economy_military_rush);
+economy_wrapper!(EconomyRushBurster, economy_rush_burster);
+economy_wrapper!(EMRDeterministico, emr_deterministico);
+
+impl EconomyAI {
+    fn clone_ai(&self) -> EconomyAI {
+        EconomyAI {
+            layer: AbstractionLayerAI::from_boxed(self.kind.make()),
+            utt: self.utt.clone(),
+            kind: self.kind,
+            economy: self.economy,
+            worker_type: self.worker_type,
+            base_type: self.base_type,
+            barracks_type: self.barracks_type,
+            light_type: self.light_type,
+            ranged_type: self.ranged_type,
+            heavy_type: self.heavy_type,
+            rng: self.rng.clone(),
+            name: self.name,
+        }
+    }
+}
+
 impl RushAI {
     fn clone_ai(&self) -> RushAI {
         RushAI {
