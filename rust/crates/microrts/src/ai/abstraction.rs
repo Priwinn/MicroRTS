@@ -13,7 +13,6 @@ pub use strategies::{
 };
 
 use std::cell::RefCell;
-use std::collections::HashMap;
 use std::rc::Rc;
 
 use crate::action::{
@@ -292,28 +291,29 @@ fn train_score(x: i32, y: i32, can_harvest: bool, player: i32, gs: &GameState) -
 
 /// Java's `AbstractionLayerAI`.
 pub struct AbstractionLayerAI {
-    pub actions: HashMap<u64, AbstractAction>,
+    /// Insertion-ordered, matching Java's `LinkedHashMap<Unit, AbstractAction>`.
+    pub actions: Vec<(u64, AbstractAction)>,
     pub pf: SharedPathFinder,
 }
 
 impl AbstractionLayerAI {
     pub fn new<P: PathFinder + 'static>(pf: P) -> Self {
         Self {
-            actions: HashMap::new(),
+            actions: Vec::new(),
             pf: shared_path_finder(pf),
         }
     }
 
     pub fn from_boxed(pf: Box<dyn PathFinder>) -> Self {
         Self {
-            actions: HashMap::new(),
+            actions: Vec::new(),
             pf: Rc::new(RefCell::new(pf)),
         }
     }
 
     pub fn with_shared_path_finder(pf: SharedPathFinder) -> Self {
         Self {
-            actions: HashMap::new(),
+            actions: Vec::new(),
             pf,
         }
     }
@@ -322,12 +322,24 @@ impl AbstractionLayerAI {
         self.actions.clear();
     }
 
+    fn put_action(&mut self, unit_slot: u64, action: AbstractAction) {
+        if let Some((_, existing)) = self
+            .actions
+            .iter_mut()
+            .find(|(slot, _)| *slot == unit_slot)
+        {
+            *existing = action;
+        } else {
+            self.actions.push((unit_slot, action));
+        }
+    }
+
     pub fn get_abstract_action(&self, unit_slot: u64) -> Option<&AbstractAction> {
-        self.actions.get(&unit_slot)
+        self.actions.iter().find(|(slot, _)| *slot == unit_slot).map(|(_, action)| action)
     }
 
     pub fn move_to(&mut self, unit: &Unit, x: i32, y: i32) {
-        self.actions.insert(
+        self.put_action(
             unit.slot,
             AbstractAction::Move {
                 unit: unit.slot,
@@ -339,7 +351,7 @@ impl AbstractionLayerAI {
     }
 
     pub fn train(&mut self, unit: &Unit, type_id: UnitTypeId) {
-        self.actions.insert(
+        self.put_action(
             unit.slot,
             AbstractAction::Train {
                 unit: unit.slot,
@@ -350,7 +362,7 @@ impl AbstractionLayerAI {
     }
 
     pub fn build(&mut self, unit: &Unit, type_id: UnitTypeId, x: i32, y: i32) {
-        self.actions.insert(
+        self.put_action(
             unit.slot,
             AbstractAction::Build {
                 unit: unit.slot,
@@ -363,7 +375,7 @@ impl AbstractionLayerAI {
     }
 
     pub fn harvest(&mut self, unit: &Unit, target: Option<u64>, base: Option<u64>) {
-        self.actions.insert(
+        self.put_action(
             unit.slot,
             AbstractAction::Harvest {
                 unit: unit.slot,
@@ -375,7 +387,7 @@ impl AbstractionLayerAI {
     }
 
     pub fn attack(&mut self, unit: &Unit, target: u64) {
-        self.actions.insert(
+        self.put_action(
             unit.slot,
             AbstractAction::Attack {
                 unit: unit.slot,
@@ -386,34 +398,31 @@ impl AbstractionLayerAI {
     }
 
     pub fn idle(&mut self, unit: &Unit) {
-        self.actions
-            .insert(unit.slot, AbstractAction::Idle { unit: unit.slot });
+        self.put_action(unit.slot, AbstractAction::Idle { unit: unit.slot });
     }
 
     pub fn translate_actions(&mut self, player: i32, gs: &GameState) -> PlayerAction {
         let pgs = gs.pgs();
         let mut desires: Vec<(Unit, UnitAction)> = Vec::new();
         let mut usage = ResourceUsage::default();
-        let mut to_delete = Vec::new();
-
-        for (slot, action) in &mut self.actions {
-            let Some(unit) = pgs.get_unit_by_slot(*slot).cloned() else {
-                to_delete.push(*slot);
+        let mut index = 0;
+        while index < self.actions.len() {
+            let slot = self.actions[index].0;
+            let Some(unit) = pgs.get_unit_by_slot(slot).cloned() else {
+                self.actions.remove(index);
                 continue;
             };
-            if action.completed(gs) {
-                to_delete.push(*slot);
+            if self.actions[index].1.completed(gs) {
+                self.actions.remove(index);
                 continue;
             }
             if gs.get_action_assignment(&unit).is_none() {
-                if let Some(action) = action.execute(gs, &mut usage) {
+                if let Some(action) = self.actions[index].1.execute(gs, &mut usage) {
                     usage.merge(&action.resource_usage(&unit, pgs, gs.utt()));
                     desires.push((unit, action));
                 }
             }
-        }
-        for slot in to_delete {
-            self.actions.remove(&slot);
+            index += 1;
         }
 
         let mut player_action = PlayerAction::new();
@@ -521,7 +530,7 @@ impl AbstractionLayerAI {
         pgs: &crate::pgs::PhysicalGameState,
     ) -> bool {
         let already = matches!(
-            self.actions.get(&unit.slot),
+            self.get_abstract_action(unit.slot),
             Some(AbstractAction::Build { type_id: existing, .. }) if *existing == type_id
         );
         if already {
@@ -538,3 +547,4 @@ impl AbstractionLayerAI {
         true
     }
 }
+

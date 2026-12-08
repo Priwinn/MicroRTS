@@ -304,8 +304,10 @@ pub struct PassiveAI;
 
 impl AI for PassiveAI {
     fn reset(&mut self) {}
-    fn get_action(&mut self, _player: i32, _gs: &GameState) -> Result<PlayerAction> {
-        Ok(PlayerAction::new())
+    fn get_action(&mut self, player: i32, gs: &GameState) -> Result<PlayerAction> {
+        let mut action = PlayerAction::new();
+        action.fill_with_nones(gs, player, 10);
+        Ok(action)
     }
     fn clone_box(&self) -> Box<dyn AI> {
         Box::new(PassiveAI)

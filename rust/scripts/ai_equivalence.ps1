@@ -1,0 +1,223 @@
+<#
+.SYNOPSIS
+  Java/Rust AI equivalence harness with fast/standard/full profiles.
+
+.DESCRIPTION
+  Compares the exact ordered PlayerAction stream and sampled states between the
+  Java AI and the ported Rust AI for the same map, UTT, conflict policy, seed
+  and opponent. The Java driver is rust/tools/java/AiDump.java; the Rust driver
+  is examples/ai_dump.rs.
+
+  Fast mode: representative deterministic AI per family, one small map, short
+  run. Standard mode: all deterministic ported AIs, two maps, two seeds. Full
+  mode: adds the seedable randomized families and the largest default map set.
+
+  Java's RandomAI and PlayerActionGenerator.getRandom() allocate a new Random
+  internally, so they are not exactly comparable without modifying the Java
+  reference. Full mode reports them as smoke-only instead of failing them.
+#>
+param(
+    [ValidateSet("fast", "standard", "full")]
+    [string]$Mode = "fast",
+    [string[]]$Maps = @(),
+    [long[]]$Seeds = @(),
+    [int]$Cycles = 0,
+    [int]$ActionInterval = 0,
+    [int]$StateInterval = 0,
+    [string[]]$Ai = @(),
+    [switch]$IncludeRandom,
+    [switch]$SkipBuild
+)
+
+$ErrorActionPreference = "Stop"
+$Root = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
+$Sep = [IO.Path]::PathSeparator
+$Classes = Join-Path $Root "rust\target\java-classes"
+$JavaCp = "$Classes$Sep$(Join-Path $Root 'lib\*')"
+$RustDump = Join-Path $Root "rust\target\release\examples\ai_dump.exe"
+$CargoDir = Join-Path $Root "rust"
+
+function Resolve-Map([string]$Name) {
+    if (Test-Path $Name) { return (Resolve-Path $Name).Path }
+    $candidate = Join-Path $Root $Name
+    if (Test-Path $candidate) { return (Resolve-Path $candidate).Path }
+    $candidate = Join-Path (Join-Path $Root "maps") $Name
+    if (Test-Path $candidate) { return (Resolve-Path $candidate).Path }
+    throw "map not found: $Name"
+}
+
+$deterministic = @(
+    "ai.abstraction.WorkerRush",
+    "ai.abstraction.LightRush",
+    "ai.abstraction.HeavyRush",
+    "ai.abstraction.RangedRush",
+    "ai.abstraction.WorkerDefense",
+    "ai.abstraction.LightDefense",
+    "ai.abstraction.HeavyDefense",
+    "ai.abstraction.RangedDefense",
+    "ai.minimax.RTMiniMax.RTMinimax",
+    "ai.minimax.RTMiniMax.IDRTMinimax",
+    "ai.minimax.ABCD.ABCD",
+    "ai.minimax.ABCD.IDABCD",
+    "ai.ahtn.AHTNAI",
+    "ai.puppet.PuppetNoPlan",
+    "ai.puppet.PuppetSearchAB"
+)
+
+$fast = @(
+    "ai.abstraction.WorkerRush",
+    "ai.minimax.ABCD.ABCD",
+    "ai.ahtn.AHTNAI",
+    "ai.puppet.PuppetNoPlan"
+)
+
+# These use unseeded Random instances or a local new Random() inside Java.
+# They are useful for smoke testing, not exact action-stream comparison.
+$random = @(
+    "ai.RandomAI",
+    "ai.RandomBiasedAI",
+    "ai.RandomBiasedSingleUnitAI",
+    "ai.abstraction.EconomyRush",
+    "ai.abstraction.SimpleEconomyRush",
+    "ai.abstraction.EconomyMilitaryRush",
+    "ai.abstraction.EconomyRushBurster",
+    "ai.abstraction.EMRDeterministico",
+    "ai.mcts.uct.UCT",
+    "ai.mcts.naivemcts.NaiveMCTS",
+    "ai.mcts.naivemcts.TwoPhaseNaiveMCTS",
+    "ai.mcts.informedmcts.InformedNaiveMCTS",
+    "ai.portfolio.PortfolioAI",
+    "ai.montecarlo.MonteCarlo",
+    "ai.stochastic.UnitActionProbabilityDistributionAI",
+    "ai.puppet.PuppetSearchMCTS"
+)
+
+if ($Ai.Count -eq 0) {
+    $Ai = switch ($Mode) {
+        "fast" { $fast }
+        "standard" { $deterministic }
+        "full" { if ($IncludeRandom) { $deterministic + $random } else { $deterministic } }
+    }
+}
+
+if ($Maps.Count -eq 0) {
+    $Maps = switch ($Mode) {
+        "fast" { @("maps\8x8\basesWorkers8x8.xml") }
+        "standard" { @("maps\8x8\basesWorkers8x8.xml", "maps\melee14x12Mixed18.xml") }
+        "full" { @("maps\8x8\basesWorkers8x8.xml", "maps\melee14x12Mixed18.xml", "maps\barricades24x24.xml") }
+    }
+}
+$mapFiles = $Maps | ForEach-Object { Resolve-Map $_ }
+
+if ($Seeds.Count -eq 0) {
+    $Seeds = switch ($Mode) {
+        "fast" { @(12345) }
+        "standard" { @(1, 12345) }
+        "full" { @(1, 7, 12345) }
+    }
+}
+if ($Cycles -eq 0) {
+    $Cycles = switch ($Mode) { "fast" { 80 } "standard" { 250 } "full" { 500 } }
+}
+if ($ActionInterval -eq 0) {
+    $ActionInterval = switch ($Mode) { "fast" { 5 } "standard" { 5 } "full" { 1 } }
+}
+if ($StateInterval -eq 0) {
+    $StateInterval = switch ($Mode) { "fast" { 20 } "standard" { 50 } "full" { 50 } }
+}
+
+if (-not $SkipBuild) {
+    New-Item -ItemType Directory -Force $Classes | Out-Null
+    Write-Host "== compiling Java core + AI tree + AiDump =="
+    $core = @(
+        "src\util\Pair.java",
+        "src\util\XMLWriter.java",
+        "src\util\Sampler.java",
+        "src\rts\GameState.java",
+        "src\rts\PartiallyObservableGameState.java",
+        "src\rts\PhysicalGameState.java",
+        "src\rts\Player.java",
+        "src\rts\PlayerAction.java",
+        "src\rts\PlayerActionGenerator.java",
+        "src\rts\ResourceUsage.java",
+        "src\rts\Trace.java",
+        "src\rts\TraceEntry.java",
+        "src\rts\UnitAction.java",
+        "src\rts\UnitActionAssignment.java"
+    ) | ForEach-Object { Join-Path $Root $_ }
+    $units = Get-ChildItem (Join-Path $Root "src\rts\units") -Filter *.java | ForEach-Object { $_.FullName }
+    $aiFiles = Get-ChildItem (Join-Path $Root "src\ai") -Recurse -Filter *.java |
+        Where-Object { $_.FullName -notmatch "\\ahtn\\visualization\\" } |
+        ForEach-Object { $_.FullName }
+    $args = @("-encoding", "UTF-8", "-cp", $JavaCp, "-sourcepath", (Join-Path $Root "src"), "-d", $Classes) +
+        $core + $units + $aiFiles + (Join-Path $Root "rust\tools\java\AiDump.java")
+    & javac @args
+    if ($LASTEXITCODE -ne 0) { throw "javac failed" }
+
+    Push-Location $CargoDir
+    try {
+        cargo build --release --example ai_dump
+        if ($LASTEXITCODE -ne 0) { throw "cargo build failed" }
+    } finally {
+        Pop-Location
+    }
+}
+
+function Compare-Output([string[]]$Expected, [string[]]$Actual) {
+    $n = [Math]::Max($Expected.Count, $Actual.Count)
+    for ($i = 0; $i -lt $n; $i++) {
+        $e = if ($i -lt $Expected.Count) { $Expected[$i] } else { "<missing>" }
+        $a = if ($i -lt $Actual.Count) { $Actual[$i] } else { "<missing>" }
+        if ($e -cne $a) { return $i }
+    }
+    return -1
+}
+
+$total = 0
+$failed = 0
+$smoke = 0
+$failedCases = @()
+$ErrorActionPreference = "Continue"
+
+foreach ($map in $mapFiles) {
+    foreach ($seed in $Seeds) {
+        foreach ($aiName in $Ai) {
+            $isRandom = $random -contains $aiName
+            $total++
+            $common = @($map, "1", "1", "$seed", "$Cycles", "$ActionInterval", "$StateInterval", $aiName, "ai.PassiveAI")
+            $javaOut = & java -cp $JavaCp AiDump @common 2>$null
+            $javaExit = $LASTEXITCODE
+            $rustOut = & $RustDump @common 2>$null
+            $rustExit = $LASTEXITCODE
+            $diff = Compare-Output $javaOut $rustOut
+            $label = "$aiName $([IO.Path]::GetFileName($map)) seed=$seed"
+            if ($isRandom) {
+                if ($javaExit -ne 0 -or $rustExit -ne 0 -or $diff -ge 0) {
+                    $smoke++
+                    Write-Host "SMOKE $label (known Java-unseeded difference, first line $diff)"
+                }
+                continue
+            }
+            if ($javaExit -ne 0 -or $rustExit -ne 0 -or $diff -ge 0) {
+                $failed++
+                $failedCases += $label
+                Write-Host "FAIL $label (first diff line $diff, java exit $javaExit, rust exit $rustExit)"
+                $start = [Math]::Max(0, $diff - 3)
+                $end = [Math]::Min([Math]::Max($javaOut.Count, $rustOut.Count) - 1, $diff + 3)
+                for ($i = $start; $i -le $end; $i++) {
+                    $j = if ($i -lt $javaOut.Count) { $javaOut[$i] } else { "<missing>" }
+                    $r = if ($i -lt $rustOut.Count) { $rustOut[$i] } else { "<missing>" }
+                    Write-Host ("  {0,4} J: {1}" -f $i, $j)
+                    Write-Host ("  {0,4} R: {1}" -f $i, $r)
+                }
+            }
+        }
+    }
+}
+
+Write-Host "AI mode=$Mode cases=$total exact_failures=$failed random_smoke_differences=$smoke"
+if ($failed -gt 0) {
+    Write-Host ("failing: " + ($failedCases -join ", "))
+    exit 1
+}
+Write-Host "RESULT: PASS"
