@@ -25,6 +25,7 @@ param(
     [int]$ActionInterval = 0,
     [int]$StateInterval = 0,
     [string[]]$Ai = @(),
+    [string[]]$Opponents = @(),
     [switch]$IncludeRandom,
     [switch]$SkipBuild
 )
@@ -97,6 +98,14 @@ if ($Ai.Count -eq 0) {
         "fast" { $fast }
         "standard" { $deterministic }
         "full" { if ($IncludeRandom) { $deterministic + $random } else { $deterministic } }
+    }
+}
+
+if ($Opponents.Count -eq 0) {
+    $Opponents = switch ($Mode) {
+        "fast" { @("ai.PassiveAI", "ai.abstraction.WorkerRush") }
+        "standard" { @("ai.PassiveAI", "ai.abstraction.WorkerRush", "ai.abstraction.LightRush") }
+        "full" { @("ai.PassiveAI", "ai.abstraction.WorkerRush", "ai.abstraction.LightRush", "ai.abstraction.RangedRush") }
     }
 }
 
@@ -182,35 +191,37 @@ $ErrorActionPreference = "Continue"
 foreach ($map in $mapFiles) {
     foreach ($seed in $Seeds) {
         foreach ($aiName in $Ai) {
-            $isRandom = $random -contains $aiName
-            $total++
-            $common = @($map, "1", "1", "$seed", "$Cycles", "$ActionInterval", "$StateInterval", $aiName, "ai.PassiveAI")
-            $javaOut = (& java -cp $JavaCp AiDump @common 2>$null) |
-                Where-Object { $_ -match '^(STATE|ACT|FINAL|ERROR)' }
-            $javaExit = $LASTEXITCODE
-            $rustOut = (& $RustDump @common 2>$null) |
-                Where-Object { $_ -match '^(STATE|ACT|FINAL|ERROR)' }
-            $rustExit = $LASTEXITCODE
-            $diff = Compare-Output $javaOut $rustOut
-            $label = "$aiName $([IO.Path]::GetFileName($map)) seed=$seed"
-            if ($isRandom) {
-                if ($javaExit -ne 0 -or $rustExit -ne 0 -or $diff -ge 0) {
-                    $smoke++
-                    Write-Host "SMOKE $label (known Java-unseeded difference, first line $diff)"
+            foreach ($opponent in $Opponents) {
+                $isRandom = ($random -contains $aiName) -or ($random -contains $opponent)
+                $total++
+                $common = @($map, "1", "1", "$seed", "$Cycles", "$ActionInterval", "$StateInterval", $aiName, $opponent)
+                $javaOut = (& java -cp $JavaCp AiDump @common 2>$null) |
+                    Where-Object { $_ -match '^(STATE|ACT|FINAL|ERROR)' }
+                $javaExit = $LASTEXITCODE
+                $rustOut = (& $RustDump @common 2>$null) |
+                    Where-Object { $_ -match '^(STATE|ACT|FINAL|ERROR)' }
+                $rustExit = $LASTEXITCODE
+                $diff = Compare-Output $javaOut $rustOut
+                $label = "$aiName vs $opponent $([IO.Path]::GetFileName($map)) seed=$seed"
+                if ($isRandom) {
+                    if ($javaExit -ne 0 -or $rustExit -ne 0 -or $diff -ge 0) {
+                        $smoke++
+                        Write-Host "SMOKE $label (known Java-unseeded difference, first line $diff)"
+                    }
+                    continue
                 }
-                continue
-            }
-            if ($javaExit -ne 0 -or $rustExit -ne 0 -or $diff -ge 0) {
-                $failed++
-                $failedCases += $label
-                Write-Host "FAIL $label (first diff line $diff, java exit $javaExit, rust exit $rustExit)"
-                $start = [Math]::Max(0, $diff - 3)
-                $end = [Math]::Min([Math]::Max($javaOut.Count, $rustOut.Count) - 1, $diff + 3)
-                for ($i = $start; $i -le $end; $i++) {
-                    $j = if ($i -lt $javaOut.Count) { $javaOut[$i] } else { "<missing>" }
-                    $r = if ($i -lt $rustOut.Count) { $rustOut[$i] } else { "<missing>" }
-                    Write-Host ("  {0,4} J: {1}" -f $i, $j)
-                    Write-Host ("  {0,4} R: {1}" -f $i, $r)
+                if ($javaExit -ne 0 -or $rustExit -ne 0 -or $diff -ge 0) {
+                    $failed++
+                    $failedCases += $label
+                    Write-Host "FAIL $label (first diff line $diff, java exit $javaExit, rust exit $rustExit)"
+                    $start = [Math]::Max(0, $diff - 3)
+                    $end = [Math]::Min([Math]::Max($javaOut.Count, $rustOut.Count) - 1, $diff + 3)
+                    for ($i = $start; $i -le $end; $i++) {
+                        $j = if ($i -lt $javaOut.Count) { $javaOut[$i] } else { "<missing>" }
+                        $r = if ($i -lt $rustOut.Count) { $rustOut[$i] } else { "<missing>" }
+                        Write-Host ("  {0,4} J: {1}" -f $i, $j)
+                        Write-Host ("  {0,4} R: {1}" -f $i, $r)
+                    }
                 }
             }
         }

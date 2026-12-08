@@ -40,6 +40,11 @@ hash of the **ordered PlayerAction** returned by the AI; at a coarser interval
 it compares a state hash. The Java driver is `rust/tools/java/AiDump.java`; the
 Rust driver is `examples/ai_dump.rs`.
 
+Opponents are configurable with `-Opponents`; they are not fixed to PassiveAI.
+Fast mode uses `PassiveAI` plus `WorkerRush`; standard mode uses Passive,
+WorkerRush and LightRush; full mode adds RangedRush. A mirror match is included
+when the tested AI is also an opponent.
+
 Representative fast-mode families:
 
 | Family | Representative |
