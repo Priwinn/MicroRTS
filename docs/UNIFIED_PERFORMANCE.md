@@ -72,6 +72,25 @@ The unified pathfinder is the GPT6 algorithm adapted to the DSV4 unit/slot
 model, including the 600-row Java A* tie-break fixture. It is slightly faster
 than the GPT6 implementation on this host.
 
+## Branch-native benchmark
+
+`rust/scripts/benchmark.ps1` (the base branch's production-oriented benchmark)
+on the unified branch:
+
+| Workload | Speedup vs Java |
+|---|---:|
+| Map load, 32x32 | 7.43x |
+| `GameState` clone | 7.07x |
+| Legal actions | 7.62x |
+| Full observation | 1.74x |
+| Partial observation | 1.43x |
+| `issueSafe` + `cycle` step | 3.81x |
+| Full matches 8x8 / 32x32 / 64x64 | 7.27x / 6.25x / 5.24x |
+
+These are higher than the common step numbers because the native benchmark
+includes production, larger action spaces and full matches rather than the
+filtered common policy.
+
 ## Equivalence and tests
 
 - `cargo test --release`: **46 tests pass** (40 base + 3 pathfinding + 2 flat
