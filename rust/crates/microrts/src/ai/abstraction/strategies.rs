@@ -286,6 +286,8 @@ impl RushAI {
             return;
         }
         let distance = (enemy.x - unit.x).abs() + (enemy.y - unit.y).abs();
+        // Java initializes `mybase` to 0, so a unit with no owned base treats
+        // itself as being at the base (and therefore in defensive range).
         let base_distance = gs
             .pgs()
             .units
@@ -293,7 +295,7 @@ impl RushAI {
             .filter(|u| u.player == player && u.type_id == self.base_type)
             .map(|base| (base.x - unit.x).abs() + (base.y - unit.y).abs())
             .min()
-            .unwrap_or(i32::MAX);
+            .unwrap_or(0);
         if distance < gs.pgs().height() / 2 || base_distance < gs.pgs().height() / 2 {
             self.layer.attack(unit, enemy.slot);
         } else {

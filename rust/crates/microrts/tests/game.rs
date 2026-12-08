@@ -1,3 +1,4 @@
+use microrts::action::TYPE_NONE;
 use microrts::ai::{PassiveAI, RandomAI, RandomBiasedAI, AI};
 use microrts::units::UnitTypeTable;
 use microrts::{Game, GameSettings, PhysicalGameState, Trace};
@@ -47,8 +48,15 @@ fn random_ai_returns_legal_actions() {
         assert!(u.can_execute_action(ua, gs.pgs(), gs.utt()));
     }
 
+    // Java's PassiveAI calls `fillWithNones(gs, player, 10)`, so it is not
+    // empty: every idle unit receives a 10-cycle NONE action.
     let mut passive = PassiveAI;
-    assert!(passive.get_action(0, &gs).unwrap().is_empty());
+    let passive_action = passive.get_action(0, &gs).unwrap();
+    assert!(!passive_action.is_empty());
+    assert!(passive_action
+        .actions
+        .iter()
+        .all(|(_, ua)| ua.action_type == TYPE_NONE && ua.parameter == 10));
 }
 
 #[test]
