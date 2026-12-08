@@ -337,6 +337,7 @@ pub fn make_ai_with_utt(name: &str, seed: i64, utt: &UnitTypeTable) -> Result<Bo
     };
     use crate::ai::ahtn::AHTNAI;
     use crate::ai::bots::grojoa3n::{GuidedA3NW, GuidedRojoA3N, Rojo};
+    use crate::ai::bots::izanagi::Izanagi;
     use crate::ai::bots::mayari::Mayari;
     use crate::ai::bots::tiamat::{Tiamat, TiamatConfig};
     use crate::ai::bots::Droplet;
@@ -484,6 +485,9 @@ pub fn make_ai_with_utt(name: &str, seed: i64, utt: &UnitTypeTable) -> Result<Bo
             },
         ))),
         "Droplet" | "GNS.Droplet" => Ok(Box::new(Droplet::with_seed(utt.clone(), seed))),
+        "Izanagi" | "ai.competition.IzanagiBot.Izanagi" => {
+            Ok(Box::new(Izanagi::with_seed(utt.clone(), seed)))
+        }
         other => Err(Error::Unsupported(format!("unknown AI '{other}'"))),
     }
 }
