@@ -259,6 +259,13 @@ if (-not $SkipBuild) {
     }
 }
 
+function Format-Duration([double]$Seconds) {
+    if ($Seconds -lt 60) {
+        return ("{0:N1}s" -f $Seconds)
+    }
+    return ("{0:N0}m{1:N0}s" -f [Math]::Floor($Seconds / 60), ($Seconds % 60))
+}
+
 function Compare-Output([string[]]$Expected, [string[]]$Actual) {
     $n = [Math]::Max($Expected.Count, $Actual.Count)
     for ($i = 0; $i -lt $n; $i++) {
@@ -315,6 +322,22 @@ if ($KeepPlanningUnitIds) {
     $env:AI_ISOLATE_UNIT_IDS = "1"
 }
 
+$total = 0
+foreach ($map in $mapFiles) {
+    foreach ($seed in $Seeds) {
+        foreach ($aiName in $Ai) {
+            if (($minimax -contains $aiName) -and ($minimaxMapFiles -notcontains $map)) {
+                continue
+            }
+            foreach ($opponent in $Opponents) {
+                $total++
+            }
+        }
+    }
+}
+$caseIndex = 0
+$scriptStart = Get-Date
+
 try {
 foreach ($map in $mapFiles) {
     foreach ($seed in $Seeds) {
@@ -331,7 +354,10 @@ foreach ($map in $mapFiles) {
                 } else {
                     $Cycles
                 }
-                $total++
+                $caseIndex++
+                $caseStart = Get-Date
+                $label = "$aiName vs $opponent $([IO.Path]::GetFileName($map)) seed=$seed"
+                Write-Host ("[{0}/{1}] {2} ... " -f $caseIndex, $total, $label) -NoNewline
                 $common = @($map, "1", "1", "$seed", "$caseCycles", "$ActionInterval", "$StateInterval", $aiName, $opponent)
                 $javaOut = (& java -cp $JavaCp AiDump @common 2>$null) |
                     Where-Object { $_ -match '^(STATE|ACT|FINAL|ERROR)' }
@@ -340,28 +366,39 @@ foreach ($map in $mapFiles) {
                     Where-Object { $_ -match '^(STATE|ACT|FINAL|ERROR)' }
                 $rustExit = $LASTEXITCODE
                 $diff = Compare-Output $javaOut $rustOut
-                $label = "$aiName vs $opponent $([IO.Path]::GetFileName($map)) seed=$seed"
+                $caseSeconds = ((Get-Date) - $caseStart).TotalSeconds
+                $elapsedSeconds = ((Get-Date) - $scriptStart).TotalSeconds
+                $etaSeconds = if ($caseIndex -gt 0) {
+                    ($elapsedSeconds / $caseIndex) * ($total - $caseIndex)
+                } else {
+                    0
+                }
+                $progressSuffix = "{0:N1}s, elapsed {1}, eta {2}" -f $caseSeconds,
+                    (Format-Duration $elapsedSeconds), (Format-Duration $etaSeconds)
                 if ($isKnownGap) {
                     if ($javaExit -ne 0 -or $rustExit -ne 0 -or $diff -ge 0) {
                         $known++
                         $knownCases += $label
-                        Write-Host "KNOWN $label (known simplified controller, first diff line $diff)"
+                        Write-Host ("KNOWN ({0}; first diff line {1})" -f $progressSuffix, $diff)
                     } else {
-                        Write-Host "KNOWN-PASS $label (wrapper now matches Java)"
+                        Write-Host ("KNOWN-PASS ({0})" -f $progressSuffix)
                     }
                     continue
                 }
                 if ($isRandom) {
                     if ($javaExit -ne 0 -or $rustExit -ne 0 -or $diff -ge 0) {
                         $smoke++
-                        Write-Host "SMOKE $label (known Java-unseeded difference, first line $diff)"
+                        Write-Host ("SMOKE ({0}; first diff line {1})" -f $progressSuffix, $diff)
+                    } else {
+                        Write-Host ("SMOKE-PASS ({0})" -f $progressSuffix)
                     }
                     continue
                 }
                 if ($javaExit -ne 0 -or $rustExit -ne 0 -or $diff -ge 0) {
                     $failed++
                     $failedCases += $label
-                    Write-Host "FAIL $label (first diff line $diff, java exit $javaExit, rust exit $rustExit)"
+                    Write-Host ("FAIL ({0}; first diff line {1}, java exit {2}, rust exit {3})" -f
+                        $progressSuffix, $diff, $javaExit, $rustExit)
                     $start = [Math]::Max(0, $diff - 3)
                     $end = [Math]::Min([Math]::Max($javaOut.Count, $rustOut.Count) - 1, $diff + 3)
                     for ($i = $start; $i -le $end; $i++) {
@@ -370,6 +407,8 @@ foreach ($map in $mapFiles) {
                         Write-Host ("  {0,4} J: {1}" -f $i, $j)
                         Write-Host ("  {0,4} R: {1}" -f $i, $r)
                     }
+                } else {
+                    Write-Host ("PASS ({0})" -f $progressSuffix)
                 }
             }
         }
@@ -396,7 +435,10 @@ foreach ($map in $mapFiles) {
     }
 }
 
-Write-Host "AI mode=$Mode cases=$total exact_failures=$failed known_gap_differences=$known random_smoke_differences=$smoke"
+$wallSeconds = ((Get-Date) - $scriptStart).TotalSeconds
+$avgSeconds = if ($caseIndex -gt 0) { $wallSeconds / $caseIndex } else { 0 }
+Write-Host ("AI mode=$Mode cases=$total exact_failures=$failed known_gap_differences=$known random_smoke_differences=$smoke elapsed={0} avg={1:N2}s/case" -f
+    (Format-Duration $wallSeconds), $avgSeconds)
 if ($known -gt 0) {
     Write-Host ("known gaps: " + ($knownCases -join ", "))
 }

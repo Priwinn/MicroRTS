@@ -114,6 +114,13 @@ if ($Full) {
     }
 }
 
+function Format-Duration([double]$Seconds) {
+    if ($Seconds -lt 60) {
+        return ("{0:N1}s" -f $Seconds)
+    }
+    return ("{0:N0}m{1:N0}s" -f [Math]::Floor($Seconds / 60), ($Seconds % 60))
+}
+
 function Compare-Output([string[]]$Expected, [string[]]$Actual) {
     $n = [Math]::Max($Expected.Count, $Actual.Count)
     for ($i = 0; $i -lt $n; $i++) {
@@ -124,9 +131,11 @@ function Compare-Output([string[]]$Expected, [string[]]$Actual) {
     return -1
 }
 
-$total = 0
+$total = $mapFiles.Count * $Versions.Count * $Policies.Count
+$caseIndex = 0
 $failed = 0
 $failedCases = @()
+$matrixStart = Get-Date
 
 # Native programs write diagnostics (including Java's intentional "Inconsistent
 # actions" reports) to stderr. Do not turn that into a terminating PowerShell
@@ -137,15 +146,18 @@ Write-Host "== simulation differential matrix =="
 foreach ($map in $mapFiles) {
     foreach ($version in $Versions) {
         foreach ($policy in $Policies) {
-            $total++
+            $caseIndex++
+            $label = "$([IO.Path]::GetFileName($map)) v$version crs$policy"
+            $caseStart = Get-Date
+            Write-Host ("[{0}/{1}] {2} ... " -f $caseIndex, $total, $label) -NoNewline
             $javaOut = & java -cp "$Classes$Sep$(Join-Path $Root 'lib\*')" rts.SimDump $map $version $policy $Seed $Cycles $Interval 2>$null
             $rustOut = & $RustSim $map $version $policy $Seed $Cycles $Interval 2>$null
             $diff = Compare-Output $javaOut $rustOut
+            $caseSeconds = ((Get-Date) - $caseStart).TotalSeconds
             if ($diff -ge 0) {
                 $failed++
-                $label = "$([IO.Path]::GetFileName($map)) v$version crs$policy"
                 $failedCases += $label
-                Write-Host "FAIL $label (first diff line $diff)"
+                Write-Host ("FAIL ({0:N1}s, first diff line {1})" -f $caseSeconds, $diff)
                 $start = [Math]::Max(0, $diff - 5)
                 $end = [Math]::Min([Math]::Max($javaOut.Count, $rustOut.Count) - 1, $diff + 5)
                 for ($i = $start; $i -le $end; $i++) {
@@ -154,31 +166,46 @@ foreach ($map in $mapFiles) {
                     Write-Host ("  {0,4} J: {1}" -f $i, $j)
                     Write-Host ("  {0,4} R: {1}" -f $i, $r)
                 }
+            } else {
+                Write-Host ("PASS ({0:N1}s)" -f $caseSeconds)
             }
         }
     }
 }
-Write-Host "simulation cases: $total, failures: $failed"
+$matrixSeconds = ((Get-Date) - $matrixStart).TotalSeconds
+Write-Host ("simulation cases: {0}, failures: {1}, elapsed: {2}" -f
+    $total, $failed, (Format-Duration $matrixSeconds))
 
 $obsTotal = 0
 $obsFailed = 0
 if ($CheckObservations) {
     Write-Host "== observation differential checks =="
+    $obsMapCount = [Math]::Min(4, $mapFiles.Count)
+    $obsExpected = $obsMapCount * $Versions.Count * $Policies.Count
+    $obsIndex = 0
+    $obsStart = Get-Date
     foreach ($map in ($mapFiles | Select-Object -First 4)) {
         foreach ($version in $Versions) {
             foreach ($policy in $Policies) {
-                $obsTotal++
+                $obsIndex++
+                $obsLabel = "obs $([IO.Path]::GetFileName($map)) v$version crs$policy"
+                Write-Host ("[{0}/{1}] {2} ... " -f $obsIndex, $obsExpected, $obsLabel) -NoNewline
                 $javaObs = & java -cp "$Classes$Sep$(Join-Path $Root 'lib\*')" rts.ObsDump $map $version $policy $Seed 300 2>$null
                 $rustObs = & $RustObsExe $map $version $policy $Seed 300 2>$null
                 $diff = Compare-Output $javaObs $rustObs
+                $obsTotal++
                 if ($diff -ge 0) {
                     $obsFailed++
-                    Write-Host "FAIL obs $([IO.Path]::GetFileName($map)) v$version crs$policy at line $diff"
+                    Write-Host "FAIL (line $diff)"
+                } else {
+                    Write-Host "PASS"
                 }
             }
         }
     }
-    Write-Host "observation cases: $obsTotal, failures: $obsFailed"
+    $obsSeconds = ((Get-Date) - $obsStart).TotalSeconds
+    Write-Host ("observation cases: {0}, failures: {1}, elapsed: {2}" -f
+        $obsTotal, $obsFailed, (Format-Duration $obsSeconds))
 }
 
 $interopFailed = 0
