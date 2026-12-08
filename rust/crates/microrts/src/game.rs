@@ -1,6 +1,6 @@
 //! Headless match runner (`rts.Game`) and settings.
 
-use crate::ai::{make_ai, AI};
+use crate::ai::{make_ai_with_utt, AI};
 use crate::error::{Error, Result};
 use crate::observation::PartiallyObservableGameState;
 use crate::pgs::PhysicalGameState;
@@ -60,8 +60,8 @@ impl Game {
         let utt = UnitTypeTable::new(settings.utt_version, settings.conflict_policy);
         let pgs = PhysicalGameState::load(&settings.map, &utt)?;
         let gs = GameState::new(pgs, utt.clone());
-        let ai1 = make_ai(&settings.ai1, settings.seed)?;
-        let ai2 = make_ai(&settings.ai2, settings.seed.wrapping_add(0x9E3779B9))?;
+        let ai1 = make_ai_with_utt(&settings.ai1, settings.seed, &utt)?;
+        let ai2 = make_ai_with_utt(&settings.ai2, settings.seed.wrapping_add(0x9E3779B9), &utt)?;
         let trace = if settings.record_trace {
             Some(Trace::new(utt))
         } else {

@@ -7,7 +7,7 @@ use microrts::ai::abstraction::{
 };
 use microrts::ai::AI;
 use microrts::units::UnitTypeTable;
-use microrts::{GameState, PhysicalGameState};
+use microrts::{Game, GameSettings, GameState, PhysicalGameState};
 
 fn state() -> GameState {
     let utt = UnitTypeTable::new(1, 1);
@@ -46,6 +46,22 @@ fn every_standard_strategy_returns_a_legal_player_action() {
         );
         assert_eq!(ai.clone_box().name(), ai.name());
     }
+}
+
+#[test]
+fn worker_rush_runs_a_headless_match() {
+    let mut settings = GameSettings::default();
+    settings.map = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../..")
+        .join("maps/8x8/basesWorkers8x8.xml")
+        .to_string_lossy()
+        .to_string();
+    settings.max_cycles = 30;
+    settings.ai1 = "WorkerRush".to_string();
+    settings.ai2 = "passive".to_string();
+    let mut game = Game::new(settings).unwrap();
+    let result = game.run().unwrap();
+    assert_eq!(result.time, 30);
 }
 
 #[test]

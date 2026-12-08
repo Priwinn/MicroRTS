@@ -314,6 +314,27 @@ impl AI for PassiveAI {
 }
 
 pub fn make_ai(name: &str, seed: i64) -> Result<Box<dyn AI>> {
+    let utt = UnitTypeTable::new(
+        crate::units::VERSION_ORIGINAL,
+        crate::units::MOVE_CONFLICT_RESOLUTION_CANCEL_BOTH,
+    );
+    make_ai_with_utt(name, seed, &utt)
+}
+
+/// Registry for the ported controllers. Java class names and short names are
+/// both accepted; unknown names are reported rather than silently falling back.
+pub fn make_ai_with_utt(name: &str, seed: i64, utt: &UnitTypeTable) -> Result<Box<dyn AI>> {
+    use crate::ai::abstraction::{
+        EMRDeterministico, EconomyMilitaryRush, EconomyRush, EconomyRushBurster, HeavyDefense,
+        HeavyRush, LightDefense, LightRush, RangedDefense, RangedRush, SimpleEconomyRush,
+        WorkerDefense, WorkerRush,
+    };
+    use crate::ai::mcts::{NaiveMCTS, UCT};
+    use crate::ai::minimax::RTMinimax;
+    use crate::ai::montecarlo::MonteCarlo;
+    use crate::ai::portfolio::PortfolioAI;
+    use crate::ai::stochastic::UnitActionProbabilityDistributionAI;
+
     match name {
         "random" | "ai.RandomAI" | "RandomAI" => Ok(Box::new(RandomAI::new(seed))),
         "biased" | "ai.RandomBiasedAI" | "RandomBiasedAI" => {
@@ -323,6 +344,46 @@ pub fn make_ai(name: &str, seed: i64) -> Result<Box<dyn AI>> {
             Ok(Box::new(RandomBiasedSingleUnitAI::new(seed)))
         }
         "passive" | "ai.PassiveAI" | "PassiveAI" => Ok(Box::new(PassiveAI)),
+        "WorkerRush" | "ai.abstraction.WorkerRush" => Ok(Box::new(WorkerRush::new(utt.clone()))),
+        "LightRush" | "ai.abstraction.LightRush" => Ok(Box::new(LightRush::new(utt.clone()))),
+        "HeavyRush" | "ai.abstraction.HeavyRush" => Ok(Box::new(HeavyRush::new(utt.clone()))),
+        "RangedRush" | "ai.abstraction.RangedRush" => Ok(Box::new(RangedRush::new(utt.clone()))),
+        "WorkerDefense" | "ai.abstraction.WorkerDefense" => {
+            Ok(Box::new(WorkerDefense::new(utt.clone())))
+        }
+        "LightDefense" | "ai.abstraction.LightDefense" => {
+            Ok(Box::new(LightDefense::new(utt.clone())))
+        }
+        "HeavyDefense" | "ai.abstraction.HeavyDefense" => {
+            Ok(Box::new(HeavyDefense::new(utt.clone())))
+        }
+        "RangedDefense" | "ai.abstraction.RangedDefense" => {
+            Ok(Box::new(RangedDefense::new(utt.clone())))
+        }
+        "EconomyRush" | "ai.abstraction.EconomyRush" => Ok(Box::new(EconomyRush::new(utt.clone()))),
+        "SimpleEconomyRush" | "ai.abstraction.SimpleEconomyRush" => {
+            Ok(Box::new(SimpleEconomyRush::new(utt.clone())))
+        }
+        "EconomyMilitaryRush" | "ai.abstraction.EconomyMilitaryRush" => {
+            Ok(Box::new(EconomyMilitaryRush::new(utt.clone())))
+        }
+        "EconomyRushBurster" | "ai.abstraction.EconomyRushBurster" => {
+            Ok(Box::new(EconomyRushBurster::new(utt.clone())))
+        }
+        "EMRDeterministico" | "ai.abstraction.EMRDeterministico" => {
+            Ok(Box::new(EMRDeterministico::new(utt.clone())))
+        }
+        "RTMinimax" | "ai.minimax.RTMiniMax.RTMinimax" => Ok(Box::new(RTMinimax::new(10))),
+        "UCT" | "ai.mcts.uct.UCT" => Ok(Box::new(UCT::new(100, 20))),
+        "NaiveMCTS" | "ai.mcts.naivemcts.NaiveMCTS" => Ok(Box::new(NaiveMCTS::new(100))),
+        "MonteCarlo" | "ai.montecarlo.MonteCarlo" => Ok(Box::new(MonteCarlo::new(100, 50))),
+        "PortfolioAI" | "ai.portfolio.PortfolioAI" => {
+            Ok(Box::new(PortfolioAI::default_portfolio(utt)))
+        }
+        "UnitActionProbabilityDistributionAI"
+        | "ai.stochastic.UnitActionProbabilityDistributionAI" => Ok(Box::new(
+            UnitActionProbabilityDistributionAI::uniform(utt.clone()),
+        )),
         other => Err(Error::Unsupported(format!("unknown AI '{other}'"))),
     }
 }
