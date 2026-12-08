@@ -1,0 +1,1136 @@
+//! `ai.minimax.RTMiniMax`: recursive and iterative-deepening real-time
+//! alpha-beta search.
+
+use std::collections::VecDeque;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use crate::action::{PlayerAction, PlayerActionGenerator};
+use crate::ai::evaluation::{EvaluationFunction, VICTORY};
+use crate::ai::minimax::java_evaluation::SimpleSqrtEvaluationFunction3;
+use crate::ai::minimax::MiniMaxResult;
+use crate::ai::{
+    AIWithComputationBudget, InterruptibleAI, ParameterSpecification, ParameterType,
+    ParameterValue, AI,
+};
+use crate::error::Result;
+use crate::rng::JavaRandom;
+use crate::state::GameState;
+use crate::units::UnitTypeTable;
+
+/// `RTMiniMaxNode`: an explicit-stack search node.
+pub struct RTMiniMaxNode {
+    /// -1: unknown, 0: max, 1: min, 2: simulation, 3: randomized root.
+    pub node_type: i32,
+    pub gs: GameState,
+    pub actions: Option<PlayerActionGenerator>,
+    pub alpha: f32,
+    pub beta: f32,
+    /// Java's `Pair<PlayerAction, Float> best`.
+    pub best: Option<(Option<PlayerAction>, f32)>,
+    /// Only used by the randomized root (type 3).
+    pub iterations_run: i32,
+    pub scores: Option<Vec<f32>>,
+}
+
+impl RTMiniMaxNode {
+    pub fn new(node_type: i32, gs: GameState, alpha: f32, beta: f32) -> Self {
+        Self {
+            node_type,
+            gs,
+            actions: None,
+            alpha,
+            beta,
+            best: None,
+            iterations_run: 0,
+            scores: None,
+        }
+    }
+}
+
+/// `RTMiniMaxRandomizedRootNode`: a type-3 root with per-action score samples.
+pub struct RTMiniMaxRandomizedRootNode;
+
+impl RTMiniMaxRandomizedRootNode {
+    #[allow(clippy::new_ret_no_self)]
+    pub fn new(gs: GameState) -> RTMiniMaxNode {
+        RTMiniMaxNode::new(3, gs, -VICTORY, VICTORY)
+    }
+}
+
+fn deadline(start: Instant, milliseconds: i32) -> Instant {
+    if milliseconds >= 0 {
+        start + Duration::from_millis(milliseconds as u64)
+    } else {
+        start - Duration::from_millis((-milliseconds) as u64)
+    }
+}
+
+/// `RTMinimax`: recursive real-time alpha-beta with a game-time horizon.
+pub struct RTMinimax {
+    /// Java's `LOOKAHEAD`, in game cycles ahead of the current time.
+    pub lookahead: i32,
+    pub default_none_duration: i32,
+    pub evaluation: Arc<dyn EvaluationFunction>,
+    pub max_branching_so_far: u64,
+    pub max_leaves_so_far: u64,
+    // Java keeps these counters in static fields shared by all instances. They
+    // only feed statistics, so keeping them per instance is not observable in
+    // the action stream.
+    min_ct: i32,
+    max_ct: i32,
+    n_leaves: u64,
+}
+
+impl RTMinimax {
+    /// Java's `RTMinimax(UnitTypeTable)` default uses a 50-cycle horizon.
+    pub fn new(lookahead: i32) -> Self {
+        Self {
+            lookahead,
+            default_none_duration: 8,
+            evaluation: Arc::new(SimpleSqrtEvaluationFunction3::new()),
+            max_branching_so_far: 0,
+            max_leaves_so_far: 0,
+            min_ct: -1,
+            max_ct: -1,
+            n_leaves: 0,
+        }
+    }
+
+    pub fn with_evaluation(lookahead: i32, evaluation: Arc<dyn EvaluationFunction>) -> Self {
+        Self {
+            lookahead,
+            default_none_duration: 8,
+            evaluation,
+            max_branching_so_far: 0,
+            max_leaves_so_far: 0,
+            min_ct: -1,
+            max_ct: -1,
+            n_leaves: 0,
+        }
+    }
+
+    /// Java's `greedyActionScan`: evaluate generated actions until the cutoff,
+    /// keeping the best one seen. `cutoff` may already be in the past.
+    pub fn greedy_action_scan(
+        &self,
+        gs: &GameState,
+        player: i32,
+        cutoff: Instant,
+    ) -> Option<PlayerAction> {
+        let mut best: Option<PlayerAction> = None;
+        let mut best_score = 0.0f32;
+        let mut generator = PlayerActionGenerator::new(gs, player, 10)
+            .expect("greedyActionScan requires a player with executable actions");
+        loop {
+            let next = generator.get_next_action(Some(cutoff));
+            if let Some(pa) = &next {
+                let mut pa_clone = pa.clone();
+                let gs2 = gs.clone_issue(&mut pa_clone);
+                let score = self.evaluation.evaluate(player, 1 - player, &gs2);
+                if best.is_none() || score > best_score {
+                    best = Some(pa_clone);
+                    best_score = score;
+                }
+            }
+            if Instant::now() > cutoff {
+                return best;
+            }
+            if next.is_none() {
+                return best;
+            }
+        }
+    }
+
+    #[allow(clippy::needless_return)]
+    fn real_time_minimax_ab(
+        &mut self,
+        gs: &GameState,
+        maxplayer: i32,
+        minplayer: i32,
+        alpha: f32,
+        beta: f32,
+        lookahead: i32,
+    ) -> MiniMaxResult {
+        if gs.get_time() >= lookahead || gs.winner() != -1 {
+            let ct = gs.get_next_change_time();
+            if self.min_ct == -1 || ct < self.min_ct {
+                self.min_ct = ct;
+            }
+            if self.max_ct == -1 || ct > self.max_ct {
+                self.max_ct = ct;
+            }
+            self.n_leaves += 1;
+            return MiniMaxResult::new(
+                None,
+                self.evaluation.evaluate(maxplayer, minplayer, gs),
+                // Java keeps a reference to the leaf state here. Rust has no
+                // borrowing equivalent, and RTMinimax never reads the field, so
+                // avoid a deep clone on the hot path.
+                None,
+            );
+        }
+
+        if gs.can_execute_any_action(maxplayer) {
+            let actions_max = gs.get_player_actions(maxplayer);
+            let l = actions_max.len() as u64;
+            if l > self.max_branching_so_far {
+                self.max_branching_so_far = l;
+            }
+            let mut best: Option<MiniMaxResult> = None;
+            let mut alpha = alpha;
+            for action_max in actions_max {
+                let mut action_max = action_max;
+                let gs2 = gs.clone_issue(&mut action_max);
+                let mut tmp =
+                    self.real_time_minimax_ab(&gs2, maxplayer, minplayer, alpha, beta, lookahead);
+                alpha = alpha.max(tmp.evaluation);
+                if best
+                    .as_ref()
+                    .is_none_or(|current| tmp.evaluation > current.evaluation)
+                {
+                    tmp.action = Some(action_max);
+                    best = Some(tmp);
+                }
+                if beta <= alpha {
+                    return best.unwrap();
+                }
+            }
+            // `canExecuteAnyAction` guarantees at least one generated action.
+            return best.expect("max node without actions");
+        } else if gs.can_execute_any_action(minplayer) {
+            let actions_min = gs.get_player_actions(minplayer);
+            let l = actions_min.len() as u64;
+            if l > self.max_branching_so_far {
+                self.max_branching_so_far = l;
+            }
+            let mut best: Option<MiniMaxResult> = None;
+            let mut beta = beta;
+            for action_min in actions_min {
+                let mut action_min = action_min;
+                let gs2 = gs.clone_issue(&mut action_min);
+                let mut tmp =
+                    self.real_time_minimax_ab(&gs2, maxplayer, minplayer, alpha, beta, lookahead);
+                beta = beta.min(tmp.evaluation);
+                if best
+                    .as_ref()
+                    .is_none_or(|current| tmp.evaluation < current.evaluation)
+                {
+                    tmp.action = Some(action_min);
+                    best = Some(tmp);
+                }
+                if beta <= alpha {
+                    return best.unwrap();
+                }
+            }
+            return best.expect("min node without actions");
+        } else {
+            let mut gs2 = gs.clone();
+            while gs2.winner() == -1
+                && !gs2.gameover()
+                && !gs2.can_execute_any_action(maxplayer)
+                && !gs2.can_execute_any_action(minplayer)
+            {
+                if gs2.cycle().is_err() {
+                    break;
+                }
+            }
+            self.real_time_minimax_ab(&gs2, maxplayer, minplayer, alpha, beta, lookahead)
+        }
+    }
+
+    fn root_search(&mut self, gs: &GameState, player: i32) -> MiniMaxResult {
+        if self.n_leaves > self.max_leaves_so_far {
+            self.max_leaves_so_far = self.n_leaves;
+        }
+        self.min_ct = -1;
+        self.max_ct = -1;
+        self.n_leaves = 0;
+        let lookahead = gs.get_time() + self.lookahead;
+        self.real_time_minimax_ab(gs, player, 1 - player, -VICTORY, VICTORY, lookahead)
+    }
+}
+
+impl AI for RTMinimax {
+    fn reset(&mut self) {}
+
+    fn get_action(&mut self, player: i32, gs: &GameState) -> Result<PlayerAction> {
+        if gs.can_execute_any_action(player) && gs.winner() == -1 {
+            let result = self.root_search(gs, player);
+            let mut pa = result.action.unwrap_or_default();
+            pa.fill_with_nones(gs, player, self.default_none_duration);
+            Ok(pa)
+        } else {
+            Ok(PlayerAction::new())
+        }
+    }
+
+    fn clone_box(&self) -> Box<dyn AI> {
+        Box::new(Self::with_evaluation(
+            self.lookahead,
+            Arc::clone(&self.evaluation),
+        ))
+    }
+
+    fn name(&self) -> &'static str {
+        "RTMinimax"
+    }
+
+    fn get_parameters(&self) -> Vec<ParameterSpecification> {
+        vec![
+            ParameterSpecification::new(
+                "LookAhead",
+                ParameterType::Int,
+                ParameterValue::Int(self.lookahead as i64),
+            ),
+            ParameterSpecification::new(
+                "EvaluationFunction",
+                ParameterType::String,
+                ParameterValue::String(self.evaluation.name().to_string()),
+            ),
+        ]
+    }
+}
+
+/// `IDRTMinimax`: iterative-deepening real-time alpha-beta.
+///
+/// Java quirk reproduced: `consecutive_frames_searching` is only cleared by
+/// `reset()`, never by `startNewComputation`, and
+/// `max_consecutive_frames_searching_so_far` is never updated at all. The
+/// statistic therefore always reports the initial zero.
+pub struct IDRTMinimax {
+    pub time_budget: i32,
+    pub iterations_budget: i32,
+    pub lookahead: i32,
+    pub default_none_duration: i32,
+    pub evaluation: Arc<dyn EvaluationFunction>,
+    pub max_branching_so_far: u64,
+    pub max_leaves_so_far: u64,
+    pub max_depth_so_far: i32,
+    pub max_potential_branching_so_far: u64,
+    pub max_consecutive_frames_searching_so_far: i32,
+    pub gs_to_start_from: Option<GameState>,
+    pub consecutive_frames_searching: i32,
+    pub last_lookahead: i32,
+    pub stack: Option<VecDeque<RTMiniMaxNode>>,
+    pub last_result: Option<(Option<PlayerAction>, f32)>,
+    pub best_move: Option<PlayerAction>,
+    pub rng: JavaRandom,
+    pub player_for_this_computation: i32,
+    pub(crate) min_ct: i32,
+    pub(crate) max_ct: i32,
+    pub(crate) n_leaves: u64,
+}
+
+impl IDRTMinimax {
+    /// Java's `IDRTMinimax(UnitTypeTable)`: 100 ms, `SimpleSqrtEvaluationFunction3`.
+    pub fn new() -> Self {
+        Self::with_time_budget(100)
+    }
+
+    /// Constructor matching the Java `UnitTypeTable` signature.
+    pub fn with_utt(_utt: &UnitTypeTable) -> Self {
+        Self::new()
+    }
+
+    pub fn with_time_budget(time_budget: i32) -> Self {
+        Self {
+            time_budget,
+            iterations_budget: -1,
+            lookahead: 1,
+            default_none_duration: 8,
+            evaluation: Arc::new(SimpleSqrtEvaluationFunction3::new()),
+            max_branching_so_far: 0,
+            max_leaves_so_far: 0,
+            max_depth_so_far: 0,
+            max_potential_branching_so_far: 0,
+            max_consecutive_frames_searching_so_far: 0,
+            gs_to_start_from: None,
+            consecutive_frames_searching: 0,
+            last_lookahead: 1,
+            stack: None,
+            last_result: None,
+            best_move: None,
+            rng: JavaRandom::new(0),
+            player_for_this_computation: 0,
+            min_ct: -1,
+            max_ct: -1,
+            n_leaves: 0,
+        }
+    }
+
+    pub fn with_evaluation(time_budget: i32, evaluation: Arc<dyn EvaluationFunction>) -> Self {
+        let mut ai = Self::with_time_budget(time_budget);
+        ai.evaluation = evaluation;
+        ai
+    }
+
+    /// Java's public `timeBoundedRealTimeMinimaxABOutsideStack`, exposed for
+    /// direct fixed-lookahead use and tests.
+    #[allow(clippy::too_many_arguments)]
+    pub fn time_bounded_real_time_minimax_ab_outside_stack(
+        &mut self,
+        initial_gs: &GameState,
+        maxplayer: i32,
+        minplayer: i32,
+        lookahead: i32,
+        cutoff: Instant,
+        need_a_result: bool,
+    ) -> Option<PlayerAction> {
+        self.stack_search(
+            initial_gs,
+            maxplayer,
+            minplayer,
+            lookahead,
+            cutoff,
+            need_a_result,
+            false,
+            0,
+        )
+    }
+
+    fn start_new_computation_inner(&mut self, player: i32, gs: GameState) {
+        self.player_for_this_computation = player;
+        self.stack = None;
+        self.last_lookahead = 1;
+        self.gs_to_start_from = Some(gs);
+        self.best_move = None;
+    }
+
+    fn compute_during_one_game_frame_inner(&mut self) -> Result<()> {
+        let maxplayer = self.player_for_this_computation;
+        let minplayer = 1 - self.player_for_this_computation;
+        let mut lookahead = 1;
+        let start_time = Instant::now();
+        let cutoff = deadline(start_time, self.time_budget);
+
+        let gs_to_start_from = self
+            .gs_to_start_from
+            .clone()
+            .expect("start_new_computation must be called first");
+
+        if self.best_move.is_none() {
+            self.best_move = self.greedy_action_scan(&gs_to_start_from, maxplayer, cutoff);
+        }
+
+        if Instant::now() >= cutoff {
+            return Ok(());
+        }
+
+        self.consecutive_frames_searching += 1;
+
+        loop {
+            if self.stack.is_none() {
+                if self.n_leaves > self.max_leaves_so_far {
+                    self.max_leaves_so_far = self.n_leaves;
+                }
+                self.min_ct = -1;
+                self.max_ct = -1;
+                self.n_leaves = 0;
+            } else {
+                lookahead = self.last_lookahead;
+            }
+
+            let tmp = self.stack_search(
+                &gs_to_start_from,
+                maxplayer,
+                minplayer,
+                gs_to_start_from.get_time() + lookahead,
+                cutoff,
+                false,
+                false,
+                0,
+            );
+            if let Some(tmp) = tmp {
+                self.best_move = Some(tmp);
+                if lookahead > self.max_depth_so_far {
+                    self.max_depth_so_far = lookahead;
+                }
+            }
+            if self.stack.as_ref().is_some_and(VecDeque::is_empty) {
+                // Search was completed.
+                self.stack = None;
+                let next_lookahead =
+                    ((self.min_ct + 1) - gs_to_start_from.get_time()).max(lookahead + 4);
+                if (self.min_ct == -1 && self.max_ct == -1) || next_lookahead <= lookahead {
+                    return Ok(());
+                } else {
+                    lookahead = next_lookahead;
+                }
+            }
+
+            if start_time.elapsed() >= Duration::from_millis(self.time_budget.max(0) as u64) {
+                break;
+            }
+        }
+        self.last_lookahead = lookahead;
+        Ok(())
+    }
+
+    fn get_best_action_so_far_inner(&self) -> PlayerAction {
+        match &self.best_move {
+            Some(action) => action.clone(),
+            // Java returns null here; callers (and AiDump) treat that as an
+            // error. Returning an empty action keeps the controller usable.
+            None => PlayerAction::new(),
+        }
+    }
+
+    /// Java's `greedyActionScan` for the iterative-deepening variants.
+    fn greedy_action_scan(
+        &self,
+        gs: &GameState,
+        player: i32,
+        cutoff: Instant,
+    ) -> Option<PlayerAction> {
+        let mut best: Option<PlayerAction> = None;
+        let mut best_score = 0.0f32;
+        let mut generator = PlayerActionGenerator::new(gs, player, 10)
+            .expect("greedyActionScan requires a player with executable actions");
+        loop {
+            let next = generator.get_next_action(Some(cutoff));
+            if let Some(pa) = &next {
+                let mut pa_clone = pa.clone();
+                let gs2 = gs.clone_issue(&mut pa_clone);
+                let score = self.evaluation.evaluate(player, 1 - player, &gs2);
+                if best.is_none() || score > best_score {
+                    best = Some(pa_clone);
+                    best_score = score;
+                }
+            }
+            if Instant::now() > cutoff {
+                return best;
+            }
+            if next.is_none() {
+                return best;
+            }
+        }
+    }
+
+    /// The explicit-stack search. `randomized` and `repeats` select the
+    /// randomized-root behavior of `IDRTMinimaxRandomized`.
+    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::unnecessary_unwrap)]
+    fn stack_search(
+        &mut self,
+        initial_gs: &GameState,
+        maxplayer: i32,
+        minplayer: i32,
+        lookahead: i32,
+        cutoff: Instant,
+        need_a_result: bool,
+        randomized: bool,
+        repeats: i32,
+    ) -> Option<PlayerAction> {
+        if self.stack.is_none() {
+            let mut stack = VecDeque::new();
+            let root = if randomized {
+                RTMiniMaxRandomizedRootNode::new(initial_gs.clone())
+            } else {
+                RTMiniMaxNode::new(0, initial_gs.clone(), -VICTORY, VICTORY)
+            };
+            stack.push_front(root);
+            self.stack = Some(stack);
+        } else if self.stack.as_ref().is_some_and(VecDeque::is_empty) {
+            return self.last_result.clone().and_then(|(action, _)| action);
+        }
+
+        while let Some(stack) = self.stack.as_mut() {
+            if Instant::now() >= cutoff {
+                break;
+            }
+            let Some(current) = stack.front() else {
+                break;
+            };
+
+            match current.node_type {
+                -1 => {
+                    let winner = current.gs.winner();
+                    if current.gs.get_time() >= lookahead || winner != -1 {
+                        if winner == -1 {
+                            let ct = current.gs.get_next_change_time();
+                            if self.min_ct == -1 || ct < self.min_ct {
+                                self.min_ct = ct;
+                            }
+                            if self.max_ct == -1 || ct > self.max_ct {
+                                self.max_ct = ct;
+                            }
+                        }
+                        self.n_leaves += 1;
+                        let value = self.evaluation.evaluate(maxplayer, minplayer, &current.gs);
+                        self.last_result = Some((None, value));
+                        stack.pop_front();
+                    } else if current.gs.can_execute_any_action(maxplayer) {
+                        if randomized
+                            && stack.len() > 1
+                            && current.gs.can_execute_any_action(minplayer)
+                        {
+                            // Randomize which player is considered next. This is
+                            // the only search difference in the randomized variant.
+                            let node_type = self.rng.next_int(2) + 1;
+                            stack.front_mut().unwrap().node_type = node_type;
+                        } else {
+                            stack.front_mut().unwrap().node_type = 0;
+                        }
+                    } else if current.gs.can_execute_any_action(minplayer) {
+                        stack.front_mut().unwrap().node_type = 1;
+                    } else {
+                        stack.front_mut().unwrap().node_type = 2;
+                    }
+                }
+                3 => {
+                    // Randomized root.
+                    let actions_none = stack.front().unwrap().actions.is_none();
+                    if actions_none {
+                        let node = stack.front_mut().unwrap();
+                        let mut generator = PlayerActionGenerator::new(&node.gs, maxplayer, 10)
+                            .expect("randomized root requires a player with executable actions");
+                        let l = generator.get_size() as u64;
+                        if l > self.max_potential_branching_so_far {
+                            self.max_potential_branching_so_far = l;
+                        }
+                        node.scores = Some(vec![0.0; repeats.max(1) as usize]);
+                        node.iterations_run = 0;
+                        node.best = None;
+                        let next = generator.get_next_action(Some(cutoff));
+                        node.actions = Some(generator);
+                        if let Some(next) = next {
+                            let mut next = next;
+                            let gs2 = node.gs.clone_issue(&mut next);
+                            stack.push_front(RTMiniMaxNode::new(-1, gs2, -VICTORY, VICTORY));
+                        }
+                        // On timeout Java breaks the switch and retries the
+                        // current node on the next loop iteration.
+                    } else {
+                        let (last_action, last_value) =
+                            self.last_result.clone().unwrap_or((None, 0.0));
+                        {
+                            let node = stack.front_mut().unwrap();
+                            let scores = node.scores.get_or_insert_with(Vec::new);
+                            if (node.iterations_run as usize) < scores.len() {
+                                scores[node.iterations_run as usize] = last_value;
+                            }
+                            node.iterations_run += 1;
+                        }
+                        let iterations_run = stack.front().unwrap().iterations_run;
+                        let repeat_count =
+                            stack.front().unwrap().scores.as_ref().map_or(0, Vec::len) as i32;
+                        if iterations_run < repeat_count {
+                            let node = stack.front_mut().unwrap();
+                            let next = node
+                                .actions
+                                .as_ref()
+                                .expect("randomized root actions")
+                                .get_last_action()
+                                .cloned()
+                                .expect("getLastAction returned null");
+                            let gs2 = node.gs.clone_issue(&mut next.clone());
+                            stack.push_front(RTMiniMaxNode::new(-1, gs2, -VICTORY, VICTORY));
+                        } else {
+                            let node = stack.front_mut().unwrap();
+                            let scores = node.scores.as_ref().unwrap();
+                            let n = scores.len().max(1) as f32;
+                            let mut mean = 0.0f32;
+                            for score in scores {
+                                mean += score;
+                            }
+                            mean /= n;
+                            let mut std_dev = 0.0f32;
+                            for score in scores {
+                                std_dev += (mean - score) * (mean - score);
+                            }
+                            std_dev /= n;
+                            std_dev = std_dev.sqrt();
+                            let score = mean - std_dev;
+                            let last_action = last_action.or_else(|| {
+                                node.actions
+                                    .as_ref()
+                                    .and_then(|a| a.get_last_action().cloned())
+                            });
+                            if node.best.is_none()
+                                || node.best.as_ref().is_some_and(|(_, best)| score > *best)
+                            {
+                                node.best = Some((last_action, score));
+                            }
+                            node.iterations_run = 0;
+                            let next = node
+                                .actions
+                                .as_mut()
+                                .expect("randomized root actions")
+                                .get_next_action(Some(cutoff));
+                            if next.is_none() {
+                                self.last_result = node.best.clone();
+                                let generated =
+                                    node.actions
+                                        .as_ref()
+                                        .map(PlayerActionGenerator::get_generated)
+                                        .unwrap_or(0) as u64;
+                                if generated > self.max_branching_so_far {
+                                    self.max_branching_so_far = generated;
+                                }
+                                stack.pop_front();
+                            } else {
+                                let mut next = next.unwrap();
+                                let gs2 = node.gs.clone_issue(&mut next);
+                                stack.push_front(RTMiniMaxNode::new(-1, gs2, -VICTORY, VICTORY));
+                            }
+                        }
+                    }
+                }
+                0 | 1 => {
+                    let is_max = current.node_type == 0;
+                    if current.actions.is_none() {
+                        let node = stack.front_mut().unwrap();
+                        let mut generator = PlayerActionGenerator::new(
+                            &node.gs,
+                            if is_max { maxplayer } else { minplayer },
+                            10,
+                        )
+                        .expect("action node requires executable actions");
+                        let l = generator.get_size() as u64;
+                        if l > self.max_potential_branching_so_far {
+                            self.max_potential_branching_so_far = l;
+                        }
+                        node.best = None;
+                        let next = generator.get_next_action(Some(cutoff));
+                        node.actions = Some(generator);
+                        if let Some(next) = next {
+                            let mut next = next;
+                            let gs2 = node.gs.clone_issue(&mut next);
+                            let child_alpha = node.alpha;
+                            let child_beta = node.beta;
+                            stack.push_front(RTMiniMaxNode::new(-1, gs2, child_alpha, child_beta));
+                        }
+                    } else {
+                        let (last_action, last_value) =
+                            self.last_result.clone().unwrap_or((None, 0.0));
+                        let node = stack.front_mut().unwrap();
+                        if is_max {
+                            node.alpha = node.alpha.max(last_value);
+                            if node.best.is_none()
+                                || node
+                                    .best
+                                    .as_ref()
+                                    .is_some_and(|(_, best)| last_value > *best)
+                            {
+                                node.best = Some((last_action, last_value));
+                                if let Some(action) =
+                                    node.actions.as_ref().and_then(|a| a.get_last_action())
+                                {
+                                    node.best = Some((Some(action.clone()), last_value));
+                                }
+                            }
+                        } else {
+                            node.beta = node.beta.min(last_value);
+                            if node.best.is_none()
+                                || node
+                                    .best
+                                    .as_ref()
+                                    .is_some_and(|(_, best)| last_value < *best)
+                            {
+                                node.best = Some((last_action, last_value));
+                                if let Some(action) =
+                                    node.actions.as_ref().and_then(|a| a.get_last_action())
+                                {
+                                    node.best = Some((Some(action.clone()), last_value));
+                                }
+                            }
+                        }
+                        let pruned = node.beta <= node.alpha;
+                        let mut next = node
+                            .actions
+                            .as_mut()
+                            .expect("action node generator")
+                            .get_next_action(Some(cutoff));
+                        let child = if pruned {
+                            None
+                        } else {
+                            next.as_mut().map(|next_action| {
+                                let gs2 = node.gs.clone_issue(next_action);
+                                (gs2, node.alpha, node.beta)
+                            })
+                        };
+                        if pruned || child.is_none() {
+                            self.last_result = node.best.clone();
+                            let generated = node
+                                .actions
+                                .as_ref()
+                                .map(PlayerActionGenerator::get_generated)
+                                .unwrap_or(0) as u64;
+                            if generated > self.max_branching_so_far {
+                                self.max_branching_so_far = generated;
+                            }
+                            stack.pop_front();
+                        } else {
+                            let (gs2, child_alpha, child_beta) = child.unwrap();
+                            stack.push_front(RTMiniMaxNode::new(-1, gs2, child_alpha, child_beta));
+                        }
+                    }
+                }
+                2 => {
+                    let node = stack.front_mut().unwrap();
+                    while node.gs.winner() == -1
+                        && !node.gs.gameover()
+                        && !node.gs.can_execute_any_action(maxplayer)
+                        && !node.gs.can_execute_any_action(minplayer)
+                    {
+                        if node.gs.cycle().is_err() {
+                            break;
+                        }
+                    }
+                    node.node_type = -1;
+                }
+                _ => panic!("unknown minimax node type"),
+            }
+        }
+
+        if self.stack.as_ref().is_some_and(VecDeque::is_empty) {
+            return self.last_result.clone().and_then(|(action, _)| action);
+        }
+        if need_a_result {
+            let head = self.stack.as_ref().and_then(|s| s.back())?;
+            if let Some((action, _)) = &head.best {
+                return action.clone();
+            }
+            return Some(
+                head.actions
+                    .as_ref()
+                    .map(PlayerActionGenerator::get_random)
+                    .unwrap_or_default(),
+            );
+        }
+        None
+    }
+}
+
+impl Default for IDRTMinimax {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl AI for IDRTMinimax {
+    fn reset(&mut self) {
+        self.gs_to_start_from = None;
+        self.consecutive_frames_searching = 0;
+        self.stack = None;
+        self.last_result = None;
+        self.best_move = None;
+    }
+
+    fn get_action(&mut self, player: i32, gs: &GameState) -> Result<PlayerAction> {
+        if gs.can_execute_any_action(player) {
+            self.start_new_computation_inner(player, gs.clone());
+            self.compute_during_one_game_frame_inner()?;
+            Ok(self.get_best_action_so_far_inner())
+        } else {
+            Ok(PlayerAction::new())
+        }
+    }
+
+    fn clone_box(&self) -> Box<dyn AI> {
+        Box::new(Self::with_evaluation(
+            self.time_budget,
+            Arc::clone(&self.evaluation),
+        ))
+    }
+
+    fn name(&self) -> &'static str {
+        "IDRTMinimax"
+    }
+
+    fn get_parameters(&self) -> Vec<ParameterSpecification> {
+        vec![
+            ParameterSpecification::new(
+                "TimeBudget",
+                ParameterType::Int,
+                ParameterValue::Int(self.time_budget as i64),
+            ),
+            ParameterSpecification::new(
+                "IterationsBudget",
+                ParameterType::Int,
+                ParameterValue::Int(self.iterations_budget as i64),
+            ),
+            ParameterSpecification::new(
+                "EvaluationFunction",
+                ParameterType::String,
+                ParameterValue::String(self.evaluation.name().to_string()),
+            ),
+        ]
+    }
+
+    fn statistics_string(&self) -> Option<String> {
+        Some(format!(
+            "max depth: {} , max branching factor (potential): {}({}) , max leaves: {} , max consecutive frames: {}",
+            self.max_depth_so_far,
+            self.max_branching_so_far,
+            self.max_potential_branching_so_far,
+            self.max_leaves_so_far,
+            self.max_consecutive_frames_searching_so_far
+        ))
+    }
+}
+
+impl AIWithComputationBudget for IDRTMinimax {
+    fn time_budget(&self) -> i32 {
+        self.time_budget
+    }
+    fn set_time_budget(&mut self, milliseconds: i32) {
+        self.time_budget = milliseconds;
+    }
+    fn iterations_budget(&self) -> i32 {
+        self.iterations_budget
+    }
+    fn set_iterations_budget(&mut self, iterations: i32) {
+        self.iterations_budget = iterations;
+    }
+    fn clone_budgeted(&self) -> Box<dyn AIWithComputationBudget> {
+        Box::new(Self::with_evaluation(
+            self.time_budget,
+            Arc::clone(&self.evaluation),
+        ))
+    }
+}
+
+impl InterruptibleAI for IDRTMinimax {
+    fn start_new_computation(&mut self, player: i32, gs: GameState) -> Result<()> {
+        self.start_new_computation_inner(player, gs);
+        Ok(())
+    }
+    fn compute_during_one_game_frame(&mut self) -> Result<()> {
+        self.compute_during_one_game_frame_inner()
+    }
+    fn get_best_action_so_far(&mut self) -> Result<PlayerAction> {
+        Ok(self.get_best_action_so_far_inner())
+    }
+    fn clone_interruptible(&self) -> Box<dyn InterruptibleAI> {
+        Box::new(Self::with_evaluation(
+            self.time_budget,
+            Arc::clone(&self.evaluation),
+        ))
+    }
+}
+
+/// `IDRTMinimaxRandomized`.
+///
+/// Java bug reproduced: `computeDuringOneGameFrame` is inherited unchanged and
+/// calls `timeBoundedRealTimeMinimaxABOutsideStack`, never
+/// `timeBoundedRealTimeMinimaxRandomizedABOutsideStack`. Consequently this class
+/// behaves exactly like `IDRTMinimax` during normal play. The randomized search
+/// is still ported and exposed as a method for direct use and tests.
+pub struct IDRTMinimaxRandomized {
+    pub base: IDRTMinimax,
+    pub repeats: i32,
+}
+
+impl IDRTMinimaxRandomized {
+    /// Java default: 100 ms, 10 repeats.
+    pub fn new() -> Self {
+        Self::with_time_budget_and_repeats(100, 10)
+    }
+
+    pub fn with_utt(_utt: &UnitTypeTable) -> Self {
+        Self::new()
+    }
+
+    pub fn with_time_budget_and_repeats(time_budget: i32, repeats: i32) -> Self {
+        Self {
+            base: IDRTMinimax::with_time_budget(time_budget),
+            repeats,
+        }
+    }
+
+    /// The never-called Java method, ported for completeness.
+    #[allow(clippy::too_many_arguments)]
+    pub fn time_bounded_real_time_minimax_randomized_ab_outside_stack(
+        &mut self,
+        initial_gs: &GameState,
+        maxplayer: i32,
+        minplayer: i32,
+        lookahead: i32,
+        cutoff: Instant,
+        need_a_result: bool,
+    ) -> Option<PlayerAction> {
+        self.base.stack_search(
+            initial_gs,
+            maxplayer,
+            minplayer,
+            lookahead,
+            cutoff,
+            need_a_result,
+            true,
+            self.repeats,
+        )
+    }
+}
+
+impl Default for IDRTMinimaxRandomized {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl AI for IDRTMinimaxRandomized {
+    fn reset(&mut self) {
+        self.base.reset();
+    }
+
+    fn get_action(&mut self, player: i32, gs: &GameState) -> Result<PlayerAction> {
+        self.base.get_action(player, gs)
+    }
+
+    fn clone_box(&self) -> Box<dyn AI> {
+        Box::new(Self {
+            base: IDRTMinimax::with_evaluation(
+                self.base.time_budget,
+                Arc::clone(&self.base.evaluation),
+            ),
+            repeats: self.repeats,
+        })
+    }
+
+    fn name(&self) -> &'static str {
+        "IDRTMinimaxRandomized"
+    }
+
+    fn get_parameters(&self) -> Vec<ParameterSpecification> {
+        let mut parameters = self.base.get_parameters();
+        parameters.push(ParameterSpecification::new(
+            "Repeats",
+            ParameterType::Int,
+            ParameterValue::Int(self.repeats as i64),
+        ));
+        parameters
+    }
+
+    fn statistics_string(&self) -> Option<String> {
+        self.base.statistics_string()
+    }
+}
+
+impl AIWithComputationBudget for IDRTMinimaxRandomized {
+    fn time_budget(&self) -> i32 {
+        self.base.time_budget
+    }
+    fn set_time_budget(&mut self, milliseconds: i32) {
+        self.base.time_budget = milliseconds;
+    }
+    fn iterations_budget(&self) -> i32 {
+        self.base.iterations_budget
+    }
+    fn set_iterations_budget(&mut self, iterations: i32) {
+        self.base.iterations_budget = iterations;
+    }
+    fn clone_budgeted(&self) -> Box<dyn AIWithComputationBudget> {
+        Box::new(Self {
+            base: IDRTMinimax::with_evaluation(
+                self.base.time_budget,
+                Arc::clone(&self.base.evaluation),
+            ),
+            repeats: self.repeats,
+        })
+    }
+}
+
+impl InterruptibleAI for IDRTMinimaxRandomized {
+    fn start_new_computation(&mut self, player: i32, gs: GameState) -> Result<()> {
+        self.base.start_new_computation_inner(player, gs);
+        Ok(())
+    }
+    fn compute_during_one_game_frame(&mut self) -> Result<()> {
+        self.base.compute_during_one_game_frame_inner()
+    }
+    fn get_best_action_so_far(&mut self) -> Result<PlayerAction> {
+        Ok(self.base.get_best_action_so_far_inner())
+    }
+    fn clone_interruptible(&self) -> Box<dyn InterruptibleAI> {
+        Box::new(Self {
+            base: IDRTMinimax::with_evaluation(
+                self.base.time_budget,
+                Arc::clone(&self.base.evaluation),
+            ),
+            repeats: self.repeats,
+        })
+    }
+}
+
+/// Backwards-compatible Rust name for the randomized iterative-deepening
+/// minimax controller. Java calls this class `IDRTMinimaxRandomized`.
+pub struct RTMinimaxRandomized {
+    pub inner: IDRTMinimaxRandomized,
+}
+
+impl RTMinimaxRandomized {
+    pub fn new() -> Self {
+        Self {
+            inner: IDRTMinimaxRandomized::new(),
+        }
+    }
+
+    pub fn with_utt(utt: &UnitTypeTable) -> Self {
+        Self {
+            inner: IDRTMinimaxRandomized::with_utt(utt),
+        }
+    }
+}
+
+impl Default for RTMinimaxRandomized {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl AI for RTMinimaxRandomized {
+    fn reset(&mut self) {
+        self.inner.reset();
+    }
+    fn get_action(&mut self, player: i32, gs: &GameState) -> Result<PlayerAction> {
+        self.inner.get_action(player, gs)
+    }
+    fn clone_box(&self) -> Box<dyn AI> {
+        Box::new(Self {
+            inner: self.inner.clone_box_as_randomized(),
+        })
+    }
+    fn name(&self) -> &'static str {
+        "RTMinimaxRandomized"
+    }
+    fn get_parameters(&self) -> Vec<ParameterSpecification> {
+        self.inner.get_parameters()
+    }
+    fn statistics_string(&self) -> Option<String> {
+        self.inner.statistics_string()
+    }
+}
+
+impl AIWithComputationBudget for RTMinimaxRandomized {
+    fn time_budget(&self) -> i32 {
+        self.inner.time_budget()
+    }
+    fn set_time_budget(&mut self, milliseconds: i32) {
+        self.inner.set_time_budget(milliseconds);
+    }
+    fn iterations_budget(&self) -> i32 {
+        self.inner.iterations_budget()
+    }
+    fn set_iterations_budget(&mut self, iterations: i32) {
+        self.inner.set_iterations_budget(iterations);
+    }
+    fn clone_budgeted(&self) -> Box<dyn AIWithComputationBudget> {
+        Box::new(Self {
+            inner: self.inner.clone_box_as_randomized(),
+        })
+    }
+}
+
+impl IDRTMinimaxRandomized {
+    fn clone_box_as_randomized(&self) -> IDRTMinimaxRandomized {
+        IDRTMinimaxRandomized {
+            base: IDRTMinimax::with_evaluation(
+                self.base.time_budget,
+                Arc::clone(&self.base.evaluation),
+            ),
+            repeats: self.repeats,
+        }
+    }
+}

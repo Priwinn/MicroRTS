@@ -338,7 +338,7 @@ pub fn make_ai_with_utt(name: &str, seed: i64, utt: &UnitTypeTable) -> Result<Bo
         BS1_NaiveMCTS, BS2_NaiveMCTS, BS3_NaiveMCTS, DownsamplingUCT, InformedNaiveMCTS, NaiveMCTS,
         TwoPhaseNaiveMCTS, UCTFirstPlayUrgency, UCTUnitActions, MLPSMCTS, UCT,
     };
-    use crate::ai::minimax::{IDRTMinimax, RTMinimax, RTMinimaxRandomized, ABCD, IDABCD};
+    use crate::ai::minimax::{IDRTMinimax, IDRTMinimaxRandomized, RTMinimax, ABCD, IDABCD};
     use crate::ai::montecarlo::MonteCarlo;
     use crate::ai::portfolio::PortfolioAI;
     use crate::ai::puppet::{PuppetNoPlan, PuppetSearchAB, PuppetSearchMCTS};
@@ -382,13 +382,15 @@ pub fn make_ai_with_utt(name: &str, seed: i64, utt: &UnitTypeTable) -> Result<Bo
         "EMRDeterministico" | "ai.abstraction.EMRDeterministico" => {
             Ok(Box::new(EMRDeterministico::new(utt.clone())))
         }
-        "RTMinimax" | "ai.minimax.RTMiniMax.RTMinimax" => Ok(Box::new(RTMinimax::new(10))),
-        "IDRTMinimax" | "ai.minimax.RTMiniMax.IDRTMinimax" => Ok(Box::new(IDRTMinimax::new())),
-        "ABCD" | "ai.minimax.ABCD.ABCD" => Ok(Box::new(ABCD::new())),
-        "IDABCD" | "ai.minimax.ABCD.IDABCD" => Ok(Box::new(IDABCD::new())),
-        "RTMinimaxRandomized" | "ai.minimax.RTMiniMax.IDRTMinimaxRandomized" => {
-            Ok(Box::new(RTMinimaxRandomized::new()))
+        "RTMinimax" | "ai.minimax.RTMiniMax.RTMinimax" => Ok(Box::new(RTMinimax::new(50))),
+        "IDRTMinimax" | "ai.minimax.RTMiniMax.IDRTMinimax" => {
+            Ok(Box::new(IDRTMinimax::with_utt(utt)))
         }
+        "ABCD" | "ai.minimax.ABCD.ABCD" => Ok(Box::new(ABCD::with_utt(utt))),
+        "IDABCD" | "ai.minimax.ABCD.IDABCD" => Ok(Box::new(IDABCD::with_utt(utt))),
+        "IDRTMinimaxRandomized"
+        | "ai.minimax.RTMiniMax.IDRTMinimaxRandomized"
+        | "RTMinimaxRandomized" => Ok(Box::new(IDRTMinimaxRandomized::with_utt(utt))),
         "UCT" | "ai.mcts.uct.UCT" => Ok(Box::new(UCT::new(100, 20))),
         "NaiveMCTS" | "ai.mcts.naivemcts.NaiveMCTS" => Ok(Box::new(NaiveMCTS::new(100))),
         "TwoPhaseNaiveMCTS" | "ai.mcts.naivemcts.TwoPhaseNaiveMCTS" => {
