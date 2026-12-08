@@ -176,6 +176,37 @@ fn po_variants_explore_when_no_enemy_is_visible() {
 }
 
 #[test]
+fn worker_rush_harvest_worker_falls_back_to_combat_like_java() {
+    // This is the worker-behavior edge that the old simplified RushAI missed:
+    // WorkerRush's single harvest worker is put back into the free-worker list
+    // when it cannot harvest (cargo with no base, or no resource and no base),
+    // and then attacks. The previously failing PO-vs-WorkerRush partial game
+    // diverged precisely because the simplified worker stayed idle instead.
+    for cargo in [0, 1] {
+        let utt = UnitTypeTable::new(1, 1);
+        let mut pgs = PhysicalGameState::new(8, 8);
+        pgs.add_player(Player::new(0, 0)).unwrap();
+        pgs.add_player(Player::new(1, 0)).unwrap();
+        let worker_type = unit_type(&utt, "Worker");
+        let worker = Unit::new(0, worker_type, utt.unit_types[worker_type].hp, 1, 1, cargo);
+        let worker_id = worker.id;
+        pgs.add_unit(worker).unwrap();
+        add_unit(&mut pgs, &utt, 1, "Light", 6, 6);
+        let gs = GameState::new(pgs, utt.clone());
+
+        let mut ai = make_ai_with_utt("WorkerRush", 0, &utt).unwrap();
+        let action = ai.get_action(0, &gs).unwrap();
+        assert!(
+            action
+                .actions
+                .iter()
+                .any(|(unit, action)| unit.id == worker_id && action.action_type == TYPE_MOVE),
+            "cargo={cargo}: the harvest worker did not fall back to attacking"
+        );
+    }
+}
+
+#[test]
 fn crush_ranged_actions_run_without_a_barracks_or_base() {
     let utt = UnitTypeTable::new(1, 1);
     let mut pgs = PhysicalGameState::new(20, 20);

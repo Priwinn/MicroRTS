@@ -1,9 +1,10 @@
 //! Standard abstraction strategies (`WorkerRush`, `LightRush`, defenses, ...).
 //!
-//! These are strategic ports: they follow the Java decision logic, but use the
-//! Rust stable-slot action layer and seeded randomness. They are not intended to
-//! reproduce Java's unseeded RNG stream bit-for-bit.
+//! The four rushes now use the verbatim Java base behavior shared with the
+//! partial-observability subclasses (`rush_base`). The defense classes remain
+//! the older configurable ports over the same action layer.
 
+use crate::ai::abstraction::rush_base::{RushBase, RushKind};
 use crate::ai::abstraction::AbstractionLayerAI;
 use crate::ai::{ParameterSpecification, AI};
 use crate::error::Result;
@@ -24,32 +25,6 @@ struct RushConfig {
 }
 
 impl RushConfig {
-    const WORKER_RUSH: Self = Self {
-        combat_type: None,
-        worker_limit: None,
-        train_workers_forever: true,
-        build_barracks: false,
-        harvest_workers: Some(1),
-        extra_workers_attack: true,
-        defend: false,
-    };
-    const LIGHT_RUSH: Self = Self {
-        combat_type: Some("Light"),
-        worker_limit: Some(1),
-        train_workers_forever: false,
-        build_barracks: true,
-        harvest_workers: None,
-        extra_workers_attack: false,
-        defend: false,
-    };
-    const HEAVY_RUSH: Self = Self {
-        combat_type: Some("Heavy"),
-        ..Self::LIGHT_RUSH
-    };
-    const RANGED_RUSH: Self = Self {
-        combat_type: Some("Ranged"),
-        ..Self::LIGHT_RUSH
-    };
     const WORKER_DEFENSE: Self = Self {
         combat_type: None,
         worker_limit: None,
@@ -114,38 +89,6 @@ impl RushAI {
         }
     }
 
-    pub fn worker_rush(utt: UnitTypeTable) -> Self {
-        Self::new(
-            utt,
-            PathFinderKind::AStar,
-            RushConfig::WORKER_RUSH,
-            "WorkerRush",
-        )
-    }
-    pub fn light_rush(utt: UnitTypeTable) -> Self {
-        Self::new(
-            utt,
-            PathFinderKind::AStar,
-            RushConfig::LIGHT_RUSH,
-            "LightRush",
-        )
-    }
-    pub fn heavy_rush(utt: UnitTypeTable) -> Self {
-        Self::new(
-            utt,
-            PathFinderKind::AStar,
-            RushConfig::HEAVY_RUSH,
-            "HeavyRush",
-        )
-    }
-    pub fn ranged_rush(utt: UnitTypeTable) -> Self {
-        Self::new(
-            utt,
-            PathFinderKind::AStar,
-            RushConfig::RANGED_RUSH,
-            "RangedRush",
-        )
-    }
     pub fn worker_defense(utt: UnitTypeTable) -> Self {
         Self::new(
             utt,
@@ -464,6 +407,45 @@ impl AI for RushAI {
     }
 }
 
+macro_rules! exact_rush_wrapper {
+    ($name:ident, $kind:expr, $label:expr) => {
+        pub struct $name {
+            base: RushBase,
+        }
+
+        impl $name {
+            pub fn new(utt: UnitTypeTable) -> Self {
+                Self {
+                    base: RushBase::new(utt, $kind),
+                }
+            }
+        }
+
+        impl AI for $name {
+            fn reset(&mut self) {
+                self.base.reset();
+            }
+            fn reset_with_utt(&mut self, utt: &UnitTypeTable) {
+                self.base.reset_with_utt(utt);
+            }
+            fn get_action(&mut self, player: i32, gs: &GameState) -> Result<PlayerAction> {
+                self.base.get_action(player, gs, false)
+            }
+            fn clone_box(&self) -> Box<dyn AI> {
+                Box::new(Self {
+                    base: self.base.clone_base(),
+                })
+            }
+            fn name(&self) -> &'static str {
+                $label
+            }
+            fn get_parameters(&self) -> Vec<ParameterSpecification> {
+                self.base.get_parameters()
+            }
+        }
+    };
+}
+
 macro_rules! rush_wrapper {
     ($name:ident, $factory:ident) => {
         pub struct $name {
@@ -503,10 +485,10 @@ macro_rules! rush_wrapper {
     };
 }
 
-rush_wrapper!(WorkerRush, worker_rush);
-rush_wrapper!(LightRush, light_rush);
-rush_wrapper!(HeavyRush, heavy_rush);
-rush_wrapper!(RangedRush, ranged_rush);
+exact_rush_wrapper!(WorkerRush, RushKind::Worker, "WorkerRush");
+exact_rush_wrapper!(LightRush, RushKind::Light, "LightRush");
+exact_rush_wrapper!(HeavyRush, RushKind::Heavy, "HeavyRush");
+exact_rush_wrapper!(RangedRush, RushKind::Ranged, "RangedRush");
 rush_wrapper!(WorkerDefense, worker_defense);
 rush_wrapper!(LightDefense, light_defense);
 rush_wrapper!(HeavyDefense, heavy_defense);
