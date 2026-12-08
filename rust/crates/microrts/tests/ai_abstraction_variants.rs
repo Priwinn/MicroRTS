@@ -1,6 +1,8 @@
 use std::path::Path;
 
-use microrts::action::{TYPE_MOVE, TYPE_PRODUCE};
+use microrts::action::{
+    DIRECTION_DOWN, DIRECTION_UP, TYPE_ATTACK_LOCATION, TYPE_HARVEST, TYPE_MOVE, TYPE_PRODUCE,
+};
 use microrts::ai::abstraction::{
     CRush_V1, CRush_V2, POHeavyRush, POLightRush, PORangedRush, POWorkerRush, WorkerRushPlusPlus,
 };
@@ -204,6 +206,61 @@ fn worker_rush_harvest_worker_falls_back_to_combat_like_java() {
             "cargo={cargo}: the harvest worker did not fall back to attacking"
         );
     }
+}
+
+#[test]
+fn worker_defense_matches_java_at_cycle_210() {
+    microrts::rng::reset_next_unit_id(0);
+    microrts::rng::set_all_seeds(12345);
+    let utt = UnitTypeTable::new(1, 1);
+    let pgs = PhysicalGameState::load(&map("8x8/basesWorkers8x8.xml"), &utt).unwrap();
+    let mut gs = GameState::new(pgs, utt.clone());
+    let mut ai1 = make_ai_with_utt("WorkerDefense", 12345, &utt).unwrap();
+    let mut ai2 = make_ai_with_utt("LightRush", 13345, &utt).unwrap();
+    ai1.reset_with_utt(&utt);
+    ai2.reset_with_utt(&utt);
+
+    let mut cycle_210: Vec<(i32, i32, i32, i32, i32)> = Vec::new();
+    while gs.get_time() < 250 {
+        let mut pa1 = ai1.get_action(0, &gs).unwrap();
+        let mut pa2 = ai2.get_action(1, &gs).unwrap();
+        if gs.get_time() == 210 {
+            cycle_210 = pa1
+                .actions
+                .iter()
+                .map(|(unit, action)| {
+                    let live = gs.pgs().get_unit_by_slot(unit.slot).unwrap();
+                    (
+                        live.x,
+                        live.y,
+                        action.action_type,
+                        action.parameter,
+                        if action.action_type == TYPE_ATTACK_LOCATION {
+                            action.x * 16 + action.y
+                        } else {
+                            0
+                        },
+                    )
+                })
+                .collect();
+        }
+        gs.issue_safe(&mut pa1).unwrap();
+        gs.issue_safe(&mut pa2).unwrap();
+        gs.cycle().unwrap();
+    }
+
+    // This is the exact ordered action stream at the cycle where the old
+    // configurable defense path first diverged from Java.
+    assert_eq!(
+        cycle_210,
+        vec![
+            (0, 1, TYPE_HARVEST, DIRECTION_UP, 0),
+            (3, 2, TYPE_MOVE, DIRECTION_DOWN, 0),
+            (4, 3, TYPE_MOVE, DIRECTION_DOWN, 0),
+            (3, 4, TYPE_MOVE, DIRECTION_DOWN, 0),
+            (5, 2, TYPE_MOVE, DIRECTION_DOWN, 0),
+        ]
+    );
 }
 
 #[test]
