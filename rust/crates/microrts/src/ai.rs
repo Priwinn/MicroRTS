@@ -340,6 +340,7 @@ pub fn make_ai_with_utt(name: &str, seed: i64, utt: &UnitTypeTable) -> Result<Bo
     };
     use crate::ai::minimax::{IDRTMinimax, RTMinimax, RTMinimaxRandomized, ABCD, IDABCD};
     use crate::ai::montecarlo::MonteCarlo;
+    use crate::ai::portfolio::portfoliogreedysearch::PGSAI;
     use crate::ai::portfolio::PortfolioAI;
     use crate::ai::puppet::{PuppetNoPlan, PuppetSearchAB, PuppetSearchMCTS};
     use crate::ai::stochastic::UnitActionProbabilityDistributionAI;
@@ -423,6 +424,9 @@ pub fn make_ai_with_utt(name: &str, seed: i64, utt: &UnitTypeTable) -> Result<Bo
         "MonteCarlo" | "ai.montecarlo.MonteCarlo" => Ok(Box::new(MonteCarlo::new(100, 50))),
         "PortfolioAI" | "ai.portfolio.PortfolioAI" => {
             Ok(Box::new(PortfolioAI::default_portfolio(utt)))
+        }
+        "PGSAI" | "ai.portfolio.portfoliogreedysearch.PGSAI" => {
+            Ok(Box::new(PGSAI::new(utt.clone())))
         }
         "UnitActionProbabilityDistributionAI"
         | "ai.stochastic.UnitActionProbabilityDistributionAI" => Ok(Box::new(
