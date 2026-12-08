@@ -93,8 +93,7 @@ fn main() {
             for u in gs.get_units() {
                 if u.player == player && gs.get_action_assignment(u).is_none() {
                     let actions = gs.get_unit_actions(u);
-                    let idx =
-                        choose_index(seed, gs.get_time(), player, u.id, actions.len());
+                    let idx = choose_index(seed, gs.get_time(), player, u.id, actions.len());
                     pa.add_unit_action(u.clone(), actions[idx].clone());
                 }
             }

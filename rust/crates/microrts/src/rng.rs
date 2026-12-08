@@ -5,8 +5,8 @@
 //! `PlayerActionGenerator.r` (randomized enumeration). Java seeds them from the
 //! clock by default. For equivalence tests the seed is set explicitly.
 
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Mutex;
 
 const MULTIPLIER: u64 = 0x5DEECE66D;
 const ADDEND: u64 = 0xB;

@@ -51,9 +51,7 @@ fn main() -> ExitCode {
             }
             "-m" | "--map" => settings.map = next(&mut i),
             "-u" | "--utt-version" => settings.utt_version = next(&mut i).parse().unwrap_or(1),
-            "--conflict-policy" => {
-                settings.conflict_policy = next(&mut i).parse().unwrap_or(1)
-            }
+            "--conflict-policy" => settings.conflict_policy = next(&mut i).parse().unwrap_or(1),
             "-c" | "--max-cycles" => settings.max_cycles = next(&mut i).parse().unwrap_or(5000),
             "--seed" => settings.seed = next(&mut i).parse().unwrap_or(0),
             "--partially-observable" | "--partially_observable" => {
@@ -100,19 +98,13 @@ fn main() -> ExitCode {
             gs.get_units().len()
         );
         if let Some(path) = state_json {
-            if let Err(e) = std::fs::write(
-                &path,
-                gs.to_json(true, false),
-            ) {
+            if let Err(e) = std::fs::write(&path, gs.to_json(true, false)) {
                 eprintln!("failed to write {path}: {e}");
                 return ExitCode::FAILURE;
             }
         }
         if let Some(path) = state_xml {
-            if let Err(e) = std::fs::write(
-                &path,
-                gs.to_xml(true, false),
-            ) {
+            if let Err(e) = std::fs::write(&path, gs.to_xml(true, false)) {
                 eprintln!("failed to write {path}: {e}");
                 return ExitCode::FAILURE;
             }

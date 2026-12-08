@@ -20,10 +20,7 @@ fn state_xml_and_json_round_trip_with_actions() {
     let base = gs.get_unit(6).unwrap().clone();
     let mut pa = PlayerAction::new();
     pa.add_unit_action(worker, UnitAction::with_parameter(TYPE_MOVE, 0));
-    pa.add_unit_action(
-        base,
-        UnitAction::with_unit_type(TYPE_PRODUCE, 1, 3),
-    );
+    pa.add_unit_action(base, UnitAction::with_unit_type(TYPE_PRODUCE, 1, 3));
     gs.issue_safe(&mut pa).unwrap();
 
     let json = gs.to_json(true, false);

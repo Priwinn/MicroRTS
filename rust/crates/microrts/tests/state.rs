@@ -1,7 +1,7 @@
 use microrts::action::{PlayerAction, UnitAction, TYPE_ATTACK_LOCATION, TYPE_MOVE, TYPE_NONE};
 use microrts::units::{
-    Unit, UnitTypeTable, VERSION_ORIGINAL, MOVE_CONFLICT_RESOLUTION_CANCEL_ALTERNATING,
-    MOVE_CONFLICT_RESOLUTION_CANCEL_BOTH,
+    Unit, UnitTypeTable, MOVE_CONFLICT_RESOLUTION_CANCEL_ALTERNATING,
+    MOVE_CONFLICT_RESOLUTION_CANCEL_BOTH, VERSION_ORIGINAL,
 };
 use microrts::{GameState, PhysicalGameState, Player};
 
@@ -49,7 +49,10 @@ fn move_conflict_cancels_both() {
 
 #[test]
 fn alternating_conflict_only_cancels_new() {
-    let utt = UnitTypeTable::new(VERSION_ORIGINAL, MOVE_CONFLICT_RESOLUTION_CANCEL_ALTERNATING);
+    let utt = UnitTypeTable::new(
+        VERSION_ORIGINAL,
+        MOVE_CONFLICT_RESOLUTION_CANCEL_ALTERNATING,
+    );
     let mut pgs = PhysicalGameState::new(6, 6);
     pgs.add_player(Player::new(0, 5)).unwrap();
     pgs.add_player(Player::new(1, 5)).unwrap();
@@ -104,7 +107,10 @@ fn clone_is_independent_and_equivalent() {
 
     let mut clone = gs.clone();
     assert!(gs.equals(&clone));
-    assert_eq!(clone.get_action_assignment(&a).unwrap().action.action_type, TYPE_MOVE);
+    assert_eq!(
+        clone.get_action_assignment(&a).unwrap().action.action_type,
+        TYPE_MOVE
+    );
 
     for _ in 0..10 {
         clone.cycle().unwrap();

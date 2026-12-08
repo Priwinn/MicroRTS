@@ -69,11 +69,7 @@ impl UnitAction {
         }
     }
 
-    pub fn with_unit_type(
-        action_type: i32,
-        parameter: i32,
-        unit_type: UnitTypeId,
-    ) -> Self {
+    pub fn with_unit_type(action_type: i32, parameter: i32, unit_type: UnitTypeId) -> Self {
         UnitAction {
             action_type,
             parameter,
@@ -104,9 +100,7 @@ impl UnitAction {
             return false;
         }
         match self.action_type {
-            TYPE_NONE | TYPE_MOVE | TYPE_HARVEST | TYPE_RETURN => {
-                self.parameter == other.parameter
-            }
+            TYPE_NONE | TYPE_MOVE | TYPE_HARVEST | TYPE_RETURN => self.parameter == other.parameter,
             TYPE_ATTACK_LOCATION => self.x == other.x && self.y == other.y,
             _ => self.parameter == other.parameter && self.unit_type == other.unit_type,
         }
@@ -213,8 +207,7 @@ impl UnitAction {
                     let damage = if ut.min_damage == ut.max_damage {
                         ut.min_damage
                     } else {
-                        ut.min_damage
-                            + rng::damage_next_int(1 + (ut.max_damage - ut.min_damage))
+                        ut.min_damage + rng::damage_next_int(1 + (ut.max_damage - ut.min_damage))
                     };
                     let target_index = pgs.index_of_slot(target_slot).unwrap();
                     pgs.units[target_index].hitpoints -= damage;
@@ -492,7 +485,9 @@ impl Unit {
         none_duration: i32,
     ) -> Vec<UnitAction> {
         let mut actions = Vec::with_capacity(16);
-        let player = pgs.get_player(self.player).expect("unit with invalid player");
+        let player = pgs
+            .get_player(self.player)
+            .expect("unit with invalid player");
         let ut = &utt.unit_types[self.type_id];
 
         let mut uup: Option<&Unit> = None;
@@ -565,40 +560,28 @@ impl Unit {
                 if self.y > 0 {
                     if let Some(u) = uup {
                         if utt.unit_types[u.type_id].is_resource {
-                            actions.push(UnitAction::with_parameter(
-                                TYPE_HARVEST,
-                                DIRECTION_UP,
-                            ));
+                            actions.push(UnitAction::with_parameter(TYPE_HARVEST, DIRECTION_UP));
                         }
                     }
                 }
                 if self.x < pgs.width() - 1 {
                     if let Some(u) = uright {
                         if utt.unit_types[u.type_id].is_resource {
-                            actions.push(UnitAction::with_parameter(
-                                TYPE_HARVEST,
-                                DIRECTION_RIGHT,
-                            ));
+                            actions.push(UnitAction::with_parameter(TYPE_HARVEST, DIRECTION_RIGHT));
                         }
                     }
                 }
                 if self.y < pgs.height() - 1 {
                     if let Some(u) = udown {
                         if utt.unit_types[u.type_id].is_resource {
-                            actions.push(UnitAction::with_parameter(
-                                TYPE_HARVEST,
-                                DIRECTION_DOWN,
-                            ));
+                            actions.push(UnitAction::with_parameter(TYPE_HARVEST, DIRECTION_DOWN));
                         }
                     }
                 }
                 if self.x > 0 {
                     if let Some(u) = uleft {
                         if utt.unit_types[u.type_id].is_resource {
-                            actions.push(UnitAction::with_parameter(
-                                TYPE_HARVEST,
-                                DIRECTION_LEFT,
-                            ));
+                            actions.push(UnitAction::with_parameter(TYPE_HARVEST, DIRECTION_LEFT));
                         }
                     }
                 }
@@ -607,40 +590,28 @@ impl Unit {
                 if self.y > 0 {
                     if let Some(u) = uup {
                         if utt.unit_types[u.type_id].is_stockpile && u.player == self.player {
-                            actions.push(UnitAction::with_parameter(
-                                TYPE_RETURN,
-                                DIRECTION_UP,
-                            ));
+                            actions.push(UnitAction::with_parameter(TYPE_RETURN, DIRECTION_UP));
                         }
                     }
                 }
                 if self.x < pgs.width() - 1 {
                     if let Some(u) = uright {
                         if utt.unit_types[u.type_id].is_stockpile && u.player == self.player {
-                            actions.push(UnitAction::with_parameter(
-                                TYPE_RETURN,
-                                DIRECTION_RIGHT,
-                            ));
+                            actions.push(UnitAction::with_parameter(TYPE_RETURN, DIRECTION_RIGHT));
                         }
                     }
                 }
                 if self.y < pgs.height() - 1 {
                     if let Some(u) = udown {
                         if utt.unit_types[u.type_id].is_stockpile && u.player == self.player {
-                            actions.push(UnitAction::with_parameter(
-                                TYPE_RETURN,
-                                DIRECTION_DOWN,
-                            ));
+                            actions.push(UnitAction::with_parameter(TYPE_RETURN, DIRECTION_DOWN));
                         }
                     }
                 }
                 if self.x > 0 {
                     if let Some(u) = uleft {
                         if utt.unit_types[u.type_id].is_stockpile && u.player == self.player {
-                            actions.push(UnitAction::with_parameter(
-                                TYPE_RETURN,
-                                DIRECTION_LEFT,
-                            ));
+                            actions.push(UnitAction::with_parameter(TYPE_RETURN, DIRECTION_LEFT));
                         }
                     }
                 }
@@ -1016,11 +987,7 @@ impl PlayerAction {
         Self::from_json_value(&v, gs, utt)
     }
 
-    pub fn from_json_value(
-        v: &Value,
-        gs: &GameState,
-        utt: &UnitTypeTable,
-    ) -> Result<Self> {
+    pub fn from_json_value(v: &Value, gs: &GameState, utt: &UnitTypeTable) -> Result<Self> {
         let mut pa = PlayerAction::new();
         let arr = v
             .as_array()
@@ -1071,9 +1038,7 @@ impl PlayerActionGenerator {
         let mut base_ru = ResourceUsage::default();
         for u in &pgs.units {
             if let Some(uaa) = gs.get_action_assignment(u) {
-                let ru = uaa
-                    .action
-                    .resource_usage(u, &pgs, gs.utt());
+                let ru = uaa.action.resource_usage(u, &pgs, gs.utt());
                 base_ru.merge(&ru);
             }
         }
@@ -1164,9 +1129,11 @@ impl PlayerActionGenerator {
                 let (unit, actions) = &self.choices[i];
                 let choice = self.current_choice[i] as usize;
                 let ua = &actions[choice];
-                let r2 =
-                    ua.resource_usage(unit, &self.physical_game_state, &self.utt);
-                if pa.resource_usage().consistent_with(&r2, &self.physical_game_state) {
+                let r2 = ua.resource_usage(unit, &self.physical_game_state, &self.utt);
+                if pa
+                    .resource_usage()
+                    .consistent_with(&r2, &self.physical_game_state)
+                {
                     pa.r.merge(&r2);
                     pa.add_unit_action(unit.clone(), ua.clone());
                 } else {

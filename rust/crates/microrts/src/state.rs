@@ -5,8 +5,8 @@
 //! unit killed earlier in a cycle still executes its already-collected action.
 
 use crate::action::{
-    PlayerAction, ResourceUsage, UnitAction, DIRECTION_DOWN, DIRECTION_LEFT, DIRECTION_RIGHT,
-    DIRECTION_UP, TYPE_MOVE, TYPE_NONE, TYPE_PRODUCE,
+    PlayerAction, ResourceUsage, UnitAction, DIRECTION_DOWN, DIRECTION_LEFT, DIRECTION_OFFSET_X,
+    DIRECTION_OFFSET_Y, DIRECTION_RIGHT, DIRECTION_UP, TYPE_MOVE, TYPE_NONE, TYPE_PRODUCE,
 };
 use crate::error::{Error, Result};
 use crate::pgs::{PhysicalGameState, TERRAIN_NONE, TERRAIN_WALL};
@@ -518,6 +518,34 @@ impl GameState {
         }
     }
 
+    /// Fills a flat row-major free-cell buffer, including terrain, units, and
+    /// pending move/produce reservations. Matches Java's `GameState.free`.
+    pub fn fill_all_free(&self, free: &mut [bool]) -> Result<()> {
+        self.pgs.fill_all_free(free)?;
+        let width = self.pgs.width();
+        let height = self.pgs.height();
+        for assignment in &self.unit_actions {
+            if assignment.action.action_type != TYPE_MOVE
+                && assignment.action.action_type != TYPE_PRODUCE
+            {
+                continue;
+            }
+            let direction = assignment.action.parameter;
+            if !(0..4).contains(&direction) {
+                continue;
+            }
+            let Some(unit) = self.pgs.get_unit_by_slot(assignment.slot) else {
+                continue;
+            };
+            let x = unit.x + DIRECTION_OFFSET_X[direction as usize];
+            let y = unit.y + DIRECTION_OFFSET_Y[direction as usize];
+            if x >= 0 && y >= 0 && x < width && y < height {
+                free[(x + y * width) as usize] = false;
+            }
+        }
+        Ok(())
+    }
+
     pub fn get_all_free(&self) -> Vec<Vec<bool>> {
         let mut free = self.pgs.get_all_free();
         for a in &self.unit_actions {
@@ -626,19 +654,12 @@ impl GameState {
         include_constants: bool,
         compress_terrain: bool,
     ) {
-        w.open_attrs(
-            "rts.GameState",
-            &format!("time=\"{}\"", self.time),
-        );
+        w.open_attrs("rts.GameState", &format!("time=\"{}\"", self.time));
         self.pgs
             .write_xml(w, &self.utt, include_constants, compress_terrain);
         w.open("actions");
         for a in &self.unit_actions {
-            let unit_id = self
-                .pgs
-                .get_unit_by_slot(a.slot)
-                .map(|u| u.id)
-                .unwrap_or(0);
+            let unit_id = self.pgs.get_unit_by_slot(a.slot).map(|u| u.id).unwrap_or(0);
             w.open_attrs(
                 "unitAction",
                 &format!("ID=\"{}\" time=\"{}\"", unit_id, a.time),
@@ -662,11 +683,7 @@ impl GameState {
             if i > 0 {
                 s.push(',');
             }
-            let unit_id = self
-                .pgs
-                .get_unit_by_slot(a.slot)
-                .map(|u| u.id)
-                .unwrap_or(0);
+            let unit_id = self.pgs.get_unit_by_slot(a.slot).map(|u| u.id).unwrap_or(0);
             s.push_str("{\"ID\":");
             s.push_str(&unit_id.to_string());
             s.push_str(", \"time\":");
@@ -684,10 +701,7 @@ impl GameState {
         Self::from_xml_node(crate::xml::root(&doc), utt)
     }
 
-    pub fn from_xml_node(
-        n: roxmltree::Node<'_, '_>,
-        utt: &UnitTypeTable,
-    ) -> Result<Self> {
+    pub fn from_xml_node(n: roxmltree::Node<'_, '_>, utt: &UnitTypeTable) -> Result<Self> {
         let pgs_node = crate::xml::req_child(n, "rts.PhysicalGameState")?;
         let pgs = PhysicalGameState::from_xml_node(pgs_node, utt)?;
         let mut gs = GameState::new(pgs, utt.clone());

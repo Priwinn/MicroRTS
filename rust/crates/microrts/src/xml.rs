@@ -19,8 +19,12 @@ pub fn attr<'a, 'input>(node: Node<'a, 'input>, name: &str) -> Option<&'a str> {
 }
 
 pub fn req_attr<'a, 'input>(node: Node<'a, 'input>, name: &str) -> Result<&'a str> {
-    node.attribute(name)
-        .ok_or_else(|| Error::Xml(format!("missing attribute '{name}' on <{}>", node.tag_name().name())))
+    node.attribute(name).ok_or_else(|| {
+        Error::Xml(format!(
+            "missing attribute '{name}' on <{}>",
+            node.tag_name().name()
+        ))
+    })
 }
 
 pub fn attr_i32(node: Node<'_, '_>, name: &str) -> Result<i32> {
@@ -45,7 +49,9 @@ pub fn attr_bool(node: Node<'_, '_>, name: &str) -> Result<bool> {
     match v {
         "true" | "TRUE" | "True" => Ok(true),
         "false" | "FALSE" | "False" => Ok(false),
-        _ => Err(Error::Xml(format!("attribute '{name}' is not a boolean: {v}"))),
+        _ => Err(Error::Xml(format!(
+            "attribute '{name}' is not a boolean: {v}"
+        ))),
     }
 }
 
@@ -69,7 +75,9 @@ pub fn req_child<'a, 'input>(node: Node<'a, 'input>, name: &str) -> Result<Node<
     })
 }
 
-pub fn element_children<'a, 'input>(node: Node<'a, 'input>) -> impl Iterator<Item = Node<'a, 'input>> {
+pub fn element_children<'a, 'input>(
+    node: Node<'a, 'input>,
+) -> impl Iterator<Item = Node<'a, 'input>> {
     node.children().filter(|c| c.is_element())
 }
 

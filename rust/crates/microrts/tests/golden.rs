@@ -18,9 +18,17 @@ fn golden(name: &str) -> String {
         .to_string()
 }
 
-fn check_case(name: &str, map: &str, version: i32, crs: i32, seed: i64, cycles: i32, interval: i32) {
-    let expected = std::fs::read_to_string(golden(name))
-        .unwrap_or_else(|e| panic!("golden {name}: {e}"));
+fn check_case(
+    name: &str,
+    map: &str,
+    version: i32,
+    crs: i32,
+    seed: i64,
+    cycles: i32,
+    interval: i32,
+) {
+    let expected =
+        std::fs::read_to_string(golden(name)).unwrap_or_else(|e| panic!("golden {name}: {e}"));
     let actual = support::run_policy(&repo(map), version, crs, seed, cycles, interval);
     let expected: Vec<&str> = expected.lines().collect();
     let max = expected.len().max(actual.len());

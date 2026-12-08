@@ -160,13 +160,7 @@ impl PhysicalGameState {
         self.get_units_around_rect(x, y, square_range, square_range)
     }
 
-    pub fn get_units_around_rect(
-        &self,
-        x: i32,
-        y: i32,
-        width: i32,
-        height: i32,
-    ) -> Vec<&Unit> {
+    pub fn get_units_around_rect(&self, x: i32, y: i32, width: i32, height: i32) -> Vec<&Unit> {
         self.units
             .iter()
             .filter(|u| (u.x - x).abs() <= width && (u.y - y).abs() <= height)
@@ -183,9 +177,7 @@ impl PhysicalGameState {
         height: i32,
     ) -> Result<Vec<&Unit>> {
         if width < 1 || height < 1 {
-            return Err(Error::Invalid(
-                "Width and height must be >=1".to_string(),
-            ));
+            return Err(Error::Invalid("Width and height must be >=1".to_string()));
         }
         Ok(self
             .units
@@ -283,11 +275,7 @@ impl PhysicalGameState {
             return false;
         }
         for (a, b) in self.units.iter().zip(other.units.iter()) {
-            if a.type_id != b.type_id
-                || a.hitpoints != b.hitpoints
-                || a.x != b.x
-                || a.y != b.y
-            {
+            if a.type_id != b.type_id || a.hitpoints != b.hitpoints || a.x != b.x || a.y != b.y {
                 return false;
             }
         }
@@ -298,13 +286,35 @@ impl PhysicalGameState {
         self.equivalents(other) && self.terrain == other.terrain
     }
 
+    /// Fills a flat row-major free-cell buffer, including terrain and units.
+    /// `free.len()` must equal `width * height`.
+    pub fn fill_all_free(&self, free: &mut [bool]) -> Result<()> {
+        let expected = (self.width * self.height) as usize;
+        if free.len() != expected {
+            return Err(Error::Invalid(format!(
+                "free-cell buffer has length {}, expected {}",
+                free.len(),
+                expected
+            )));
+        }
+        for (cell, terrain) in free.iter_mut().zip(self.terrain.iter()) {
+            *cell = *terrain == TERRAIN_NONE;
+        }
+        for u in &self.units {
+            let position = (u.x + u.y * self.width) as usize;
+            if let Some(cell) = free.get_mut(position) {
+                *cell = false;
+            }
+        }
+        Ok(())
+    }
+
     /// x-major free matrix, exactly like the Java implementation.
     pub fn get_all_free(&self) -> Vec<Vec<bool>> {
         let mut free = vec![vec![true; self.height as usize]; self.width as usize];
         for x in 0..self.width {
             for y in 0..self.height {
-                free[x as usize][y as usize] =
-                    self.get_terrain(x, y) == TERRAIN_NONE;
+                free[x as usize][y as usize] = self.get_terrain(x, y) == TERRAIN_NONE;
             }
         }
         for u in &self.units {
@@ -379,9 +389,7 @@ impl PhysicalGameState {
             let chars: Vec<char> = t.chars().collect();
             for i in 0..size as usize {
                 let c = chars[i];
-                terrain[i] = c
-                    .to_digit(10)
-                    .expect("uncompressed terrain must be digits") as i32;
+                terrain[i] = c.to_digit(10).expect("uncompressed terrain must be digits") as i32;
             }
             terrain
         }
@@ -410,8 +418,7 @@ impl PhysicalGameState {
 
         let width = xml::attr_i32(n, "width")?;
         let height = xml::attr_i32(n, "height")?;
-        let terrain =
-            Self::terrain_from_unknown_string(&xml::text(terrain_node), width * height);
+        let terrain = Self::terrain_from_unknown_string(&xml::text(terrain_node), width * height);
         let mut pgs = PhysicalGameState::with_terrain(width, height, terrain);
 
         for c in xml::element_children(players_node) {
@@ -420,10 +427,7 @@ impl PhysicalGameState {
         for c in xml::element_children(units_node) {
             let u = Unit::from_xml_node(c, utt)?;
             if pgs.get_unit(u.id).is_some() {
-                return Err(Error::Invalid(format!(
-                    "Repeated unit ID {} in map!",
-                    u.id
-                )));
+                return Err(Error::Invalid(format!("Repeated unit ID {} in map!", u.id)));
             }
             pgs.add_unit(u)?;
         }

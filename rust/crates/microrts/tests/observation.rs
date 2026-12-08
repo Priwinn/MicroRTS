@@ -50,9 +50,38 @@ fn partial_observation_removes_hidden_enemies_and_layers_visibility() {
     assert_eq!(obs[6][2][2], 1); // own visibility layer 6
     assert_eq!(obs[6][3][3], 1); // worker sight radius 3 covers (3,3)
     assert_eq!(obs[6][9][9], 0); // not visible
-    // Layer 7 is visibility from the visible enemy (sight radius 3).
+                                 // Layer 7 is visibility from the visible enemy (sight radius 3).
     assert_eq!(obs[7][3][3], 1);
     assert_eq!(obs[7][9][9], 0);
+}
+
+#[test]
+fn flat_full_observation_matches_nested() {
+    let (gs, _) = fixture();
+    for player in 0..2 {
+        let nested = gs.get_vector_observation(player);
+        let flat = gs.get_vector_observation_flat(player);
+        assert_eq!(flat.len(), nested.len());
+        for (feature, rows) in nested.iter().enumerate() {
+            let expected: Vec<i32> = rows.iter().flat_map(|row| row.iter().copied()).collect();
+            assert_eq!(flat[feature], expected, "player {player} feature {feature}");
+        }
+    }
+}
+
+#[test]
+fn flat_partial_observation_matches_nested() {
+    let (gs, _) = fixture();
+    let po = PartiallyObservableGameState::new(&gs, 0);
+    for player in 0..2 {
+        let nested = po.get_vector_observation(player);
+        let flat = po.get_vector_observation_flat(player);
+        assert_eq!(flat.len(), nested.len());
+        for (feature, rows) in nested.iter().enumerate() {
+            let expected: Vec<i32> = rows.iter().flat_map(|row| row.iter().copied()).collect();
+            assert_eq!(flat[feature], expected, "player {player} feature {feature}");
+        }
+    }
 }
 
 #[test]

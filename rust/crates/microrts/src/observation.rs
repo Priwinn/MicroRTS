@@ -12,8 +12,13 @@ use std::ops::{Deref, DerefMut};
 pub const NUM_VECTOR_OBSERVATION_FEATURE_MAPS: usize = 6;
 pub const NUM_VECTOR_OBSERVATION_FEATURE_MAPS_PARTIAL_OBS: usize = 8;
 
-/// `[feature][y][x]`.
+/// `[feature][y][x]`, the Java-compatible layout.
 pub type Observation = Vec<Vec<Vec<i32>>>;
+
+/// `[feature][y * width + x]`, the flat layout used by the fast observation
+/// path (and by Hy4-Flash). This avoids the nested allocation pattern while
+/// preserving exactly the same feature values.
+pub type FlatObservation = Vec<Vec<i32>>;
 
 fn zeros(features: usize, width: usize, height: usize) -> Observation {
     vec![vec![vec![0i32; width]; height]; features]
@@ -30,9 +35,8 @@ impl GameState {
 
         let cell = &self.vector_observation[player];
         let mut cache = cell.borrow_mut();
-        let obs = cache.get_or_insert_with(|| {
-            zeros(NUM_VECTOR_OBSERVATION_FEATURE_MAPS, width, height)
-        });
+        let obs =
+            cache.get_or_insert_with(|| zeros(NUM_VECTOR_OBSERVATION_FEATURE_MAPS, width, height));
 
         for layer in obs.iter_mut() {
             for row in layer.iter_mut() {
@@ -64,6 +68,35 @@ impl GameState {
     /// Owned version of `get_vector_observation_ref`.
     pub fn get_vector_observation(&self, player: usize) -> Observation {
         self.get_vector_observation_ref(player).clone()
+    }
+
+    /// Fast flat observation: `[feature][y * width + x]`.
+    ///
+    /// This returns owned planes, but avoids the nested `Vec<Vec<i32>>` fills
+    /// used by the Java-shaped API. The values are identical to
+    /// `get_vector_observation`.
+    pub fn get_vector_observation_flat(&self, player: usize) -> FlatObservation {
+        assert!(player < 2, "player index out of range");
+        let pgs = self.pgs();
+        let width = pgs.width() as usize;
+        let height = pgs.height() as usize;
+        let cells = width * height;
+        let mut obs = vec![vec![0i32; cells]; NUM_VECTOR_OBSERVATION_FEATURE_MAPS];
+
+        for u in &pgs.units {
+            let index = (u.x as usize) + (u.y as usize) * width;
+            obs[0][index] = u.hitpoints;
+            obs[1][index] = u.resources;
+            if u.player >= 0 {
+                obs[2][index] = ((u.player + player as i32) % 2) + 1;
+            }
+            obs[3][index] = u.type_id as i32 + 1;
+            if let Some(a) = self.get_action_assignment(u) {
+                obs[4][index] = a.action.action_type;
+            }
+        }
+        obs[5].copy_from_slice(pgs.terrain());
+        obs
     }
 }
 
@@ -119,7 +152,11 @@ impl PartiallyObservableGameState {
         let cell = &self.vector_observation[player];
         let mut cache = cell.borrow_mut();
         let obs = cache.get_or_insert_with(|| {
-            zeros(NUM_VECTOR_OBSERVATION_FEATURE_MAPS_PARTIAL_OBS, width, height)
+            zeros(
+                NUM_VECTOR_OBSERVATION_FEATURE_MAPS_PARTIAL_OBS,
+                width,
+                height,
+            )
         });
         for layer in obs.iter_mut() {
             for row in layer.iter_mut() {
@@ -166,6 +203,42 @@ impl PartiallyObservableGameState {
         self.get_vector_observation_ref(player).clone()
     }
 
+    /// Fast flat partial observation: `[feature][y * width + x]`.
+    pub fn get_vector_observation_flat(&self, player: usize) -> FlatObservation {
+        assert!(player < 2, "player index out of range");
+        let gs = &self.state;
+        let pgs = gs.pgs();
+        let width = pgs.width() as usize;
+        let height = pgs.height() as usize;
+        let cells = width * height;
+        let mut obs = vec![vec![0i32; cells]; NUM_VECTOR_OBSERVATION_FEATURE_MAPS_PARTIAL_OBS];
+        let mut friendly_units: Vec<(i32, i32, i32)> = Vec::new();
+        let mut enemy_units: Vec<(i32, i32, i32)> = Vec::new();
+
+        for u in &pgs.units {
+            let index = (u.x as usize) + (u.y as usize) * width;
+            obs[0][index] = u.hitpoints;
+            obs[1][index] = u.resources;
+            if u.player >= 0 {
+                obs[2][index] = ((u.player + player as i32) % 2) + 1;
+                let radius = gs.utt().unit_types[u.type_id].sight_radius;
+                if u.player == player as i32 {
+                    friendly_units.push((u.x, u.y, radius));
+                } else {
+                    enemy_units.push((u.x, u.y, radius));
+                }
+            }
+            obs[3][index] = u.type_id as i32 + 1;
+            if let Some(a) = gs.get_action_assignment(u) {
+                obs[4][index] = a.action.action_type;
+            }
+        }
+        obs[5].copy_from_slice(pgs.terrain());
+        obs[6] = visibility_flat(&friendly_units, width, height);
+        obs[7] = visibility_flat(&enemy_units, width, height);
+        obs
+    }
+
     pub fn get_state(&self) -> &GameState {
         &self.state
     }
@@ -192,12 +265,15 @@ impl DerefMut for PartiallyObservableGameState {
     }
 }
 
-fn calculate_visibility(
-    units: &[(i32, i32, i32)],
-    width: usize,
-    height: usize,
-) -> Vec<Vec<i32>> {
-    let mut visibility = vec![vec![0i32; width]; height];
+fn calculate_visibility(units: &[(i32, i32, i32)], width: usize, height: usize) -> Vec<Vec<i32>> {
+    visibility_flat(units, width, height)
+        .chunks(width)
+        .map(|row| row.to_vec())
+        .collect()
+}
+
+fn visibility_flat(units: &[(i32, i32, i32)], width: usize, height: usize) -> Vec<i32> {
+    let mut visibility = vec![0i32; width * height];
     for (ux, uy, sight_radius) in units {
         let r2 = sight_radius * sight_radius;
         for dy in -*sight_radius..=*sight_radius {
@@ -210,7 +286,7 @@ fn calculate_visibility(
                     && (y as usize) < height
                     && dx * dx + dy * dy <= r2
                 {
-                    visibility[y as usize][x as usize] = 1;
+                    visibility[(y as usize) * width + x as usize] = 1;
                 }
             }
         }

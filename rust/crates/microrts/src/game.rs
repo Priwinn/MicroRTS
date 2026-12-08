@@ -76,11 +76,7 @@ impl Game {
         })
     }
 
-    pub fn with_ais(
-        settings: GameSettings,
-        ai1: Box<dyn AI>,
-        ai2: Box<dyn AI>,
-    ) -> Result<Self> {
+    pub fn with_ais(settings: GameSettings, ai1: Box<dyn AI>, ai2: Box<dyn AI>) -> Result<Self> {
         let utt = UnitTypeTable::new(settings.utt_version, settings.conflict_policy);
         let pgs = PhysicalGameState::load(&settings.map, &utt)?;
         let gs = GameState::new(pgs, utt.clone());
@@ -120,10 +116,7 @@ impl Game {
             let (mut pa1, mut pa2) = if self.settings.partially_observable {
                 let po1 = PartiallyObservableGameState::new(&self.gs, 0);
                 let po2 = PartiallyObservableGameState::new(&self.gs, 1);
-                (
-                    self.ai1.get_action(0, &po1)?,
-                    self.ai2.get_action(1, &po2)?,
-                )
+                (self.ai1.get_action(0, &po1)?, self.ai2.get_action(1, &po2)?)
             } else {
                 (
                     self.ai1.get_action(0, &self.gs)?,

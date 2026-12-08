@@ -1,8 +1,12 @@
-use microrts::action::PlayerAction;
+use microrts::action::{
+    PlayerAction, UnitAction, DIRECTION_OFFSET_X, DIRECTION_OFFSET_Y, TYPE_MOVE, TYPE_PRODUCE,
+};
 use microrts::observation::PartiallyObservableGameState;
+use microrts::pathfinding::{AStarPathFinder, PathFinder};
 use microrts::rng;
-use microrts::units::UnitTypeTable;
+use microrts::units::{Unit, UnitTypeTable};
 use microrts::{GameState, PhysicalGameState};
+use std::collections::HashSet;
 use std::hint::black_box;
 use std::time::Instant;
 
@@ -49,11 +53,77 @@ fn advance(gs: &mut GameState, cycles: i32, seed: i64) -> i32 {
     done
 }
 
+fn target(unit: &Unit, action: &UnitAction, width: i32, height: i32) -> Option<usize> {
+    if action.action_type != TYPE_MOVE && action.action_type != TYPE_PRODUCE {
+        return None;
+    }
+    let direction = action.parameter;
+    if !(0..4).contains(&direction) {
+        return None;
+    }
+    let x = unit.x + DIRECTION_OFFSET_X[direction as usize];
+    let y = unit.y + DIRECTION_OFFSET_Y[direction as usize];
+    if x < 0 || y < 0 || x >= width || y >= height {
+        return None;
+    }
+    Some((x + y * width) as usize)
+}
+
+/// Conflict-free preparation used for the microbenchmark state. Excluding
+/// production keeps Java's reference output clean and does not affect the
+/// measured operation (clone, action enumeration, observations).
+fn advance_quiet(gs: &mut GameState, cycles: i32, seed: i64) {
+    let width = gs.pgs().width();
+    let height = gs.pgs().height();
+    let mut done = 0;
+    while done < cycles && !gs.gameover() {
+        let mut targets = HashSet::new();
+        for assignment in &gs.unit_actions {
+            if let Some(unit) = gs.pgs().get_unit_by_slot(assignment.slot) {
+                if let Some(cell) = target(unit, &assignment.action, width, height) {
+                    targets.insert(cell);
+                }
+            }
+        }
+        for player in 0..2 {
+            let mut pa = PlayerAction::new();
+            for unit in gs.get_units() {
+                if unit.player != player || gs.get_action_assignment(unit).is_some() {
+                    continue;
+                }
+                let actions = gs.get_unit_actions(unit);
+                let mut candidates = Vec::with_capacity(actions.len());
+                for candidate in actions {
+                    if candidate.action_type == TYPE_PRODUCE {
+                        continue;
+                    }
+                    if candidate.action_type == TYPE_MOVE
+                        && target(unit, &candidate, width, height)
+                            .is_some_and(|cell| targets.contains(&cell))
+                    {
+                        continue;
+                    }
+                    candidates.push(candidate);
+                }
+                let index = choose_index(seed, gs.get_time(), player, unit.id, candidates.len());
+                let chosen = candidates[index].clone();
+                if let Some(cell) = target(unit, &chosen, width, height) {
+                    targets.insert(cell);
+                }
+                pa.add_unit_action(unit.clone(), chosen);
+            }
+            gs.issue_safe(&mut pa).unwrap();
+        }
+        gs.cycle().unwrap();
+        done += 1;
+    }
+}
+
 fn prepare(map: &str, cycles: i32, seed: i64) -> GameState {
     rng::reset_next_unit_id(0);
     rng::set_all_seeds(seed);
     let (mut gs, _) = load(map);
-    advance(&mut gs, cycles, seed);
+    advance_quiet(&mut gs, cycles, seed);
     gs
 }
 
@@ -83,6 +153,52 @@ fn report(name: &str, seconds_per_op: f64) {
         seconds_per_op,
         1.0 / seconds_per_op
     );
+}
+
+#[allow(clippy::needless_range_loop)]
+fn bench_pathfinding(label: &str, map: &str, queries: u64, warmup: u64) {
+    let (state, _) = load(map);
+    let unit = state
+        .get_units()
+        .iter()
+        .find(|u| {
+            u.player >= 0
+                && state
+                    .utt()
+                    .get_unit_type(u.type_id)
+                    .is_some_and(|t| t.name == "Worker")
+        })
+        .or_else(|| state.get_units().iter().find(|u| u.player >= 0))
+        .expect("map has no player-owned unit")
+        .clone();
+    let width = state.pgs().width() as usize;
+    let height = state.pgs().height() as usize;
+    let free = state.get_all_free();
+    let mut targets = Vec::new();
+    for y in 0..height {
+        for x in 0..width {
+            if free[x][y] {
+                targets.push(x + y * width);
+            }
+        }
+    }
+    assert!(!targets.is_empty(), "map has no free path targets");
+
+    let mut finder = AStarPathFinder::default();
+    for index in 0..warmup as usize {
+        let target = targets[index.wrapping_mul(7919) % targets.len()];
+        black_box(finder.find_path(&unit, target, &state, None));
+    }
+    let mut best = f64::MAX;
+    for _ in 0..3 {
+        let start = Instant::now();
+        for index in 0..queries as usize {
+            let target = targets[index.wrapping_mul(7919) % targets.len()];
+            black_box(finder.find_path(&unit, target, &state, None));
+        }
+        best = best.min(start.elapsed().as_secs_f64() / queries as f64);
+    }
+    report(label, best);
 }
 
 fn main() {
@@ -157,6 +273,31 @@ fn main() {
             2000,
         );
         report("observation_partial", secs);
+    }
+
+    if run("observation_flat") {
+        let secs = measure(
+            || {
+                black_box(mid.get_vector_observation_flat(0));
+                black_box(mid.get_vector_observation_flat(1));
+            },
+            5000,
+        );
+        report("observation_flat_full", secs);
+        let po = PartiallyObservableGameState::new(&mid, 0);
+        let secs = measure(
+            || {
+                black_box(po.get_vector_observation_flat(0));
+                black_box(po.get_vector_observation_flat(1));
+            },
+            2000,
+        );
+        report("observation_flat_partial", secs);
+    }
+
+    if run("pathfinding") {
+        bench_pathfinding("pathfinding_8x8", map8, 20_000, 5_000);
+        bench_pathfinding("pathfinding_32x32", map32, 20_000, 5_000);
     }
 
     if run("step") {

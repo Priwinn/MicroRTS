@@ -152,9 +152,7 @@ impl UnitTypeTable {
         barracks.hp = 4;
         match version {
             VERSION_ORIGINAL => barracks.produce_time = 200,
-            VERSION_ORIGINAL_FINETUNED | VERSION_NON_DETERMINISTIC => {
-                barracks.produce_time = 100
-            }
+            VERSION_ORIGINAL_FINETUNED | VERSION_NON_DETERMINISTIC => barracks.produce_time = 100,
             _ => {}
         }
         barracks.is_resource = false;
@@ -537,7 +535,10 @@ impl UnitType {
             ),
         );
         for id in &self.produces {
-            w.open_attrs("produces", &format!("type=\"{}\"", utt.unit_types[*id].name));
+            w.open_attrs(
+                "produces",
+                &format!("type=\"{}\"", utt.unit_types[*id].name),
+            );
             w.close("produces");
         }
         for id in &self.produced_by {
@@ -849,10 +850,7 @@ mod tests {
         let utt = UnitTypeTable::new(VERSION_ORIGINAL, 1);
         let base = utt.get_unit_type_by_name("Base").unwrap();
         assert_eq!(base.produces.len(), 1);
-        assert_eq!(
-            utt.unit_types[base.produces[0]].name,
-            "Worker"
-        );
+        assert_eq!(utt.unit_types[base.produces[0]].name, "Worker");
         let worker = utt.get_unit_type_by_name("Worker").unwrap();
         let names: Vec<&str> = worker
             .produces

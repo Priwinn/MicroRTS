@@ -1,4 +1,4 @@
-use microrts::ai::{AI, PassiveAI, RandomAI, RandomBiasedAI};
+use microrts::ai::{PassiveAI, RandomAI, RandomBiasedAI, AI};
 use microrts::units::UnitTypeTable;
 use microrts::{Game, GameSettings, PhysicalGameState, Trace};
 use std::path::Path;

@@ -17,12 +17,7 @@ fn main() {
         let actions = gs.get_unit_actions(u);
         println!(
             "UNIT {} {} {} {} {} {}",
-            u.id,
-            utt.unit_types[u.type_id].name,
-            u.player,
-            u.x,
-            u.y,
-            u.resources
+            u.id, utt.unit_types[u.type_id].name, u.player, u.x, u.y, u.resources
         );
         for a in actions {
             let ut_name = a

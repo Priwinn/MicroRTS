@@ -1,8 +1,8 @@
+use microrts::action::PlayerActionGenerator;
 use microrts::action::{
     DIRECTION_DOWN, DIRECTION_LEFT, DIRECTION_RIGHT, DIRECTION_UP, TYPE_ATTACK_LOCATION,
     TYPE_HARVEST, TYPE_MOVE, TYPE_NONE, TYPE_PRODUCE, TYPE_RETURN,
 };
-use microrts::action::PlayerActionGenerator;
 use microrts::units::{Unit, UnitTypeTable, VERSION_ORIGINAL};
 use microrts::{GameState, PhysicalGameState, Player, UnitAction};
 use std::path::Path;
@@ -74,8 +74,7 @@ fn player_action_generator_matches_java_order() {
     assert_eq!(a0.action_type, TYPE_PRODUCE);
     assert_eq!(a0.parameter, DIRECTION_UP);
     assert_eq!(
-        first.actions[0].0.type_id,
-        3,
+        first.actions[0].0.type_id, 3,
         "worker unit type in the first pair"
     );
     assert_eq!(a0.unit_type, Some(2));
@@ -222,7 +221,8 @@ fn player_action_from_vector_action() {
 fn vector_action_decoding_matches_java() {
     let utt = UnitTypeTable::new(VERSION_ORIGINAL, 1);
     let u = worker(0, 3, 4);
-    let attack = UnitAction::from_vector_action(&[0, TYPE_ATTACK_LOCATION, 0, 0, 0, 0, 0, 9], &utt, &u, 3);
+    let attack =
+        UnitAction::from_vector_action(&[0, TYPE_ATTACK_LOCATION, 0, 0, 0, 0, 0, 9], &utt, &u, 3);
     // center=1; 9%3=0 -> -1, 9/3=3 -> +2
     assert_eq!((attack.x, attack.y), (2, 6));
     let produce = UnitAction::from_vector_action(&[0, TYPE_PRODUCE, 0, 0, 0, 2, 3, 0], &utt, &u, 3);
