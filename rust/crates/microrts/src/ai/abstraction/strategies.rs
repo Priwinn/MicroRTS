@@ -136,6 +136,13 @@ impl EconomyKind {
     fn deterministic(self) -> bool {
         matches!(self, EconomyKind::Deterministic)
     }
+
+    /// Java's `EconomyRush` keeps a single `resourcesUsed` field spanning the
+    /// base, barracks and worker behaviors; the other four variants only use a
+    /// function-local reservation inside `workersBehavior`.
+    fn tracks_resources(self) -> bool {
+        matches!(self, EconomyKind::EconomyRush)
+    }
 }
 
 pub struct EconomyAI {
@@ -150,11 +157,16 @@ pub struct EconomyAI {
     ranged_type: Option<UnitTypeId>,
     heavy_type: Option<UnitTypeId>,
     rng: crate::rng::JavaRandom,
+    resources_used: i32,
     name: &'static str,
 }
 
 impl EconomyAI {
     fn new(utt: UnitTypeTable, kind: EconomyKind, name: &'static str) -> Self {
+        Self::with_seed(utt, kind, name, 0)
+    }
+
+    fn with_seed(utt: UnitTypeTable, kind: EconomyKind, name: &'static str, seed: i64) -> Self {
         let worker_type = utt.index_of_name("Worker").unwrap_or(0);
         let base_type = utt.index_of_name("Base").unwrap_or(0);
         let barracks_type = utt.index_of_name("Barracks").unwrap_or(0);
@@ -172,7 +184,8 @@ impl EconomyAI {
             light_type,
             ranged_type,
             heavy_type,
-            rng: crate::rng::JavaRandom::new(0),
+            rng: crate::rng::JavaRandom::new(seed),
+            resources_used: 0,
             name,
         }
     }
@@ -191,6 +204,22 @@ impl EconomyAI {
     }
     pub fn emr_deterministico(utt: UnitTypeTable) -> Self {
         Self::new(utt, EconomyKind::Deterministic, "EMRDeterministico")
+    }
+
+    fn economy_rush_with_seed(utt: UnitTypeTable, seed: i64) -> Self {
+        Self::with_seed(utt, EconomyKind::EconomyRush, "EconomyRush", seed)
+    }
+    fn simple_economy_rush_with_seed(utt: UnitTypeTable, seed: i64) -> Self {
+        Self::with_seed(utt, EconomyKind::Simple, "SimpleEconomyRush", seed)
+    }
+    fn economy_military_rush_with_seed(utt: UnitTypeTable, seed: i64) -> Self {
+        Self::with_seed(utt, EconomyKind::Military, "EconomyMilitaryRush", seed)
+    }
+    fn economy_rush_burster_with_seed(utt: UnitTypeTable, seed: i64) -> Self {
+        Self::with_seed(utt, EconomyKind::Burster, "EconomyRushBurster", seed)
+    }
+    fn emr_deterministico_with_seed(utt: UnitTypeTable, seed: i64) -> Self {
+        Self::with_seed(utt, EconomyKind::Deterministic, "EMRDeterministico", seed)
     }
 
     fn count(&self, gs: &GameState, player: i32, type_id: UnitTypeId) -> usize {
@@ -213,12 +242,20 @@ impl EconomyAI {
         let barracks = self.count(gs, player, self.barracks_type);
         let limit = self.economy.worker_limit(bases, barracks);
         let workers = self.count(gs, player, self.worker_type);
+        let reserved = self
+            .economy
+            .tracks_resources()
+            .then_some(self.resources_used);
+        let worker_cost = self.cost(self.worker_type);
         if workers < limit
             && gs
                 .get_player(player)
-                .is_some_and(|p| p.resources >= self.cost(self.worker_type))
+                .is_some_and(|p| p.resources >= worker_cost + reserved.unwrap_or(0))
         {
             self.layer.train(unit, self.worker_type);
+            if reserved.is_some() {
+                self.resources_used += worker_cost;
+            }
         }
     }
 
@@ -236,19 +273,61 @@ impl EconomyAI {
         let n_ranged = self.count(gs, player, ranged);
         let n_heavy = self.count(gs, player, heavy);
         let resources = gs.get_player(player).map(|p| p.resources).unwrap_or(0);
-        let choice = if n_light == 0 {
-            light
+        let reserved = self
+            .economy
+            .tracks_resources()
+            .then_some(self.resources_used);
+
+        // Java's `EconomyRush` checks its field-level reservation while the
+        // other economy variants only check the raw player resources.
+        let affordable = |cost: i32| resources >= cost + reserved.unwrap_or(0);
+
+        if self.economy.deterministic() {
+            // `EMRDeterministico` replaces the "first missing type" branches
+            // with a strict round-robin over the total army size.
+            let choice = [light, ranged, heavy][(n_light + n_ranged + n_heavy) % 3];
+            if affordable(self.cost(choice)) {
+                self.layer.train(unit, choice);
+            }
+            return;
+        }
+
+        if n_light == 0 {
+            if affordable(self.cost(light)) {
+                self.layer.train(unit, light);
+                if reserved.is_some() {
+                    self.resources_used += self.cost(light);
+                }
+            }
         } else if n_ranged == 0 {
-            ranged
-        } else if n_heavy == 0 {
-            heavy
-        } else if self.economy.deterministic() {
-            [light, ranged, heavy][(n_light + n_ranged + n_heavy) % 3]
-        } else {
-            [light, ranged, heavy][self.rng.next_int(3) as usize]
-        };
-        if resources >= self.cost(choice) {
-            self.layer.train(unit, choice);
+            if affordable(self.cost(ranged)) {
+                self.layer.train(unit, ranged);
+                if reserved.is_some() {
+                    self.resources_used += self.cost(ranged);
+                }
+            }
+        } else if n_heavy == 0 && affordable(self.cost(heavy)) {
+            self.layer.train(unit, heavy);
+            if reserved.is_some() {
+                self.resources_used += self.cost(heavy);
+            }
+        }
+
+        if n_light != 0 && n_ranged != 0 && n_heavy != 0 {
+            let choice = [light, ranged, heavy][self.rng.next_int(3) as usize];
+            // `EconomyRush` additionally gates the re-training branch on the
+            // price of a base; this is a Java quirk.
+            let base_cost = if reserved.is_some() {
+                self.cost(self.base_type)
+            } else {
+                0
+            };
+            if resources >= base_cost && resources >= base_cost + self.cost(choice) {
+                self.layer.train(unit, choice);
+                if reserved.is_some() {
+                    self.resources_used += self.cost(choice);
+                }
+            }
         }
     }
 
@@ -281,8 +360,13 @@ impl EconomyAI {
         let resources = gs.get_player(player).map(|p| p.resources).unwrap_or(0);
         let base_cost = self.cost(self.base_type);
         let barracks_cost = self.cost(self.barracks_type);
+        let mut used = if self.economy.tracks_resources() {
+            self.resources_used
+        } else {
+            0
+        };
 
-        if bases == 0 && !free.is_empty() && resources >= base_cost {
+        if bases == 0 && !free.is_empty() && resources >= base_cost + used {
             let unit = free.remove(0);
             self.layer.build_if_not_already_building(
                 &unit,
@@ -292,8 +376,9 @@ impl EconomyAI {
                 &mut reserved,
                 gs.pgs(),
             );
+            used += base_cost;
         }
-        if barracks == 0 && !free.is_empty() && resources >= barracks_cost {
+        if barracks == 0 && !free.is_empty() && resources >= barracks_cost + used {
             let unit = free.remove(0);
             self.layer.build_if_not_already_building(
                 &unit,
@@ -303,6 +388,10 @@ impl EconomyAI {
                 &mut reserved,
                 gs.pgs(),
             );
+            used += barracks_cost;
+        }
+        if self.economy.tracks_resources() {
+            self.resources_used = used;
         }
 
         for unit in &free {
@@ -366,6 +455,16 @@ impl AI for EconomyAI {
     }
 
     fn get_action(&mut self, player: i32, gs: &GameState) -> Result<PlayerAction> {
+        // Java's `EconomyRush` starts each frame with the resources already
+        // reserved by assignments in the game state, then keeps adding to that
+        // reservation as it schedules new trains/builds. The other economy
+        // variants only use a function-local reservation in `workersBehavior`.
+        self.resources_used = if self.economy.tracks_resources() {
+            gs.get_resource_usage()
+                .get_resources_used(player.max(0) as usize)
+        } else {
+            0
+        };
         let units = gs.pgs().units.clone();
         for unit in &units {
             if unit.player != player || gs.get_action_assignment(unit).is_some() {
@@ -414,6 +513,7 @@ impl AI for EconomyAI {
             ranged_type: self.ranged_type,
             heavy_type: self.heavy_type,
             rng: self.rng.clone(),
+            resources_used: self.resources_used,
             name: self.name,
         })
     }
@@ -432,7 +532,7 @@ impl AI for EconomyAI {
 }
 
 macro_rules! economy_wrapper {
-    ($name:ident, $factory:ident) => {
+    ($name:ident, $factory:ident, $factory_with_seed:ident) => {
         pub struct $name {
             inner: EconomyAI,
         }
@@ -441,6 +541,14 @@ macro_rules! economy_wrapper {
             pub fn new(utt: UnitTypeTable) -> Self {
                 Self {
                     inner: EconomyAI::$factory(utt),
+                }
+            }
+
+            /// Java's economy AIs keep an unseeded `Random` field. Threading the
+            /// harness seed through makes barracks unit selection reproducible.
+            pub fn with_seed(utt: UnitTypeTable, seed: i64) -> Self {
+                Self {
+                    inner: EconomyAI::$factory_with_seed(utt, seed),
                 }
             }
         }
@@ -470,11 +578,27 @@ macro_rules! economy_wrapper {
     };
 }
 
-economy_wrapper!(EconomyRush, economy_rush);
-economy_wrapper!(SimpleEconomyRush, simple_economy_rush);
-economy_wrapper!(EconomyMilitaryRush, economy_military_rush);
-economy_wrapper!(EconomyRushBurster, economy_rush_burster);
-economy_wrapper!(EMRDeterministico, emr_deterministico);
+economy_wrapper!(EconomyRush, economy_rush, economy_rush_with_seed);
+economy_wrapper!(
+    SimpleEconomyRush,
+    simple_economy_rush,
+    simple_economy_rush_with_seed
+);
+economy_wrapper!(
+    EconomyMilitaryRush,
+    economy_military_rush,
+    economy_military_rush_with_seed
+);
+economy_wrapper!(
+    EconomyRushBurster,
+    economy_rush_burster,
+    economy_rush_burster_with_seed
+);
+economy_wrapper!(
+    EMRDeterministico,
+    emr_deterministico,
+    emr_deterministico_with_seed
+);
 
 impl EconomyAI {
     fn clone_ai(&self) -> EconomyAI {
@@ -490,6 +614,7 @@ impl EconomyAI {
             ranged_type: self.ranged_type,
             heavy_type: self.heavy_type,
             rng: self.rng.clone(),
+            resources_used: self.resources_used,
             name: self.name,
         }
     }

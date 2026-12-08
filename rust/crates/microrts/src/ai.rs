@@ -203,13 +203,17 @@ impl AI for RandomBiasedAI {
 /// `ai.RandomBiasedSingleUnitAI`: picks one ready unit per frame and biases
 /// toward attack/harvest/return actions.
 pub struct RandomBiasedSingleUnitAI {
-    rng: JavaRandom,
+    /// Java's instance `Random r`, used for `unitsReadyForAction.get(...)`.
+    unit_rng: JavaRandom,
+    /// Java's `util.Sampler.generator` used by `Sampler.weighted`.
+    sampler_rng: JavaRandom,
 }
 
 impl RandomBiasedSingleUnitAI {
     pub fn new(seed: i64) -> Self {
         Self {
-            rng: JavaRandom::new(seed),
+            unit_rng: JavaRandom::new(seed),
+            sampler_rng: JavaRandom::new(seed),
         }
     }
 }
@@ -239,7 +243,7 @@ impl AI for RandomBiasedSingleUnitAI {
             .iter()
             .filter(|u| u.player == player && gs.get_action_assignment(u).is_none())
             .collect();
-        if let Some(unit) = ready.get(self.rng.next_int(ready.len() as i32) as usize) {
+        if let Some(unit) = ready.get(self.unit_rng.next_int(ready.len() as i32) as usize) {
             let actions = gs.get_unit_actions(unit);
             let none = actions
                 .iter()
@@ -259,7 +263,7 @@ impl AI for RandomBiasedSingleUnitAI {
                     }
                 })
                 .collect();
-            let chosen = actions[weighted(&mut self.rng, &distribution)].clone();
+            let chosen = actions[weighted(&mut self.sampler_rng, &distribution)].clone();
             let ru = chosen.resource_usage(unit, pgs, gs.utt());
             if ru.consistent_with(pa.resource_usage(), pgs) {
                 pa.r.merge(&ru);
@@ -274,7 +278,8 @@ impl AI for RandomBiasedSingleUnitAI {
 
     fn clone_box(&self) -> Box<dyn AI> {
         Box::new(Self {
-            rng: self.rng.clone(),
+            unit_rng: self.unit_rng.clone(),
+            sampler_rng: self.sampler_rng.clone(),
         })
     }
 
@@ -373,18 +378,20 @@ pub fn make_ai_with_utt(name: &str, seed: i64, utt: &UnitTypeTable) -> Result<Bo
         "RangedDefense" | "ai.abstraction.RangedDefense" => {
             Ok(Box::new(RangedDefense::new(utt.clone())))
         }
-        "EconomyRush" | "ai.abstraction.EconomyRush" => Ok(Box::new(EconomyRush::new(utt.clone()))),
+        "EconomyRush" | "ai.abstraction.EconomyRush" => {
+            Ok(Box::new(EconomyRush::with_seed(utt.clone(), seed)))
+        }
         "SimpleEconomyRush" | "ai.abstraction.SimpleEconomyRush" => {
-            Ok(Box::new(SimpleEconomyRush::new(utt.clone())))
+            Ok(Box::new(SimpleEconomyRush::with_seed(utt.clone(), seed)))
         }
         "EconomyMilitaryRush" | "ai.abstraction.EconomyMilitaryRush" => {
-            Ok(Box::new(EconomyMilitaryRush::new(utt.clone())))
+            Ok(Box::new(EconomyMilitaryRush::with_seed(utt.clone(), seed)))
         }
         "EconomyRushBurster" | "ai.abstraction.EconomyRushBurster" => {
-            Ok(Box::new(EconomyRushBurster::new(utt.clone())))
+            Ok(Box::new(EconomyRushBurster::with_seed(utt.clone(), seed)))
         }
         "EMRDeterministico" | "ai.abstraction.EMRDeterministico" => {
-            Ok(Box::new(EMRDeterministico::new(utt.clone())))
+            Ok(Box::new(EMRDeterministico::with_seed(utt.clone(), seed)))
         }
         "WorkerRushPlusPlus" | "ai.abstraction.WorkerRushPlusPlus" => {
             Ok(Box::new(WorkerRushPlusPlus::new(utt.clone())))
@@ -450,19 +457,23 @@ pub fn make_ai_with_utt(name: &str, seed: i64, utt: &UnitTypeTable) -> Result<Bo
         "PuppetNoPlan" | "ai.puppet.PuppetNoPlan" => Ok(Box::new(PuppetNoPlan::new(utt))),
         "PuppetSearchAB" | "ai.puppet.PuppetSearchAB" => Ok(Box::new(PuppetSearchAB::new(utt))),
         "PuppetSearchMCTS" | "ai.puppet.PuppetSearchMCTS" => {
-            Ok(Box::new(PuppetSearchMCTS::new(100)))
+            // The Java constructor takes the table; `new(iterations)` would
+            // silently fall back to `UnitTypeTable::default()`.
+            Ok(Box::new(PuppetSearchMCTS::with_utt(utt, 100)))
         }
-        "MonteCarlo" | "ai.montecarlo.MonteCarlo" => Ok(Box::new(MonteCarlo::new(100, 50))),
+        "MonteCarlo" | "ai.montecarlo.MonteCarlo" => {
+            Ok(Box::new(MonteCarlo::java_default_with_seed(seed)))
+        }
         "LSI" | "ai.montecarlo.lsi.LSI" => Ok(Box::new(LSI::with_seed(seed))),
-        "PortfolioAI" | "ai.portfolio.PortfolioAI" => {
-            Ok(Box::new(PortfolioAI::default_portfolio(utt)))
-        }
+        "PortfolioAI" | "ai.portfolio.PortfolioAI" => Ok(Box::new(
+            PortfolioAI::default_portfolio_with_seed(utt, seed),
+        )),
         "PGSAI" | "ai.portfolio.portfoliogreedysearch.PGSAI" => {
             Ok(Box::new(PGSAI::new(utt.clone())))
         }
         "UnitActionProbabilityDistributionAI"
         | "ai.stochastic.UnitActionProbabilityDistributionAI" => Ok(Box::new(
-            UnitActionProbabilityDistributionAI::uniform(utt.clone()),
+            UnitActionProbabilityDistributionAI::uniform_with_seed(utt.clone(), seed),
         )),
         other => Err(Error::Unsupported(format!("unknown AI '{other}'"))),
     }

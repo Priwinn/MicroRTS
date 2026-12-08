@@ -94,17 +94,29 @@ pub struct UnitActionProbabilityDistributionAI {
 
 impl UnitActionProbabilityDistributionAI {
     pub fn new(model: Box<dyn UnitActionProbabilityDistribution>, utt: UnitTypeTable) -> Self {
+        Self::with_seed(model, utt, 0)
+    }
+
+    pub fn with_seed(
+        model: Box<dyn UnitActionProbabilityDistribution>,
+        utt: UnitTypeTable,
+        seed: i64,
+    ) -> Self {
         let model_name = model.name().to_string();
         Self {
             model,
             model_name,
             utt,
-            rng: JavaRandom::new(0),
+            rng: JavaRandom::new(seed),
         }
     }
 
     pub fn uniform(utt: UnitTypeTable) -> Self {
         Self::new(Box::new(UnitActionUniformDistribution), utt)
+    }
+
+    pub fn uniform_with_seed(utt: UnitTypeTable, seed: i64) -> Self {
+        Self::with_seed(Box::new(UnitActionUniformDistribution), utt, seed)
     }
 
     pub fn constant(utt: UnitTypeTable, distribution: [f64; 6]) -> Self {
