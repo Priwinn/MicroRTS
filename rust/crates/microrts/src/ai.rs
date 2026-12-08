@@ -14,7 +14,10 @@ pub mod core;
 pub mod evaluation;
 pub mod mcts;
 pub mod minimax;
+pub mod montecarlo;
+pub mod portfolio;
 pub mod reward;
+pub mod stochastic;
 
 pub use core::{
     AIWithComputationBudget, ContinuingAI, InterruptibleAI, ParameterSpecification, ParameterType,
