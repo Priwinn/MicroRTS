@@ -96,7 +96,7 @@ public class EquivalenceGolden {
             PlayerAction pa0 = choose(gs, 0, choice);
             PlayerAction pa1 = choose(gs, 1, choice);
 
-            if (t == 0 || t == 5 || t == scenario.frames - 1) {
+            if (t <= 2 || t == 5 || t == scenario.frames - 1) {
                 dumpCandidates(dumpBlocks, gs, 0, t);
                 dumpCandidates(dumpBlocks, gs, 1, t);
             }

@@ -6,6 +6,7 @@
 
 pub mod actions;
 pub mod engine;
+pub mod generator;
 pub mod map;
 pub mod state_io;
 pub mod types;

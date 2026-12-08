@@ -501,6 +501,67 @@ impl GameState {
         issued
     }
 
+    /// `GameState.issueSafe(PlayerAction)` — slower validation path used by the
+    /// main loop. The Java diagnostics are not part of the behavioural contract.
+    pub fn issue_safe(&mut self, pa: &mut PlayerAction) -> bool {
+        self.sync_slots();
+        assert!(self.integrity_check(), "GameState inconsistent before issueSafe");
+        let mut pa_player = -1;
+        for entry in &pa.entries {
+            let player = self.pgs.units[entry.unit].player;
+            if pa_player == -1 {
+                pa_player = player;
+            } else {
+                assert_eq!(pa_player, player, "PlayerAction has units from more than one player");
+            }
+        }
+
+        for i in 0..pa.entries.len() {
+            let mut unit_slot = pa.entries[i].unit;
+            let duration = pa.entries[i].action.eta(&self.pgs.units[unit_slot]);
+            if !crate::generator::can_execute_action(unit_slot, &pa.entries[i].action, self) {
+                pa.entries[i].action = crate::actions::UnitAction::none_with_duration(duration);
+            }
+            // Java substitutes a unit at the same coordinates when the action
+            // refers to a unit from a cloned state. Stable slots normally match.
+            if !self.pgs.alive[unit_slot] {
+                let (x, y) = (self.pgs.units[unit_slot].x, self.pgs.units[unit_slot].y);
+                unit_slot = self
+                    .pgs
+                    .order
+                    .iter()
+                    .copied()
+                    .find(|&slot| self.pgs.units[slot].x == x && self.pgs.units[slot].y == y)
+                    .expect("issueSafe: no substitute unit found");
+                pa.entries[i].unit = unit_slot;
+            }
+
+            let usage = pa.entries[i].action.resource_usage(&self.pgs.units[unit_slot], &self.pgs);
+            let width = self.pgs.width;
+            let mut illegal = false;
+            for position in usage.positions_used {
+                let y = position / width;
+                let x = position % width;
+                if x < 0
+                    || y < 0
+                    || x >= width
+                    || y >= self.pgs.height
+                    || self.pgs.get_terrain(x, y) != TERRAIN_NONE
+                    || self.pgs.unit_at(x, y).is_some()
+                {
+                    illegal = true;
+                }
+            }
+            if illegal {
+                pa.entries[i].action = crate::actions::UnitAction::none_with_duration(duration);
+            }
+        }
+
+        let result = self.issue(pa);
+        assert!(self.integrity_check(), "GameState inconsistent after issueSafe");
+        result
+    }
+
     pub fn force_execute_all_actions(&mut self) {
         let ready = self.assignment_order.clone();
         for slot in ready {
