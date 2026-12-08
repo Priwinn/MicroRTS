@@ -102,10 +102,10 @@ public final class AiDump {
         }
         try {
             Constructor<?> ctor = c.getConstructor(UnitTypeTable.class);
-            return configureMinimax(configurePuppet((AI) ctor.newInstance(utt)));
+            return configurePortfolio(configureMinimax(configurePuppet((AI) ctor.newInstance(utt))));
         } catch (NoSuchMethodException ignored) {
             Constructor<?> ctor = c.getConstructor();
-            return configureMinimax(configurePuppet((AI) ctor.newInstance()));
+            return configurePortfolio(configureMinimax(configurePuppet((AI) ctor.newInstance())));
         }
     }
 
@@ -177,6 +177,36 @@ public final class AiDump {
             } catch (NoSuchMethodException ignored) {
                 // PuppetNoPlan has no plan budget.
             }
+        }
+        return ai;
+    }
+
+    /**
+     * PGSAI defaults to a 100 ms search. A fixed playout budget and reduced
+     * lookahead make its action stream deterministic and comparable.
+     */
+    private static AI configurePortfolio(AI ai) throws Exception {
+        if (!ai.getClass().getSimpleName().equals("PGSAI")) {
+            return ai;
+        }
+        String iterations = System.getenv("AI_PGS_ITERATIONS");
+        if (iterations != null && ai instanceof AIWithComputationBudget) {
+            AIWithComputationBudget budgeted = (AIWithComputationBudget) ai;
+            budgeted.setTimeBudget(0);
+            budgeted.setIterationsBudget(Integer.parseInt(iterations));
+        }
+        String lookahead = System.getenv("AI_PGS_LOOKAHEAD");
+        if (lookahead != null) {
+            ai.getClass().getMethod("setPlayoutLookahead", int.class)
+                    .invoke(ai, Integer.parseInt(lookahead));
+        }
+        String i = System.getenv("AI_PGS_I");
+        if (i != null) {
+            ai.getClass().getMethod("setI", int.class).invoke(ai, Integer.parseInt(i));
+        }
+        String r = System.getenv("AI_PGS_R");
+        if (r != null) {
+            ai.getClass().getMethod("setR", int.class).invoke(ai, Integer.parseInt(r));
         }
         return ai;
     }

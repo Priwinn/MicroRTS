@@ -2,6 +2,7 @@
 
 use microrts::ai::ahtn::AHTNAI;
 use microrts::ai::minimax::{RTMinimax, ABCD, IDABCD};
+use microrts::ai::portfolio::portfoliogreedysearch::PGSAI;
 use microrts::ai::puppet::{PuppetNoPlan, PuppetSearchAB};
 use microrts::ai::{make_ai_with_utt, AIWithComputationBudget, AI};
 use microrts::observation::PartiallyObservableGameState;
@@ -129,7 +130,33 @@ fn make_dump_ai(name: &str, seed: i64, utt: &UnitTypeTable) -> microrts::Result<
     let abcd_playout = std::env::var("AI_MINIMAX_ABCD_PLAYOUT")
         .ok()
         .and_then(|value| value.parse::<i32>().ok());
+    let pgs_iterations = std::env::var("AI_PGS_ITERATIONS")
+        .ok()
+        .and_then(|value| value.parse::<i32>().ok());
+    let pgs_lookahead = std::env::var("AI_PGS_LOOKAHEAD")
+        .ok()
+        .and_then(|value| value.parse::<i32>().ok())
+        .unwrap_or(5);
+    let pgs_i = std::env::var("AI_PGS_I")
+        .ok()
+        .and_then(|value| value.parse::<i32>().ok())
+        .unwrap_or(1);
+    let pgs_r = std::env::var("AI_PGS_R")
+        .ok()
+        .and_then(|value| value.parse::<i32>().ok())
+        .unwrap_or(0);
     match name {
+        "PGSAI" | "ai.portfolio.portfoliogreedysearch.PGSAI" => {
+            if let Some(iterations) = pgs_iterations {
+                return Ok(Box::new(PGSAI::with_limits(
+                    utt,
+                    iterations,
+                    pgs_lookahead,
+                    pgs_i,
+                    pgs_r,
+                )));
+            }
+        }
         "RTMinimax" | "ai.minimax.RTMiniMax.RTMinimax" => {
             if let Some(lookahead) = minimax_lookahead {
                 return Ok(Box::new(RTMinimax::new(lookahead)));

@@ -553,6 +553,27 @@ impl PGSAI {
         )
     }
 
+    /// Deterministic equivalence configuration: no wall-clock budget, fixed
+    /// playouts and the harness lookahead/I/R values.
+    pub fn with_limits(
+        utt: &UnitTypeTable,
+        iterations: i32,
+        lookahead: i32,
+        i: i32,
+        r: i32,
+    ) -> Self {
+        Self::with_params(
+            0,
+            iterations,
+            lookahead,
+            i,
+            r,
+            Arc::new(SimpleSqrtEvaluationFunction::number3()),
+            utt.clone(),
+            shared_path_finder(AStarPathFinder::default()),
+        )
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn with_params(
         time: i32,

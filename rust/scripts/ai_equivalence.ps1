@@ -40,6 +40,11 @@ param(
     [int]$MinimaxIterations = 50,
     [int]$MinimaxAbcdDepth = 2,
     [int]$MinimaxAbcdPlayout = 20,
+    # PGSAI defaults to a 100 ms search; fixed playouts make it deterministic.
+    [int]$PgsIterations = 20,
+    [int]$PgsLookahead = 5,
+    [int]$PgsI = 1,
+    [int]$PgsR = 0,
     # Keep minimax cases on the small map and cap their length; its branching
     # factor makes the melee map and full 250-cycle runs disproportionately slow.
     [string[]]$MinimaxMaps = @(),
@@ -107,7 +112,10 @@ $fast = @(
 $knownGaps = @(
     # IDRTMinimax is wall-clock driven in Java and ignores its iteration budget;
     # it needs a Java-side fixed-horizon mode for exact stream comparison.
-    "ai.minimax.RTMiniMax.IDRTMinimax"
+    "ai.minimax.RTMiniMax.IDRTMinimax",
+    # PGSAI is exact on 8x8, but the 250-cycle melee multi-unit search still
+    # diverges vs rush opponents around cycle 135. Tracked as a controller gap.
+    "ai.portfolio.portfoliogreedysearch.PGSAI"
 )
 
 $minimax = @(
@@ -291,6 +299,10 @@ $previousMinimaxLookahead = $env:AI_MINIMAX_LOOKAHEAD
 $previousMinimaxIterations = $env:AI_MINIMAX_ITERATIONS
 $previousMinimaxAbcdDepth = $env:AI_MINIMAX_ABCD_DEPTH
 $previousMinimaxAbcdPlayout = $env:AI_MINIMAX_ABCD_PLAYOUT
+$previousPgsIterations = $env:AI_PGS_ITERATIONS
+$previousPgsLookahead = $env:AI_PGS_LOOKAHEAD
+$previousPgsI = $env:AI_PGS_I
+$previousPgsR = $env:AI_PGS_R
 $previousIsolateUnitIds = $env:AI_ISOLATE_UNIT_IDS
 if ($AhtnIterations -gt 0) {
     $env:AI_AHTN_ITERATIONS = "$AhtnIterations"
@@ -316,6 +328,10 @@ if ($MinimaxIterations -gt 0) {
 }
 $env:AI_MINIMAX_ABCD_DEPTH = "$MinimaxAbcdDepth"
 $env:AI_MINIMAX_ABCD_PLAYOUT = "$MinimaxAbcdPlayout"
+$env:AI_PGS_ITERATIONS = "$PgsIterations"
+$env:AI_PGS_LOOKAHEAD = "$PgsLookahead"
+$env:AI_PGS_I = "$PgsI"
+$env:AI_PGS_R = "$PgsR"
 if ($KeepPlanningUnitIds) {
     Remove-Item Env:\AI_ISOLATE_UNIT_IDS -ErrorAction SilentlyContinue
 } else {
@@ -423,6 +439,10 @@ foreach ($map in $mapFiles) {
         @("AI_MINIMAX_ITERATIONS", $previousMinimaxIterations),
         @("AI_MINIMAX_ABCD_DEPTH", $previousMinimaxAbcdDepth),
         @("AI_MINIMAX_ABCD_PLAYOUT", $previousMinimaxAbcdPlayout),
+        @("AI_PGS_ITERATIONS", $previousPgsIterations),
+        @("AI_PGS_LOOKAHEAD", $previousPgsLookahead),
+        @("AI_PGS_I", $previousPgsI),
+        @("AI_PGS_R", $previousPgsR),
         @("AI_ISOLATE_UNIT_IDS", $previousIsolateUnitIds)
     )) {
         $name = $entry[0]
