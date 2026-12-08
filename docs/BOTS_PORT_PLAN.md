@@ -94,3 +94,33 @@ resolved centrally and followed by a full `cargo test`, clippy/fmt and
 - Randomized bots cannot be bit-compared without a Java-side deterministic RNG.
 - Seven concurrent builds are resource-heavy; per-bot tests should be scoped
   until integration.
+
+## Status
+
+All seven bots are ported and merged into the main AI branch.
+
+| Bot | Commit | Bot tests | Notes |
+|---|---|---:|---|
+| Tiamat | `71c47db` | 12 | Exact short smoke on 8x8, 9x8, 16x16, 24x24, 32x32 |
+| Droplet | `fd0c0f7` | 15 | Exact cycle-0 hashes; randomized search afterwards |
+| mayariBot | `12911f7` | 7 | Exact 12/12/24-case matrices; shuffle-limited maps |
+| Coac | `a142bca` | 8 | Exact full games until Java’s own random fallback |
+| GRojoA3N | `95f4d96` | 10 | `Rojo` script streams exact on eight map/script selections |
+| Izanagi | `2bda19d` | 8 | CMAB/SSS structural parity; randomized search |
+| MixedBot | `cde9d56` | 8 | Exact 8x8 100-cycle and short multi-map protocols |
+
+Bot smoke matrix (9 registered classes vs PassiveAI, 8x8, 20 cycles):
+
+```text
+cases=9 exact_failures=0
+7 SMOKE-PASS
+2 expected SMOKE differences (GNS.Droplet, ai.CMAB.GuidedA3NW)
+RESULT: PASS
+```
+
+The Java harness classpath includes `lib/bots/*`; MixedBot needs the
+GRojoA3N jar for `ai.CMAB` and asymmetric manager classes.
+
+A follow-up centralization workstream is auditing duplicated configurable
+scripts, SSS/PGS, CMAB and manager classes so MixedBot and the other ports can
+share one implementation without changing behavior.
