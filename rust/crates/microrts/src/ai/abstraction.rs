@@ -6,6 +6,7 @@
 
 pub mod crush;
 pub mod partial_observability;
+mod rush_base;
 pub mod strategies;
 pub mod worker_rush_plus_plus;
 
