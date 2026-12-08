@@ -16,6 +16,10 @@ impl ResourceUsage {
         self.resources_used.get(player).copied()
     }
 
+    pub fn is_empty(&self) -> bool {
+        self.positions_used.is_empty() && self.resources_used == [0; 2]
+    }
+
     /// Returns whether these reservations can be combined with `another`.
     pub fn consistent_with(&self, another: &Self, game_state: &GameState) -> bool {
         if another

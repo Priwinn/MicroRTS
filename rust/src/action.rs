@@ -101,11 +101,14 @@ impl UnitAction {
     }
 
     pub fn eta(&self, unit: &Unit, unit_types: &UnitTypeTable) -> Result<i32> {
+        if let Self::None { duration } = self {
+            return Ok(*duration);
+        }
         let unit_type = unit_types
             .unit_type(unit.unit_type)
             .ok_or_else(|| EngineError::new(format!("unknown unit type id {}", unit.unit_type)))?;
         Ok(match self {
-            Self::None { duration } => *duration,
+            Self::None { .. } => unreachable!("NONE ETA returns before looking up a unit type"),
             Self::Move { .. } | Self::Return { .. } => unit_type.move_time,
             Self::Harvest { .. } => unit_type.harvest_time,
             Self::AttackLocation { .. } => unit_type.attack_time,

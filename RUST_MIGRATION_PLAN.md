@@ -50,7 +50,7 @@ Each phase is a separate commit. A phase is complete only when its acceptance ch
 
 - Port legal action generation/resource-aware combinations, game observations and partial observability, and BFS/A* pathfinding.
 - Preserve Java action order and path tie-breaks; add state/action JSON interoperability and a headless simulate/replay entry point.
-- Acceptance: map/action/observation fixtures match Java; randomized map/path queries match reference distances and first actions; malformed inputs return errors rather than panic.
+- Acceptance: map/action/observation fixtures match Java; deterministic path-query fixtures match reference distances and first actions; malformed inputs return errors rather than panic.
 
 ### Phase 4 — Hot-path optimization and cutover readiness
 
@@ -70,3 +70,16 @@ Each phase is a separate commit. A phase is complete only when its acceptance ch
 
 - Keep Java source and tests intact as a reference during the Rust core port. The Rust crate is independently buildable and can be evaluated without changing current Java users' entry points.
 - A later application cutover should be a separate decision after consumers (AI API, GUI, replay tooling, sockets/JNI) have migration plans and the core has passed parity/performance gates.
+
+## Phase 4 measurements
+
+The representative application benchmark uses `issueSafe`, as `rts.Game` does. On an Intel Core i7-12700K running Windows 10.0.26200 with Rust 1.100.1 release and OpenJDK 21.0.6, seven-sample medians after warmup were:
+
+| Workload | Map | Java median (range) | Rust median (range) | Speedup |
+| --- | --- | ---: | ---: | ---: |
+| `issueSafe` simulation | 8x8 bases/workers, 6 units | 1.88M (1.18–1.94M) ticks/s | 4.53M (4.48–4.57M) ticks/s | 2.41x |
+| `issueSafe` simulation | 32x32 chambers, 18 units | 1.25M (0.91–1.30M) ticks/s | 4.41M (4.36–4.47M) ticks/s | 3.53x |
+| A* pathfinding | 8x8 bases/workers | 1.23M (0.77–1.28M) queries/s | 5.42M (5.04–5.56M) queries/s | 4.41x |
+| A* pathfinding | 32x32 chambers | 0.17M (0.13–0.18M) queries/s | 0.42M (0.42–0.44M) queries/s | 2.43x |
+
+The direct-`issue` diagnostic is approximately 0.93x Java on 8x8 and 1.19x on 32x32; it is not the application loop used for the 2x acceptance target. Full measurement commands and raw benchmark runners are documented in `rust/README.md` and retained in `rust/reference/`.

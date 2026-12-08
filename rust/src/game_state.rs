@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use crate::{
     action::{Direction, TYPE_NONE},
     random::JavaRandom,
@@ -21,6 +23,8 @@ pub struct GameState {
     unit_types: UnitTypeTable,
     time: i32,
     unit_actions: Vec<UnitActionAssignment>,
+    assignment_indices: HashMap<UnitId, usize>,
+    ready_scratch: Vec<(UnitActionAssignment, Option<Unit>)>,
     unit_cancelation_counter: i32,
     conflict_rng: JavaRandom,
     damage_rng: JavaRandom,
@@ -37,11 +41,14 @@ impl GameState {
         unit_types: UnitTypeTable,
         seed: u64,
     ) -> Self {
+        let unit_capacity = physical_state.units().len();
         Self {
             physical_state,
             unit_types,
             time: 0,
-            unit_actions: Vec::new(),
+            unit_actions: Vec::with_capacity(unit_capacity),
+            assignment_indices: HashMap::with_capacity(unit_capacity),
+            ready_scratch: Vec::with_capacity(unit_capacity),
             unit_cancelation_counter: 0,
             conflict_rng: JavaRandom::new(seed),
             damage_rng: JavaRandom::new(seed.wrapping_add(1)),
@@ -78,9 +85,9 @@ impl GameState {
     }
 
     pub fn action_assignment(&self, unit_id: UnitId) -> Option<&UnitActionAssignment> {
-        self.unit_actions
-            .iter()
-            .find(|assignment| assignment.unit_id == unit_id)
+        self.assignment_indices
+            .get(&unit_id)
+            .and_then(|index| self.unit_actions.get(*index))
     }
 
     pub fn unit_action_assignments(&self) -> &[UnitActionAssignment] {
@@ -103,8 +110,7 @@ impl GameState {
     }
 
     pub fn remove_unit(&mut self, unit_id: UnitId) -> bool {
-        self.unit_actions
-            .retain(|assignment| assignment.unit_id != unit_id);
+        self.remove_assignment(unit_id);
         self.physical_state.remove_unit(unit_id).is_some()
     }
 
@@ -141,7 +147,14 @@ impl GameState {
 
     /// Returns flat row-major free-cell data, including pending move/build targets.
     pub fn all_free(&self) -> Vec<bool> {
-        let mut free = self.physical_state.all_free();
+        let mut free = vec![false; self.physical_state.terrain().len()];
+        self.fill_all_free(&mut free)
+            .expect("new free-cell buffer has the correct map size");
+        free
+    }
+
+    pub fn fill_all_free(&self, free: &mut [bool]) -> Result<()> {
+        self.physical_state.fill_all_free(free)?;
         let width = self.physical_state.width();
         for assignment in &self.unit_actions {
             let Some(unit) = self.physical_state.unit(assignment.unit_id) else {
@@ -162,7 +175,7 @@ impl GameState {
                 }
             }
         }
-        free
+        Ok(())
     }
 
     /// Generate legal unit actions in Java's stable order.
@@ -175,6 +188,9 @@ impl GameState {
             .physical_state
             .unit(unit_id)
             .ok_or_else(|| EngineError::new(format!("unit {unit_id} is not in this state")))?;
+        if self.physical_state.player(unit.player).is_none() {
+            return Err(EngineError::new(format!("unknown player {}", unit.player)));
+        }
         let unit_type = self
             .unit_types
             .unit_type(unit.unit_type)
@@ -317,6 +333,13 @@ impl GameState {
             .physical_state
             .unit(unit_id)
             .ok_or_else(|| EngineError::new(format!("unit {unit_id} is not in this state")))?;
+        if self.physical_state.player(unit.player).is_none() {
+            return Err(EngineError::new(format!("unknown player {}", unit.player)));
+        }
+        if matches!(action, UnitAction::None { .. }) {
+            // Java always appends a NONE action with the requested ETA.
+            return Ok(true);
+        }
         let eta = action.eta(unit, &self.unit_types)?;
         Ok(self
             .legal_unit_actions(unit_id, eta)?
@@ -413,67 +436,65 @@ impl GameState {
     /// Issue actions using the configured simultaneous-move conflict policy.
     pub fn issue(&mut self, player_action: &PlayerAction) -> Result<bool> {
         let mut issued_non_none = false;
-        for (unit_id, mut action) in player_action.actions.iter().cloned() {
-            let unit = self.physical_state.unit(unit_id).cloned().ok_or_else(|| {
+        for (unit_id, input_action) in &player_action.actions {
+            let mut action = input_action.clone();
+            let unit = self.physical_state.unit(*unit_id).ok_or_else(|| {
                 EngineError::new(format!("cannot issue an action to missing unit {unit_id}"))
             })?;
-            let new_usage = action.resource_usage(&unit, &self.physical_state, &self.unit_types)?;
-            let existing = self.unit_actions.clone();
+            let new_usage = action.resource_usage(unit, &self.physical_state, &self.unit_types)?;
+            if !new_usage.is_empty() {
+                let existing_count = self.unit_actions.len();
+                for existing_index in 0..existing_count {
+                    let assignment = self.unit_actions[existing_index].clone();
+                    let Some(old_unit) = self.physical_state.unit(assignment.unit_id) else {
+                        continue;
+                    };
+                    let old_usage = assignment.action.resource_usage(
+                        old_unit,
+                        &self.physical_state,
+                        &self.unit_types,
+                    )?;
+                    if old_usage.consistent_with(&new_usage, self) {
+                        continue;
+                    }
 
-            for assignment in existing {
-                let Some(old_unit) = self.physical_state.unit(assignment.unit_id).cloned() else {
-                    continue;
-                };
-                let old_usage = assignment.action.resource_usage(
-                    &old_unit,
-                    &self.physical_state,
-                    &self.unit_types,
-                )?;
-                if old_usage.consistent_with(&new_usage, self) {
-                    continue;
-                }
-
-                if assignment.time == self.time {
-                    let (cancel_old, cancel_new) =
-                        match self.unit_types.move_conflict_resolution_strategy() {
-                            MOVE_CONFLICT_RESOLUTION_CANCEL_RANDOM => {
-                                if self.conflict_rng.next_int(2) == 0 {
-                                    (false, true)
-                                } else {
-                                    (true, false)
+                    if assignment.time == self.time {
+                        let (cancel_old, cancel_new) =
+                            match self.unit_types.move_conflict_resolution_strategy() {
+                                MOVE_CONFLICT_RESOLUTION_CANCEL_RANDOM => {
+                                    if self.conflict_rng.next_int(2) == 0 {
+                                        (false, true)
+                                    } else {
+                                        (true, false)
+                                    }
                                 }
-                            }
-                            MOVE_CONFLICT_RESOLUTION_CANCEL_ALTERNATING => {
-                                let cancel_new = self.unit_cancelation_counter % 2 == 0;
-                                self.unit_cancelation_counter += 1;
-                                (!cancel_new, cancel_new)
-                            }
-                            MOVE_CONFLICT_RESOLUTION_CANCEL_BOTH => (true, true),
-                            _ => (true, true),
-                        };
-                    let old_eta = assignment.action.eta(&old_unit, &self.unit_types)?;
-                    let new_eta = action.eta(&unit, &self.unit_types)?;
-                    let duration = old_eta.min(new_eta);
-                    if cancel_old {
-                        if let Some(old) = self
-                            .unit_actions
-                            .iter_mut()
-                            .find(|old| old.unit_id == assignment.unit_id)
-                        {
-                            old.action = UnitAction::None { duration };
+                                MOVE_CONFLICT_RESOLUTION_CANCEL_ALTERNATING => {
+                                    let cancel_new = self.unit_cancelation_counter % 2 == 0;
+                                    self.unit_cancelation_counter += 1;
+                                    (!cancel_new, cancel_new)
+                                }
+                                MOVE_CONFLICT_RESOLUTION_CANCEL_BOTH => (true, true),
+                                _ => (true, true),
+                            };
+                        let old_eta = assignment.action.eta(old_unit, &self.unit_types)?;
+                        let new_eta = action.eta(unit, &self.unit_types)?;
+                        let duration = old_eta.min(new_eta);
+                        if cancel_old {
+                            self.unit_actions[existing_index].action =
+                                UnitAction::None { duration };
                         }
+                        if cancel_new {
+                            action = UnitAction::None { duration };
+                        }
+                    } else {
+                        // This matches the legacy fallback for a conflict spanning frames.
+                        action = UnitAction::None { duration: -1 };
                     }
-                    if cancel_new {
-                        action = UnitAction::None { duration };
-                    }
-                } else {
-                    // This matches the legacy fallback for a conflict spanning frames.
-                    action = UnitAction::None { duration: -1 };
                 }
             }
 
             self.set_assignment(UnitActionAssignment {
-                unit_id,
+                unit_id: *unit_id,
                 action: action.clone(),
                 time: self.time,
             });
@@ -493,36 +514,55 @@ impl GameState {
             return Err(EngineError::new("game state failed its integrity check"));
         }
 
-        for index in 0..player_action.actions.len() {
-            let (unit_id, mut action) = player_action.actions[index].clone();
-            let unit = self.physical_state.unit(unit_id).cloned().ok_or_else(|| {
+        if player_action
+            .actions
+            .iter()
+            .all(|(_, action)| matches!(action, UnitAction::None { .. }))
+        {
+            for (unit_id, action) in &player_action.actions {
+                self.set_assignment(UnitActionAssignment {
+                    unit_id: *unit_id,
+                    action: action.clone(),
+                    time: self.time,
+                });
+            }
+            return Ok(false);
+        }
+
+        for (unit_id, action) in &mut player_action.actions {
+            let unit = self.physical_state.unit(*unit_id).ok_or_else(|| {
                 EngineError::new(format!("action references missing unit {unit_id}"))
             })?;
-
-            if !self.can_execute_action(unit_id, &action)? {
-                let duration = action.eta(&unit, &self.unit_types)?;
-                action = UnitAction::None { duration };
+            if self.physical_state.player(unit.player).is_none() {
+                return Err(EngineError::new(format!("unknown player {}", unit.player)));
+            }
+            if matches!(action, UnitAction::None { .. }) {
+                continue;
             }
 
-            let usage = action.resource_usage(&unit, &self.physical_state, &self.unit_types)?;
+            if !self.can_execute_action(*unit_id, action)? {
+                let duration = action.eta(unit, &self.unit_types)?;
+                *action = UnitAction::None { duration };
+            }
+
+            let usage = action.resource_usage(unit, &self.physical_state, &self.unit_types)?;
             for position in usage.positions_used() {
                 let position = usize::try_from(*position).ok();
                 let Some((x, y)) =
                     position.and_then(|position| self.physical_state.coordinates(position))
                 else {
-                    let duration = action.eta(&unit, &self.unit_types)?;
-                    action = UnitAction::None { duration };
+                    let duration = action.eta(unit, &self.unit_types)?;
+                    *action = UnitAction::None { duration };
                     break;
                 };
                 if self.physical_state.terrain_at(x, y) != Some(TERRAIN_NONE)
                     || self.physical_state.unit_at(x, y).is_some()
                 {
-                    let duration = action.eta(&unit, &self.unit_types)?;
-                    action = UnitAction::None { duration };
+                    let duration = action.eta(unit, &self.unit_types)?;
+                    *action = UnitAction::None { duration };
                     break;
                 }
             }
-            player_action.actions[index].1 = action;
         }
 
         let result = self.issue(player_action)?;
@@ -559,41 +599,76 @@ impl GameState {
     /// Advance one frame and execute all actions whose ETA has elapsed.
     pub fn cycle(&mut self) -> Result<bool> {
         self.time = self.time.saturating_add(1);
-        let ready: Vec<(UnitActionAssignment, Unit)> = self
-            .unit_actions
-            .iter()
-            .filter_map(|assignment| {
-                let unit = self.physical_state.unit(assignment.unit_id)?;
-                let eta = assignment.action.eta(unit, &self.unit_types).ok()?;
-                (assignment.time.saturating_add(eta) <= self.time)
-                    .then(|| (assignment.clone(), unit.clone()))
-            })
-            .collect();
-
-        for (assignment, unit) in ready {
-            self.unit_actions
-                .retain(|active| active.unit_id != assignment.unit_id);
-            self.execute_action(&unit, &assignment.action)?;
+        self.ready_scratch.clear();
+        for assignment in &self.unit_actions {
+            let Some(unit) = self.physical_state.unit(assignment.unit_id) else {
+                continue;
+            };
+            let eta = assignment.action.eta(unit, &self.unit_types)?;
+            if assignment.time.saturating_add(eta) <= self.time {
+                let unit = if matches!(&assignment.action, UnitAction::None { .. }) {
+                    None
+                } else {
+                    Some(unit.clone())
+                };
+                self.ready_scratch.push((assignment.clone(), unit));
+            }
         }
+
+        if self.ready_scratch.len() == self.unit_actions.len() {
+            self.unit_actions.clear();
+            self.assignment_indices.clear();
+        } else {
+            for index in 0..self.ready_scratch.len() {
+                let unit_id = self.ready_scratch[index].0.unit_id;
+                self.remove_assignment(unit_id);
+            }
+        }
+        let mut ready = std::mem::take(&mut self.ready_scratch);
+        for index in 0..ready.len() {
+            let (assignment, unit) = &ready[index];
+            let Some(unit) = unit else {
+                continue;
+            };
+            if let Err(error) = self.execute_action(unit, &assignment.action) {
+                ready.clear();
+                self.ready_scratch = ready;
+                return Err(error);
+            }
+        }
+        ready.clear();
+        self.ready_scratch = ready;
         Ok(self.gameover())
     }
 
     pub fn force_execute_all_actions(&mut self) -> Result<()> {
-        let ready: Vec<(UnitActionAssignment, Unit)> = self
-            .unit_actions
-            .iter()
-            .filter_map(|assignment| {
-                self.physical_state
-                    .unit(assignment.unit_id)
-                    .cloned()
-                    .map(|unit| (assignment.clone(), unit))
-            })
-            .collect();
-        for (assignment, unit) in ready {
-            self.unit_actions
-                .retain(|active| active.unit_id != assignment.unit_id);
-            self.execute_action(&unit, &assignment.action)?;
+        self.ready_scratch.clear();
+        for assignment in &self.unit_actions {
+            if let Some(unit) = self.physical_state.unit(assignment.unit_id) {
+                let unit = if matches!(&assignment.action, UnitAction::None { .. }) {
+                    None
+                } else {
+                    Some(unit.clone())
+                };
+                self.ready_scratch.push((assignment.clone(), unit));
+            }
         }
+        self.unit_actions.clear();
+        self.assignment_indices.clear();
+        let mut ready = std::mem::take(&mut self.ready_scratch);
+        for index in 0..ready.len() {
+            let (assignment, unit) = &ready[index];
+            let Some(unit) = unit else {
+                continue;
+            };
+            if let Err(error) = self.execute_action(unit, &assignment.action) {
+                ready.clear();
+                self.ready_scratch = ready;
+                return Err(error);
+            }
+        }
+        ready.clear();
+        self.ready_scratch = ready;
         Ok(())
     }
 
@@ -609,10 +684,9 @@ impl GameState {
             .enumerate()
             .all(|(index, assignment)| {
                 self.physical_state.unit(assignment.unit_id).is_some()
-                    && !self.unit_actions[..index]
-                        .iter()
-                        .any(|previous| previous.unit_id == assignment.unit_id)
+                    && self.assignment_indices.get(&assignment.unit_id) == Some(&index)
             })
+            && self.assignment_indices.len() == self.unit_actions.len()
     }
 
     pub fn equivalent(&self, other: &Self) -> bool {
@@ -697,15 +771,25 @@ impl GameState {
     }
 
     fn set_assignment(&mut self, assignment: UnitActionAssignment) {
-        if let Some(existing) = self
-            .unit_actions
-            .iter_mut()
-            .find(|existing| existing.unit_id == assignment.unit_id)
-        {
-            *existing = assignment;
+        if let Some(index) = self.assignment_indices.get(&assignment.unit_id).copied() {
+            self.unit_actions[index] = assignment;
         } else {
+            self.assignment_indices
+                .insert(assignment.unit_id, self.unit_actions.len());
             self.unit_actions.push(assignment);
         }
+    }
+
+    fn remove_assignment(&mut self, unit_id: UnitId) -> bool {
+        let Some(index) = self.assignment_indices.remove(&unit_id) else {
+            return false;
+        };
+        self.unit_actions.remove(index);
+        for shifted in index..self.unit_actions.len() {
+            self.assignment_indices
+                .insert(self.unit_actions[shifted].unit_id, shifted);
+        }
+        true
     }
 
     pub(crate) fn set_time_for_loading(&mut self, time: i32) {
@@ -1092,5 +1176,101 @@ mod tests {
         );
         state.issue_safe(&mut action).unwrap();
         assert_eq!(state.vector_observation(0).unwrap()[4][1][1], 2);
+    }
+
+    fn four_way_conflict_state(policy: i32) -> GameState {
+        let unit_types = UnitTypeTable::with_version_and_conflict(1, policy);
+        let worker = unit_types.unit_type_by_name("Worker").unwrap();
+        let mut pgs = PhysicalGameState::new(3, 3).unwrap();
+        pgs.add_player(crate::Player::new(0, 0)).unwrap();
+        pgs.add_player(crate::Player::new(1, 0)).unwrap();
+        pgs.add_unit(Unit::new(1, 0, worker, 0, 1, 0)).unwrap();
+        pgs.add_unit(Unit::new(2, 0, worker, 2, 1, 0)).unwrap();
+        pgs.add_unit(Unit::new(3, 0, worker, 1, 0, 0)).unwrap();
+        pgs.add_unit(Unit::new(4, 0, worker, 1, 2, 0)).unwrap();
+        GameState::with_seed(pgs, unit_types, 0)
+    }
+
+    #[test]
+    fn alternating_conflicts_switch_which_move_is_cancelled() {
+        let mut state = four_way_conflict_state(MOVE_CONFLICT_RESOLUTION_CANCEL_ALTERNATING);
+        let mut actions = PlayerAction::new();
+        actions.add_unit_action(
+            1,
+            UnitAction::Move {
+                direction: Direction::Right,
+            },
+        );
+        actions.add_unit_action(
+            2,
+            UnitAction::Move {
+                direction: Direction::Left,
+            },
+        );
+        actions.add_unit_action(
+            3,
+            UnitAction::Move {
+                direction: Direction::Down,
+            },
+        );
+        actions.add_unit_action(
+            4,
+            UnitAction::Move {
+                direction: Direction::Up,
+            },
+        );
+        state.issue_safe(&mut actions).unwrap();
+
+        assert!(matches!(
+            state.unit_action(1),
+            Some(UnitAction::None { .. })
+        ));
+        assert!(matches!(
+            state.unit_action(2),
+            Some(UnitAction::None { .. })
+        ));
+        assert!(matches!(
+            state.unit_action(3),
+            Some(UnitAction::Move {
+                direction: Direction::Down
+            })
+        ));
+        assert!(matches!(
+            state.unit_action(4),
+            Some(UnitAction::None { .. })
+        ));
+        assert!(state.integrity_check());
+    }
+
+    #[test]
+    fn seeded_random_conflicts_use_java_random_stream() {
+        let mut state = four_way_conflict_state(MOVE_CONFLICT_RESOLUTION_CANCEL_RANDOM);
+        let mut first = PlayerAction::new();
+        first.add_unit_action(
+            1,
+            UnitAction::Move {
+                direction: Direction::Right,
+            },
+        );
+        state.issue_safe(&mut first).unwrap();
+        let mut second = PlayerAction::new();
+        second.add_unit_action(
+            2,
+            UnitAction::Move {
+                direction: Direction::Left,
+            },
+        );
+        state.issue_safe(&mut second).unwrap();
+
+        assert!(matches!(
+            state.unit_action(1),
+            Some(UnitAction::None { .. })
+        ));
+        assert!(matches!(
+            state.unit_action(2),
+            Some(UnitAction::Move {
+                direction: Direction::Left
+            })
+        ));
     }
 }

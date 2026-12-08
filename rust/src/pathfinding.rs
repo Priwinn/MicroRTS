@@ -82,6 +82,7 @@ pub struct BfsPathFinder {
     queue: VecDeque<usize>,
     parents: Vec<usize>,
     visited: Vec<bool>,
+    free: Vec<bool>,
 }
 
 impl PathFinder for BfsPathFinder {
@@ -109,6 +110,17 @@ impl PathFinder for BfsPathFinder {
         self.parents.fill(usize::MAX);
         self.visited.resize(cell_count, false);
         self.visited.fill(false);
+        self.free.resize(cell_count, false);
+        game_state.fill_all_free(&mut self.free).ok()?;
+        if let Some(usage) = resource_usage {
+            for position in usage.positions_used() {
+                if let Ok(position) = usize::try_from(*position) {
+                    if position < cell_count {
+                        self.free[position] = false;
+                    }
+                }
+            }
+        }
         self.queue.push_back(start);
         self.parents[start] = start;
         self.visited[start] = true;
@@ -128,9 +140,7 @@ impl PathFinder for BfsPathFinder {
                     continue;
                 };
                 let next_position = next_x + next_y * width;
-                if self.visited[next_position]
-                    || !cell_is_free(next_x, next_y, game_state, resource_usage)
-                {
+                if self.visited[next_position] || !self.free[next_position] {
                     continue;
                 }
                 self.visited[next_position] = true;
@@ -182,11 +192,12 @@ impl AStarPathFinder {
         let start_y = unit.y;
 
         self.scratch.reset(cell_count);
+        game_state.fill_all_free(&mut self.scratch.free).ok()?;
         if let Some(usage) = resource_usage {
             for position in usage.positions_used() {
                 if let Ok(position) = usize::try_from(*position) {
                     if position < cell_count {
-                        self.scratch.free[position] = 0;
+                        self.scratch.free[position] = false;
                     }
                 }
             }
@@ -239,15 +250,7 @@ impl AStarPathFinder {
                     continue;
                 };
                 let next_position = next_x + next_y * width;
-                if self.scratch.queued[next_position]
-                    || !self.scratch.is_free(
-                        next_position,
-                        next_x,
-                        next_y,
-                        game_state,
-                        resource_usage,
-                    )
-                {
+                if self.scratch.queued[next_position] || !self.scratch.free[next_position] {
                     continue;
                 }
                 let heuristic = manhattan(next_x, next_y, target_x, target_y);
@@ -279,7 +282,7 @@ impl PathFinder for AStarPathFinder {
 
 #[derive(Clone, Debug, Default)]
 struct SearchScratch {
-    free: Vec<i8>,
+    free: Vec<bool>,
     closed: Vec<usize>,
     open: Vec<usize>,
     heuristic: Vec<i32>,
@@ -290,8 +293,8 @@ struct SearchScratch {
 
 impl SearchScratch {
     fn reset(&mut self, size: usize) {
-        self.free.resize(size, -1);
-        self.free.fill(-1);
+        self.free.resize(size, false);
+        self.free.fill(false);
         self.closed.resize(size, usize::MAX);
         self.closed.fill(usize::MAX);
         self.cost.resize(size, 0);
@@ -301,25 +304,6 @@ impl SearchScratch {
         self.open.clear();
         self.heuristic.clear();
         self.parents.clear();
-    }
-
-    fn is_free(
-        &mut self,
-        position: usize,
-        x: usize,
-        y: usize,
-        game_state: &GameState,
-        resource_usage: Option<&ResourceUsage>,
-    ) -> bool {
-        if self.free[position] == -1 {
-            let reserved = resource_usage.is_some_and(|usage| {
-                i32::try_from(position)
-                    .ok()
-                    .is_some_and(|position| usage.positions_used().contains(&position))
-            });
-            self.free[position] = i8::from(!reserved && game_state.free(x, y));
-        }
-        self.free[position] == 1
     }
 
     fn add_to_open(&mut self, new_position: usize, old_position: usize, heuristic: i32) {
@@ -376,20 +360,6 @@ fn direction_between(start: usize, destination: usize, width: usize) -> Option<D
     } else {
         None
     }
-}
-
-fn cell_is_free(
-    x: usize,
-    y: usize,
-    game_state: &GameState,
-    resource_usage: Option<&ResourceUsage>,
-) -> bool {
-    let position = y * game_state.physical_game_state().width() + x;
-    !resource_usage.is_some_and(|usage| {
-        i32::try_from(position)
-            .ok()
-            .is_some_and(|position| usage.positions_used().contains(&position))
-    }) && game_state.free(x, y)
 }
 
 fn step(

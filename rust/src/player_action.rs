@@ -76,6 +76,9 @@ impl PlayerAction {
             let Some(unit) = physical_state.unit(*unit_id) else {
                 return false;
             };
+            if physical_state.player(unit.player).is_none() {
+                return false;
+            }
             if let Some(expected) = owner {
                 if expected != unit.player {
                     return false;

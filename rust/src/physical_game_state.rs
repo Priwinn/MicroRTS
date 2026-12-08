@@ -1,4 +1,4 @@
-use std::{fs, path::Path};
+use std::{collections::HashMap, fs, path::Path};
 
 use crate::{unit_type::UnitTypeTable, EngineError, Player, Result, Unit, UnitId};
 
@@ -13,6 +13,7 @@ pub struct PhysicalGameState {
     terrain: Vec<u8>,
     players: Vec<Player>,
     units: Vec<Unit>,
+    unit_indices: HashMap<UnitId, usize>,
     next_unit_id: UnitId,
 }
 
@@ -28,6 +29,7 @@ impl PhysicalGameState {
             terrain: vec![TERRAIN_NONE; size],
             players: Vec::new(),
             units: Vec::new(),
+            unit_indices: HashMap::new(),
             next_unit_id: 0,
         })
     }
@@ -68,6 +70,7 @@ impl PhysicalGameState {
             terrain,
             players: Vec::new(),
             units: Vec::new(),
+            unit_indices: HashMap::new(),
             next_unit_id: 0,
         };
 
@@ -150,7 +153,7 @@ impl PhysicalGameState {
                 unit.id, self.width, self.height, unit.x, unit.y
             )));
         }
-        if self.units.iter().any(|existing| existing.id == unit.id) {
+        if self.unit(unit.id).is_some() {
             return Err(EngineError::new(format!("duplicate unit ID {}", unit.id)));
         }
         if self
@@ -164,6 +167,7 @@ impl PhysicalGameState {
             )));
         }
         self.next_unit_id = self.next_unit_id.max(unit.id.saturating_add(1));
+        self.unit_indices.insert(unit.id, self.units.len());
         self.units.push(unit);
         Ok(())
     }
@@ -203,11 +207,21 @@ impl PhysicalGameState {
     }
 
     pub fn unit(&self, id: UnitId) -> Option<&Unit> {
-        self.units.iter().find(|unit| unit.id == id)
+        self.unit_indices
+            .get(&id)
+            .and_then(|index| self.units.get(*index))
+            .filter(|unit| unit.id == id)
+            .or_else(|| self.units.iter().find(|unit| unit.id == id))
     }
 
     pub fn unit_mut(&mut self, id: UnitId) -> Option<&mut Unit> {
-        self.units.iter_mut().find(|unit| unit.id == id)
+        let index = self
+            .unit_indices
+            .get(&id)
+            .copied()
+            .filter(|index| self.units.get(*index).is_some_and(|unit| unit.id == id))
+            .or_else(|| self.units.iter().position(|unit| unit.id == id))?;
+        self.units.get_mut(index)
     }
 
     pub fn unit_at(&self, x: usize, y: usize) -> Option<&Unit> {
@@ -215,10 +229,18 @@ impl PhysicalGameState {
     }
 
     pub fn remove_unit(&mut self, id: UnitId) -> Option<Unit> {
-        self.units
-            .iter()
-            .position(|unit| unit.id == id)
-            .map(|index| self.units.remove(index))
+        let index = self
+            .unit_indices
+            .get(&id)
+            .copied()
+            .filter(|index| self.units.get(*index).is_some_and(|unit| unit.id == id))
+            .or_else(|| self.units.iter().position(|unit| unit.id == id))?;
+        let removed = self.units.remove(index);
+        self.unit_indices.clear();
+        for (index, unit) in self.units.iter().enumerate() {
+            self.unit_indices.insert(unit.id, index);
+        }
+        Some(removed)
     }
 
     pub fn position(&self, x: usize, y: usize) -> Option<usize> {
@@ -235,17 +257,27 @@ impl PhysicalGameState {
 
     /// Returns flat row-major occupancy: `free[y * width + x]`.
     pub fn all_free(&self) -> Vec<bool> {
-        self.terrain
-            .iter()
-            .enumerate()
-            .map(|(position, terrain)| {
-                *terrain == TERRAIN_NONE
-                    && !self
-                        .units
-                        .iter()
-                        .any(|unit| unit.position(self.width) == position)
-            })
-            .collect()
+        let mut free = vec![false; self.terrain.len()];
+        self.fill_all_free(&mut free)
+            .expect("new free-cell buffer has the correct map size");
+        free
+    }
+
+    pub fn fill_all_free(&self, free: &mut [bool]) -> Result<()> {
+        if free.len() != self.terrain.len() {
+            return Err(EngineError::new(
+                "free-cell buffer does not match map dimensions",
+            ));
+        }
+        for (free_cell, terrain) in free.iter_mut().zip(&self.terrain) {
+            *free_cell = *terrain == TERRAIN_NONE;
+        }
+        for unit in &self.units {
+            if let Some(position) = self.index(unit.x, unit.y) {
+                free[position] = false;
+            }
+        }
+        Ok(())
     }
 
     pub fn units_around(&self, x: usize, y: usize, range_x: usize, range_y: usize) -> Vec<&Unit> {
@@ -277,29 +309,12 @@ impl PhysicalGameState {
     }
 
     pub fn winner(&self) -> i32 {
-        let mut unit_counts = vec![0usize; self.players.len()];
-        for unit in &self.units {
-            if let Ok(player) = usize::try_from(unit.player) {
-                if let Some(count) = unit_counts.get_mut(player) {
-                    *count += 1;
-                }
-            }
-        }
-
-        let mut winner = None;
-        for (player, count) in unit_counts.into_iter().enumerate() {
-            if count > 0 {
-                if winner.is_some() {
-                    return -1;
-                }
-                winner = Some(player as i32);
-            }
-        }
-        winner.unwrap_or(-1)
+        self.outcome().0
     }
 
     pub fn gameover(&self) -> bool {
-        self.units.iter().all(|unit| unit.player < 0) || self.winner() >= 0
+        let (winner, no_owned_units) = self.outcome();
+        no_owned_units || winner >= 0
     }
 
     /// Strong state comparison for parity checks, including unit identity and ownership.
@@ -313,6 +328,54 @@ impl PhysicalGameState {
 
     fn index(&self, x: usize, y: usize) -> Option<usize> {
         (x < self.width && y < self.height).then(|| x + y * self.width)
+    }
+
+    fn outcome(&self) -> (i32, bool) {
+        if self.players.len() <= 2 {
+            let mut counts = [0usize; 2];
+            let mut total = 0usize;
+            for unit in &self.units {
+                if let Ok(player) = usize::try_from(unit.player) {
+                    if let Some(count) = counts.get_mut(player) {
+                        *count += 1;
+                        total += 1;
+                    }
+                }
+            }
+            let no_owned_units = total == 0;
+            let mut winner = -1;
+            for (player, count) in counts.iter().enumerate().take(self.players.len()) {
+                if *count > 0 {
+                    if winner >= 0 {
+                        return (-1, no_owned_units);
+                    }
+                    winner = player as i32;
+                }
+            }
+            return (winner, no_owned_units);
+        }
+
+        let mut counts = vec![0usize; self.players.len()];
+        let mut total = 0usize;
+        for unit in &self.units {
+            if let Ok(player) = usize::try_from(unit.player) {
+                if let Some(count) = counts.get_mut(player) {
+                    *count += 1;
+                    total += 1;
+                }
+            }
+        }
+        let no_owned_units = total == 0;
+        let mut winner = -1;
+        for (player, count) in counts.into_iter().enumerate() {
+            if count > 0 {
+                if winner >= 0 {
+                    return (-1, no_owned_units);
+                }
+                winner = player as i32;
+            }
+        }
+        (winner, no_owned_units)
     }
 }
 
