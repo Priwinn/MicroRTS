@@ -5,6 +5,7 @@
 //! actions are the same: move, train, build, harvest, attack and idle.
 
 pub mod crush;
+mod defense_base;
 pub mod partial_observability;
 mod rush_base;
 pub mod strategies;
@@ -14,7 +15,7 @@ pub use crush::{CRangedTacticAction, CRush_V1, CRush_V2, RangedAttackAction};
 pub use partial_observability::{POHeavyRush, POLightRush, PORangedRush, POWorkerRush};
 pub use strategies::{
     EMRDeterministico, EconomyMilitaryRush, EconomyRush, EconomyRushBurster, HeavyDefense,
-    HeavyRush, LightDefense, LightRush, RangedDefense, RangedRush, RushAI, SimpleEconomyRush,
+    HeavyRush, LightDefense, LightRush, RangedDefense, RangedRush, SimpleEconomyRush,
     WorkerDefense, WorkerRush,
 };
 pub use worker_rush_plus_plus::WorkerRushPlusPlus;

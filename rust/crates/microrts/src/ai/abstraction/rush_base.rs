@@ -36,7 +36,7 @@ impl RushKind {
     }
 }
 
-fn count_type(gs: &GameState, player: i32, type_id: UnitTypeId) -> usize {
+pub(crate) fn count_type(gs: &GameState, player: i32, type_id: UnitTypeId) -> usize {
     gs.pgs()
         .units
         .iter()
@@ -44,11 +44,11 @@ fn count_type(gs: &GameState, player: i32, type_id: UnitTypeId) -> usize {
         .count()
 }
 
-fn player_resources(gs: &GameState, player: i32) -> i32 {
+pub(crate) fn player_resources(gs: &GameState, player: i32) -> i32 {
     gs.get_player(player).map(|p| p.resources).unwrap_or(0)
 }
 
-fn unit_cost(gs: &GameState, type_id: UnitTypeId) -> i32 {
+pub(crate) fn unit_cost(gs: &GameState, type_id: UnitTypeId) -> i32 {
     gs.utt()
         .get_unit_type(type_id)
         .map(|t| t.cost)
