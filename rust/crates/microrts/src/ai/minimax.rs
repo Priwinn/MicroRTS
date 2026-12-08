@@ -3,7 +3,9 @@
 use std::sync::Arc;
 
 use crate::ai::evaluation::{EvaluationFunction, SimpleSqrtEvaluationFunction, VICTORY};
-use crate::ai::{ParameterSpecification, ParameterType, ParameterValue, AI};
+use crate::ai::{
+    AIWithComputationBudget, ParameterSpecification, ParameterType, ParameterValue, AI,
+};
 use crate::error::Result;
 use crate::state::GameState;
 use crate::PlayerAction;
@@ -178,3 +180,78 @@ impl AI for RTMinimax {
         ))
     }
 }
+
+macro_rules! minimax_variant {
+    ($name:ident, $label:literal, $lookahead:expr) => {
+        pub struct $name {
+            inner: RTMinimax,
+            time_budget_ms: i32,
+        }
+
+        impl $name {
+            pub fn new() -> Self {
+                Self {
+                    inner: RTMinimax::new($lookahead),
+                    time_budget_ms: -1,
+                }
+            }
+        }
+
+        impl Default for $name {
+            fn default() -> Self {
+                Self::new()
+            }
+        }
+
+        impl AI for $name {
+            fn reset(&mut self) {
+                self.inner.reset();
+            }
+            fn get_action(&mut self, player: i32, gs: &GameState) -> Result<PlayerAction> {
+                self.inner.get_action(player, gs)
+            }
+            fn clone_box(&self) -> Box<dyn AI> {
+                Box::new(Self {
+                    inner: RTMinimax::with_evaluation(
+                        self.inner.lookahead,
+                        Arc::clone(&self.inner.evaluation),
+                    ),
+                    time_budget_ms: self.time_budget_ms,
+                })
+            }
+            fn name(&self) -> &'static str {
+                $label
+            }
+            fn statistics_string(&self) -> Option<String> {
+                self.inner.statistics_string()
+            }
+        }
+
+        impl AIWithComputationBudget for $name {
+            fn time_budget(&self) -> i32 {
+                self.time_budget_ms
+            }
+            fn set_time_budget(&mut self, milliseconds: i32) {
+                self.time_budget_ms = milliseconds;
+            }
+            fn iterations_budget(&self) -> i32 {
+                -1
+            }
+            fn set_iterations_budget(&mut self, _iterations: i32) {}
+            fn clone_budgeted(&self) -> Box<dyn AIWithComputationBudget> {
+                Box::new(Self {
+                    inner: RTMinimax::with_evaluation(
+                        self.inner.lookahead,
+                        Arc::clone(&self.inner.evaluation),
+                    ),
+                    time_budget_ms: self.time_budget_ms,
+                })
+            }
+        }
+    };
+}
+
+minimax_variant!(IDRTMinimax, "IDRTMinimax", 8);
+minimax_variant!(ABCD, "ABCD", 4);
+minimax_variant!(IDABCD, "IDABCD", 8);
+minimax_variant!(RTMinimaxRandomized, "RTMinimaxRandomized", 4);

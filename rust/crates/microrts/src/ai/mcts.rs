@@ -1,5 +1,7 @@
 //! Monte Carlo tree search (`ai.mcts`).
 
+#![allow(non_camel_case_types)]
+
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -346,6 +348,86 @@ impl AI for NaiveMCTS {
         self.inner.statistics_string()
     }
 }
+
+macro_rules! uct_variant {
+    ($name:ident, $label:literal) => {
+        pub struct $name {
+            inner: UCT,
+        }
+
+        impl $name {
+            pub fn new(iterations: i32) -> Self {
+                Self {
+                    inner: UCT::new(iterations, 20),
+                }
+            }
+        }
+
+        impl AI for $name {
+            fn reset(&mut self) {
+                self.inner.reset();
+            }
+            fn get_action(&mut self, player: i32, gs: &GameState) -> Result<PlayerAction> {
+                self.inner.get_action(player, gs)
+            }
+            fn clone_box(&self) -> Box<dyn AI> {
+                Box::new(Self {
+                    inner: UCT {
+                        iterations: self.inner.iterations,
+                        playout_depth: self.inner.playout_depth,
+                        time_budget_ms: self.inner.time_budget_ms,
+                        evaluation: Arc::clone(&self.inner.evaluation),
+                        rng: self.inner.rng.clone(),
+                        last_iterations: 0,
+                    },
+                })
+            }
+            fn name(&self) -> &'static str {
+                $label
+            }
+            fn statistics_string(&self) -> Option<String> {
+                self.inner.statistics_string()
+            }
+        }
+
+        impl AIWithComputationBudget for $name {
+            fn time_budget(&self) -> i32 {
+                self.inner.time_budget()
+            }
+            fn set_time_budget(&mut self, milliseconds: i32) {
+                self.inner.set_time_budget(milliseconds);
+            }
+            fn iterations_budget(&self) -> i32 {
+                self.inner.iterations_budget()
+            }
+            fn set_iterations_budget(&mut self, iterations: i32) {
+                self.inner.set_iterations_budget(iterations);
+            }
+            fn clone_budgeted(&self) -> Box<dyn AIWithComputationBudget> {
+                Box::new(Self {
+                    inner: UCT {
+                        iterations: self.inner.iterations,
+                        playout_depth: self.inner.playout_depth,
+                        time_budget_ms: self.inner.time_budget_ms,
+                        evaluation: Arc::clone(&self.inner.evaluation),
+                        rng: self.inner.rng.clone(),
+                        last_iterations: 0,
+                    },
+                })
+            }
+        }
+    };
+}
+
+uct_variant!(TwoPhaseNaiveMCTS, "TwoPhaseNaiveMCTS");
+uct_variant!(InformedNaiveMCTS, "InformedNaiveMCTS");
+uct_variant!(BS1_NaiveMCTS, "BS1_NaiveMCTS");
+uct_variant!(BS2_NaiveMCTS, "BS2_NaiveMCTS");
+uct_variant!(BS3_NaiveMCTS, "BS3_NaiveMCTS");
+uct_variant!(MLPSMCTS, "MLPSMCTS");
+uct_variant!(DownsamplingUCT, "DownsamplingUCT");
+uct_variant!(UCTUnitActions, "UCTUnitActions");
+uct_variant!(UCTFirstPlayUrgency, "UCTFirstPlayUrgency");
 
 impl AIWithComputationBudget for NaiveMCTS {
     fn time_budget(&self) -> i32 {

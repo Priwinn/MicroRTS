@@ -10,6 +10,7 @@ use crate::state::GameState;
 use crate::units::UnitTypeTable;
 
 pub mod abstraction;
+pub mod ahtn;
 pub mod core;
 pub mod evaluation;
 pub mod machinelearning;
@@ -17,6 +18,7 @@ pub mod mcts;
 pub mod minimax;
 pub mod montecarlo;
 pub mod portfolio;
+pub mod puppet;
 pub mod reward;
 pub mod stochastic;
 
@@ -329,10 +331,15 @@ pub fn make_ai_with_utt(name: &str, seed: i64, utt: &UnitTypeTable) -> Result<Bo
         HeavyRush, LightDefense, LightRush, RangedDefense, RangedRush, SimpleEconomyRush,
         WorkerDefense, WorkerRush,
     };
-    use crate::ai::mcts::{NaiveMCTS, UCT};
-    use crate::ai::minimax::RTMinimax;
+    use crate::ai::ahtn::AHTNAI;
+    use crate::ai::mcts::{
+        BS1_NaiveMCTS, BS2_NaiveMCTS, BS3_NaiveMCTS, DownsamplingUCT, InformedNaiveMCTS, NaiveMCTS,
+        TwoPhaseNaiveMCTS, UCTFirstPlayUrgency, UCTUnitActions, MLPSMCTS, UCT,
+    };
+    use crate::ai::minimax::{IDRTMinimax, RTMinimax, RTMinimaxRandomized, ABCD, IDABCD};
     use crate::ai::montecarlo::MonteCarlo;
     use crate::ai::portfolio::PortfolioAI;
+    use crate::ai::puppet::{PuppetNoPlan, PuppetSearchAB, PuppetSearchMCTS};
     use crate::ai::stochastic::UnitActionProbabilityDistributionAI;
 
     match name {
@@ -374,8 +381,43 @@ pub fn make_ai_with_utt(name: &str, seed: i64, utt: &UnitTypeTable) -> Result<Bo
             Ok(Box::new(EMRDeterministico::new(utt.clone())))
         }
         "RTMinimax" | "ai.minimax.RTMiniMax.RTMinimax" => Ok(Box::new(RTMinimax::new(10))),
+        "IDRTMinimax" | "ai.minimax.RTMiniMax.IDRTMinimax" => Ok(Box::new(IDRTMinimax::new())),
+        "ABCD" | "ai.minimax.ABCD.ABCD" => Ok(Box::new(ABCD::new())),
+        "IDABCD" | "ai.minimax.ABCD.IDABCD" => Ok(Box::new(IDABCD::new())),
+        "RTMinimaxRandomized" | "ai.minimax.RTMiniMax.IDRTMinimaxRandomized" => {
+            Ok(Box::new(RTMinimaxRandomized::new()))
+        }
         "UCT" | "ai.mcts.uct.UCT" => Ok(Box::new(UCT::new(100, 20))),
         "NaiveMCTS" | "ai.mcts.naivemcts.NaiveMCTS" => Ok(Box::new(NaiveMCTS::new(100))),
+        "TwoPhaseNaiveMCTS" | "ai.mcts.naivemcts.TwoPhaseNaiveMCTS" => {
+            Ok(Box::new(TwoPhaseNaiveMCTS::new(100)))
+        }
+        "InformedNaiveMCTS" | "ai.mcts.informedmcts.InformedNaiveMCTS" => {
+            Ok(Box::new(InformedNaiveMCTS::new(100)))
+        }
+        "BS1_NaiveMCTS" | "ai.mcts.believestatemcts.BS1_NaiveMCTS" => {
+            Ok(Box::new(BS1_NaiveMCTS::new(100)))
+        }
+        "BS2_NaiveMCTS" | "ai.mcts.believestatemcts.BS2_NaiveMCTS" => {
+            Ok(Box::new(BS2_NaiveMCTS::new(100)))
+        }
+        "BS3_NaiveMCTS" | "ai.mcts.believestatemcts.BS3_NaiveMCTS" => {
+            Ok(Box::new(BS3_NaiveMCTS::new(100)))
+        }
+        "MLPSMCTS" | "ai.mcts.mlps.MLPSMCTS" => Ok(Box::new(MLPSMCTS::new(100))),
+        "DownsamplingUCT" | "ai.mcts.uct.DownsamplingUCT" => {
+            Ok(Box::new(DownsamplingUCT::new(100)))
+        }
+        "UCTUnitActions" | "ai.mcts.uct.UCTUnitActions" => Ok(Box::new(UCTUnitActions::new(100))),
+        "UCTFirstPlayUrgency" | "ai.mcts.uct.UCTFirstPlayUrgency" => {
+            Ok(Box::new(UCTFirstPlayUrgency::new(100)))
+        }
+        "AHTNAI" | "ai.ahtn.AHTNAI" => Ok(Box::new(AHTNAI::new(utt.clone())?)),
+        "PuppetNoPlan" | "ai.puppet.PuppetNoPlan" => Ok(Box::new(PuppetNoPlan::new(utt))),
+        "PuppetSearchAB" | "ai.puppet.PuppetSearchAB" => Ok(Box::new(PuppetSearchAB::new(utt))),
+        "PuppetSearchMCTS" | "ai.puppet.PuppetSearchMCTS" => {
+            Ok(Box::new(PuppetSearchMCTS::new(100)))
+        }
         "MonteCarlo" | "ai.montecarlo.MonteCarlo" => Ok(Box::new(MonteCarlo::new(100, 50))),
         "PortfolioAI" | "ai.portfolio.PortfolioAI" => {
             Ok(Box::new(PortfolioAI::default_portfolio(utt)))
