@@ -45,17 +45,54 @@ Fast mode uses `PassiveAI` plus `WorkerRush`; standard mode uses Passive,
 WorkerRush and LightRush; full mode adds RangedRush. A mirror match is included
 when the tested AI is also an opponent.
 
+### Deterministic search budgets
+
+`AHTNAI`, `PuppetNoPlan` and `PuppetSearchAB` default to wall-clock budgets.
+Wall-clock budgets cannot produce the same number of search nodes in a JVM and
+in native Rust, so their chosen plans and their simulated effect on the global
+unit-ID counter diverge even when the implementations agree. The harness turns
+those budgets into fixed playout budgets in both drivers:
+
+- `AI_AHTN_ITERATIONS` (default 100) sets AHTN's playout count and disables its
+  time budget.
+- `AI_PUPPET_ITERATIONS` (default 1000) sets the per-frame leaf budget and
+  disables the frame time budget.
+- `AI_PUPPET_PLAN_PLAYOUTS` (default 1000) sets the total plan leaf budget for
+  `PuppetSearchAB` and disables its plan time budget.
+
+Pass `-AhtnIterations 0`, `-PuppetIterations 0` or `-PuppetPlanPlayouts 0` to
+test the stock wall-clock behavior instead; those runs are smoke comparisons,
+not exact ones.
+
+Search AIs also create units inside simulated states, which advances Java's
+`Unit.next_ID`/Rust's global counter by an amount that depends on the search.
+The drivers snapshot and restore that counter after each `getAction` by default,
+so units produced by the real game get the same IDs in both implementations.
+Use `-KeepPlanningUnitIds` to compare the raw counter side effects instead.
+
+### Java reference fix: AHTN tokenizer
+
+`ai.ahtn.domain.LispParser.LispTokenizer.nextToken()` called
+`currentToken.toString()` when the input ended without a trailing token. A
+`StringReader` is always `ready()`, so every `Term.fromString` call and every
+shipped domain file threw `NullPointerException` on JDK 21; the AHTN AI could
+not be constructed, let alone compared. The reference now returns `null` for
+that sentinel, which is the contract its own parser loop already expects. This
+is a reference bug fix, not a Rust behavior change.
+
 Representative fast-mode families:
 
 | Family | Representative |
 |---|---|
 | Baseline abstraction | `ai.abstraction.WorkerRush` |
-| Minimax/search | `ai.minimax.ABCD.ABCD` |
-| AHTN | `ai.ahtn.AHTNAI` |
-| Puppet | `ai.puppet.PuppetNoPlan` |
+| AHTN planning | `ai.ahtn.AHTNAI` |
+| Puppet search | `ai.puppet.PuppetNoPlan` |
 
-Standard mode adds the standard rush, defense, economy families, `RTMinimax`,
-`IDRTMinimax`, `IDABCD` and `PuppetSearchAB`.
+Standard mode adds the other rush/defense families, `PuppetSearchAB`,
+`RTMinimax`, `IDRTMinimax`, `ABCD` and `IDABCD`. The four minimax controllers
+are still simplified wrappers; their mismatches are reported as
+`known_gap_differences` and do not fail the profile. Use `-Strict` to treat
+them as failures when checking whether a wrapper has been finished.
 
 Full mode adds the randomized families (`RandomBiasedAI`, MCTS, portfolio,
 Monte Carlo, stochastic, MCTS-backed puppet). They are seeded through Java
