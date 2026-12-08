@@ -11,6 +11,7 @@ use crate::units::UnitTypeTable;
 
 pub mod abstraction;
 pub mod ahtn;
+pub mod bots;
 pub mod core;
 pub mod evaluation;
 pub mod machinelearning;
@@ -357,6 +358,9 @@ pub fn make_ai_with_utt(name: &str, seed: i64, utt: &UnitTypeTable) -> Result<Bo
             Ok(Box::new(RandomBiasedSingleUnitAI::new(seed)))
         }
         "passive" | "ai.PassiveAI" | "PassiveAI" => Ok(Box::new(PassiveAI)),
+        "MixedBot" | "ai.JZ.MixedBot" => Ok(Box::new(
+            crate::ai::bots::mixedbot::MixedBot::with_seed(utt.clone(), seed),
+        )),
         "WorkerRush" | "ai.abstraction.WorkerRush" => Ok(Box::new(WorkerRush::new(utt.clone()))),
         "LightRush" | "ai.abstraction.LightRush" => Ok(Box::new(LightRush::new(utt.clone()))),
         "HeavyRush" | "ai.abstraction.HeavyRush" => Ok(Box::new(HeavyRush::new(utt.clone()))),
