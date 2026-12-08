@@ -102,8 +102,9 @@ impl Game {
     /// then player 1, and cycle. Observations are rebuilt per frame when partial
     /// observability is enabled.
     pub fn run(&mut self) -> Result<GameResult> {
-        self.ai1.reset();
-        self.ai2.reset();
+        let utt = self.gs.utt().clone();
+        self.ai1.reset_with_utt(&utt);
+        self.ai2.reset_with_utt(&utt);
         self.ai1.pre_game_analysis(&self.gs, 0)?;
         self.ai2.pre_game_analysis(&self.gs, 0)?;
 

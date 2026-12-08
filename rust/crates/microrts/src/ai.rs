@@ -7,9 +7,20 @@ use crate::action::{PlayerAction, PlayerActionGenerator};
 use crate::error::{Error, Result};
 use crate::rng::JavaRandom;
 use crate::state::GameState;
+use crate::units::UnitTypeTable;
+
+pub mod core;
+
+pub use core::{
+    AIWithComputationBudget, ContinuingAI, InterruptibleAI, ParameterSpecification, ParameterType,
+    ParameterValue, PseudoContinuingAI,
+};
 
 pub trait AI {
     fn reset(&mut self);
+    fn reset_with_utt(&mut self, _utt: &UnitTypeTable) {
+        self.reset();
+    }
     fn get_action(&mut self, player: i32, gs: &GameState) -> Result<PlayerAction>;
     fn clone_box(&self) -> Box<dyn AI>;
     fn game_over(&mut self, _winner: i32) -> Result<()> {
@@ -17,6 +28,25 @@ pub trait AI {
     }
     fn pre_game_analysis(&mut self, _gs: &GameState, _milliseconds: i64) -> Result<()> {
         Ok(())
+    }
+    fn pre_game_analysis_with_folder(
+        &mut self,
+        gs: &GameState,
+        milliseconds: i64,
+        _read_write_folder: &str,
+    ) -> Result<()> {
+        self.pre_game_analysis(gs, milliseconds)
+    }
+    fn get_parameters(&self) -> Vec<ParameterSpecification> {
+        Vec::new()
+    }
+    fn statistics_string(&self) -> Option<String> {
+        None
+    }
+    fn print_stats(&self) {
+        if let Some(stats) = self.statistics_string() {
+            println!("{stats}");
+        }
     }
     fn name(&self) -> &'static str;
 }
@@ -159,6 +189,89 @@ impl AI for RandomBiasedAI {
     }
 }
 
+/// `ai.RandomBiasedSingleUnitAI`: picks one ready unit per frame and biases
+/// toward attack/harvest/return actions.
+pub struct RandomBiasedSingleUnitAI {
+    rng: JavaRandom,
+}
+
+impl RandomBiasedSingleUnitAI {
+    pub fn new(seed: i64) -> Self {
+        Self {
+            rng: JavaRandom::new(seed),
+        }
+    }
+}
+
+impl Default for RandomBiasedSingleUnitAI {
+    fn default() -> Self {
+        Self::new(0)
+    }
+}
+
+impl AI for RandomBiasedSingleUnitAI {
+    fn reset(&mut self) {}
+
+    fn get_action(&mut self, player: i32, gs: &GameState) -> Result<PlayerAction> {
+        let pgs = gs.pgs();
+        let mut pa = PlayerAction::new();
+        if !gs.can_execute_any_action(player) {
+            return Ok(pa);
+        }
+        for u in &pgs.units {
+            if let Some(assignment) = gs.get_action_assignment(u) {
+                pa.r.merge(&assignment.action.resource_usage(u, pgs, gs.utt()));
+            }
+        }
+        let ready: Vec<&crate::units::Unit> = pgs
+            .units
+            .iter()
+            .filter(|u| u.player == player && gs.get_action_assignment(u).is_none())
+            .collect();
+        if let Some(unit) = ready.get(self.rng.next_int(ready.len() as i32) as usize) {
+            let actions = gs.get_unit_actions(unit);
+            let none = actions
+                .iter()
+                .find(|a| a.action_type == crate::action::TYPE_NONE)
+                .cloned()
+                .unwrap_or_else(|| crate::action::UnitAction::none(10));
+            let distribution: Vec<f64> = actions
+                .iter()
+                .map(|a| {
+                    if a.action_type == crate::action::TYPE_ATTACK_LOCATION
+                        || a.action_type == crate::action::TYPE_HARVEST
+                        || a.action_type == crate::action::TYPE_RETURN
+                    {
+                        RandomBiasedAI::BIASED_ACTION_WEIGHT
+                    } else {
+                        RandomBiasedAI::REGULAR_ACTION_WEIGHT
+                    }
+                })
+                .collect();
+            let chosen = actions[weighted(&mut self.rng, &distribution)].clone();
+            let ru = chosen.resource_usage(unit, pgs, gs.utt());
+            if ru.consistent_with(pa.resource_usage(), pgs) {
+                pa.r.merge(&ru);
+                pa.add_unit_action((*unit).clone(), chosen);
+            } else {
+                pa.add_unit_action((*unit).clone(), none);
+            }
+        }
+        pa.fill_with_nones(gs, player, 10);
+        Ok(pa)
+    }
+
+    fn clone_box(&self) -> Box<dyn AI> {
+        Box::new(Self {
+            rng: self.rng.clone(),
+        })
+    }
+
+    fn name(&self) -> &'static str {
+        "RandomBiasedSingleUnitAI"
+    }
+}
+
 fn weighted(rng: &mut JavaRandom, distribution: &[f64]) -> usize {
     let total: f64 = distribution.iter().sum();
     if total == 0.0 {
@@ -196,6 +309,9 @@ pub fn make_ai(name: &str, seed: i64) -> Result<Box<dyn AI>> {
         "random" | "ai.RandomAI" | "RandomAI" => Ok(Box::new(RandomAI::new(seed))),
         "biased" | "ai.RandomBiasedAI" | "RandomBiasedAI" => {
             Ok(Box::new(RandomBiasedAI::new(seed)))
+        }
+        "single" | "ai.RandomBiasedSingleUnitAI" | "RandomBiasedSingleUnitAI" => {
+            Ok(Box::new(RandomBiasedSingleUnitAI::new(seed)))
         }
         "passive" | "ai.PassiveAI" | "PassiveAI" => Ok(Box::new(PassiveAI)),
         other => Err(Error::Unsupported(format!("unknown AI '{other}'"))),
