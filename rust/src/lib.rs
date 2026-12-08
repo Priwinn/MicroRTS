@@ -4,13 +4,22 @@
 //! migrated. Coordinates and flattened positions use the original convention:
 //! `position = x + y * width`, with up decreasing `y`.
 
+mod action;
 mod error;
+mod game_state;
 mod physical_game_state;
+mod player_action;
+mod random;
+mod resource_usage;
 mod unit;
 mod unit_type;
 
+pub use action::{Direction, UnitAction};
 pub use error::{EngineError, Result};
+pub use game_state::{GameState, UnitActionAssignment};
 pub use physical_game_state::{PhysicalGameState, TERRAIN_NONE, TERRAIN_WALL};
+pub use player_action::PlayerAction;
+pub use resource_usage::ResourceUsage;
 pub use unit::{Player, Unit};
 pub use unit_type::{
     UnitType, UnitTypeId, UnitTypeTable, MOVE_CONFLICT_RESOLUTION_CANCEL_ALTERNATING,
