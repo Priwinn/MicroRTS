@@ -1,0 +1,9 @@
+[package]
+name = "microrts-core"
+version = "0.1.0"
+edition = "2021"
+description = "Headless Rust core for the MicroRTS environment"
+license = "GPL-3.0-only"
+
+[dependencies]
+roxmltree = "0.21"

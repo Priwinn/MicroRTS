@@ -2,6 +2,7 @@ microrts.jar
 *.*~
 *.class
 /bin/
+/rust/target/
 /.classpath
 /.project
 /.idea
