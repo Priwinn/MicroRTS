@@ -62,6 +62,11 @@ impl JavaRandom {
         let low = self.next_bits(27) as i64;
         ((high + low) as f64) / ((1u64 << 53) as f64)
     }
+
+    /// Equivalent to `Random.nextFloat()`: the top 24 bits divided by 2^24.
+    pub fn next_float(&mut self) -> f32 {
+        self.next_bits(24) as f32 / (1u32 << 24) as f32
+    }
 }
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(0);
