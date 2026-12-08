@@ -336,6 +336,7 @@ pub fn make_ai_with_utt(name: &str, seed: i64, utt: &UnitTypeTable) -> Result<Bo
         WorkerDefense, WorkerRush, WorkerRushPlusPlus,
     };
     use crate::ai::ahtn::AHTNAI;
+    use crate::ai::bots::grojoa3n::{GuidedA3NW, GuidedRojoA3N, Rojo};
     use crate::ai::bots::mayari::Mayari;
     use crate::ai::bots::tiamat::{Tiamat, TiamatConfig};
     use crate::ai::bots::Droplet;
@@ -453,6 +454,11 @@ pub fn make_ai_with_utt(name: &str, seed: i64, utt: &UnitTypeTable) -> Result<Bo
             Ok(Box::new(UCTFirstPlayUrgency::java_default_with_seed(seed)))
         }
         "AHTNAI" | "ai.ahtn.AHTNAI" => Ok(Box::new(AHTNAI::new(utt.clone())?)),
+        "GuidedRojoA3N" | "ai.competition.GRojoA3N.GuidedRojoA3N" => {
+            Ok(Box::new(GuidedRojoA3N::with_seed(utt, seed)))
+        }
+        "Rojo" | "ai.competition.rojobot.Rojo" => Ok(Box::new(Rojo::with_seed(utt, seed))),
+        "GuidedA3NW" | "ai.CMAB.GuidedA3NW" => Ok(Box::new(GuidedA3NW::with_utt_seed(utt, seed))),
         "PuppetNoPlan" | "ai.puppet.PuppetNoPlan" => Ok(Box::new(PuppetNoPlan::new(utt))),
         "PuppetSearchAB" | "ai.puppet.PuppetSearchAB" => Ok(Box::new(PuppetSearchAB::new(utt))),
         "PuppetSearchMCTS" | "ai.puppet.PuppetSearchMCTS" => {

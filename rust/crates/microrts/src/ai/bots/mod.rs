@@ -1,4 +1,9 @@
-//! Third-party competition bots ported into the Rust AI layer.
+//! Competition bots ported from external jars.
+//!
+//! Each bot lives in its own module and keeps bot-specific classes together.
+//! Shared search/script infrastructure that proves useful to more than one bot
+//! should eventually move to a common `ai` module; the per-bot modules document
+//! which pieces are candidates.
 //!
 //! Ported bots:
 //!
@@ -6,18 +11,18 @@
 //! - `mayari` (`mayariBot.mayari`)
 //! - `tiamat` (`ai.competition.tiamat.Tiamat`)
 //! - `droplet` (`GNS.Droplet`)
-//!
-//! The support code for each bot lives in its own submodule so the rest of the
-//! Rust AI tree only needs a registry entry. Bot-local pieces that may be
-//! shared by later bots are documented in `docs/BOTS_PORT_PLAN.md`.
+//! - `grojoa3n` (`ai.competition.GRojoA3N.GuidedRojoA3N`,
+//!   `ai.competition.rojobot.Rojo`, `ai.CMAB.GuidedA3NW`)
 
 pub mod coac;
 pub mod droplet;
+pub mod grojoa3n;
 pub mod mayari;
 pub mod tiamat;
 
 pub use coac::CoacAI;
 pub use droplet::Droplet;
+pub use grojoa3n::{GuidedA3NW, GuidedRojoA3N, Rojo};
 pub use mayari::Mayari;
 pub use tiamat::{
     BasicExpandedConfigurableScript, ScriptsCreator, SssScriptChoiceRandom, Tiamat, TiamatConfig,
