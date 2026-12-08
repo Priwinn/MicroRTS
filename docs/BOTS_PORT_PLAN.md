@@ -121,6 +121,19 @@ RESULT: PASS
 The Java harness classpath includes `lib/bots/*`; MixedBot needs the
 GRojoA3N jar for `ai.CMAB` and asymmetric manager classes.
 
-A follow-up centralization workstream is auditing duplicated configurable
-scripts, SSS/PGS, CMAB and manager classes so MixedBot and the other ports can
-share one implementation without changing behavior.
+A follow-up centralization workstream extracted the shared bot infrastructure:
+
+- `bots/common/manager.rs` — `ManagerClosestEnemy` and manager lookup
+- `bots/common/script.rs` + `behavior.rs` — configurable scripts and behaviors
+- `bots/common/strat.rs` — `AdaptableStratType`/state
+- `bots/common/unit_script.rs` — generic `UnitScriptData<T>`
+- `bots/common/cmab.rs` — asymmetric CMAB node/generator/table entry
+
+MixedBot, Tiamat, Izanagi and GRojoA3N now use the shared modules. Tiamat’s
+port-only `reduced[299]` override, the two defense-radius variants and the two
+CMAB behavior variants are explicit compatibility switches. The SSS/PGS
+controllers remain bot-local because they are genuinely different Java classes,
+as do `ReducedGameState` and GRojoA3N’s chromosome/GP script interpreter.
+
+All 68 bot tests and the full crate suite pass after centralization; the change
+is a net reduction of roughly 2.8k lines.

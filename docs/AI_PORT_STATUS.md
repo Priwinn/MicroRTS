@@ -218,8 +218,11 @@ per-bot tests (`tests/ai_bot_*.rs`). Deterministic bots are compared exactly
 with the jar; randomized/time-budgeted bots are seeded structural and smoke
 checks. `lib/bots/*` is included in the Java equivalence classpath.
 
-See `docs/BOTS_PORT_PLAN.md` for source commits, dependency maps, deviations and
-the bot smoke matrix.
+Shared bot infrastructure (managers, configurable scripts/behaviors,
+adaptable-strategy state, unit-script data and asymmetric CMAB nodes) lives in
+`src/ai/bots/common/`; the SSS/PGS controllers remain bot-local because the Java
+classes are different. See `docs/BOTS_PORT_PLAN.md` for source commits,
+dependency maps, deviations and the bot smoke matrix.
 
 ## Verification
 
