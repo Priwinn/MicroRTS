@@ -112,10 +112,7 @@ $fast = @(
 $knownGaps = @(
     # IDRTMinimax is wall-clock driven in Java and ignores its iteration budget;
     # it needs a Java-side fixed-horizon mode for exact stream comparison.
-    "ai.minimax.RTMiniMax.IDRTMinimax",
-    # PGSAI is exact on 8x8, but the 250-cycle melee multi-unit search still
-    # diverges vs rush opponents around cycle 135. Tracked as a controller gap.
-    "ai.portfolio.portfoliogreedysearch.PGSAI"
+    "ai.minimax.RTMiniMax.IDRTMinimax"
 )
 
 $minimax = @(
