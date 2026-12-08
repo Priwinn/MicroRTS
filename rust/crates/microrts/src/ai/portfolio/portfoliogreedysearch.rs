@@ -14,6 +14,11 @@
 //!   whether a cell currently contains a unit.
 //! - `UnitScriptHarvest` and `UnitScriptAttack` break distance ties by physical
 //!   game-state order because they use a strict `<` comparison.
+//! - The default evaluation is Java's `SimpleSqrtEvaluationFunction3`. Its
+//!   hit-point factor is `Math.sqrt(int hitPoints / int maxHitPoints)`, so a
+//!   damaged unit contributes zero. The shared Rust evaluation divides in
+//!   floating point; PGSAI uses the Java-faithful copy also used by minimax and
+//!   AHTN, otherwise playout scores diverge as soon as a unit is damaged.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -22,7 +27,8 @@ use std::time::Instant;
 
 use crate::action::{ResourceUsage, UnitAction};
 use crate::ai::abstraction::{shared_path_finder, AbstractAction, SharedPathFinder};
-use crate::ai::evaluation::{EvaluationFunction, SimpleSqrtEvaluationFunction};
+use crate::ai::evaluation::EvaluationFunction;
+use crate::ai::minimax::java_evaluation::SimpleSqrtEvaluationFunction3 as JavaEvaluation3;
 use crate::ai::{
     AIWithComputationBudget, ParameterSpecification, ParameterType, ParameterValue, AI,
 };
@@ -547,7 +553,7 @@ impl PGSAI {
             100,
             1,
             1,
-            Arc::new(SimpleSqrtEvaluationFunction::number3()),
+            Arc::new(JavaEvaluation3::new()),
             utt,
             shared_path_finder(AStarPathFinder::default()),
         )
@@ -568,7 +574,7 @@ impl PGSAI {
             lookahead,
             i,
             r,
-            Arc::new(SimpleSqrtEvaluationFunction::number3()),
+            Arc::new(JavaEvaluation3::new()),
             utt.clone(),
             shared_path_finder(AStarPathFinder::default()),
         )

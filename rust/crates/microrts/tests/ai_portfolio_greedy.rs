@@ -207,6 +207,48 @@ fn pgs_matches_the_java_action_and_state_stream() {
 }
 
 #[test]
+fn pgs_melee_cycle_135_matches_java_playout_evaluation() {
+    // Regression for the 250-cycle melee gap: Java's
+    // SimpleSqrtEvaluationFunction3 divides `int` hit points by `int` max hit
+    // points before `sqrt`, so damaged units score zero. The shared Rust
+    // evaluation divides in floating point and, on this state, gives unit
+    // 162's idle script a strictly higher playout score than Java does.
+    // Java PGSAI(20 playouts, lookahead 5, I=1, R=0) vs LightRush then emits
+    // this action hash at cycle 135; with the float-HP evaluation Rust picks
+    // a different script for unit 162 (idle attack at (4,9)).
+    rng::reset_next_unit_id(0);
+    let utt = utt();
+    let map = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../..")
+        .join("maps/melee14x12Mixed18.xml");
+    let pgs = PhysicalGameState::load(map.to_str().unwrap(), &utt).unwrap();
+    let mut gs = GameState::new(pgs, utt.clone());
+    let mut pgs_ai = PGSAI::with_limits(&utt, 20, 5, 1, 0);
+    let mut opponent = microrts::ai::abstraction::LightRush::new(utt.clone());
+    pgs_ai.reset_with_utt(&utt);
+    opponent.reset_with_utt(&utt);
+
+    let mut action_135 = None;
+    while gs.get_time() < 136 {
+        for player in 0..2 {
+            let mut action = if player == 0 {
+                pgs_ai.get_action(player, &gs)
+            } else {
+                opponent.get_action(player, &gs)
+            }
+            .unwrap();
+            if player == 0 && gs.get_time() == 135 {
+                action_135 = Some(action_hash(&action, &utt));
+            }
+            gs.issue_safe(&mut action).unwrap();
+        }
+        gs.cycle().unwrap();
+    }
+
+    assert_eq!(action_135, Some(14649086968950654520));
+}
+
+#[test]
 fn pgs_default_scripts_follow_java_type_lists() {
     let gs = map_state();
     let mut ai = PGSAI::new(utt());
