@@ -4,9 +4,14 @@
 //! action ordering, conflict resolution, IDs and timing quirks are preserved
 //! deliberately. See `docs/MIGRATION_PLAN.md` for the migration contract.
 
+pub mod actions;
+pub mod engine;
 pub mod map;
+pub mod state_io;
 pub mod types;
 
+pub use actions::{PlayerAction, ResourceUsage, UnitAction, TYPE_NONE};
+pub use engine::{GameState, PhysicalGameState, Player, Unit, UnitActionAssignment};
 pub use map::{MapData, PlayerData, UnitData};
 pub use types::{
     Fnv64, JavaRandom, UnitType, UnitTypeTable, CANCEL_ALTERNATING, CANCEL_BOTH,
