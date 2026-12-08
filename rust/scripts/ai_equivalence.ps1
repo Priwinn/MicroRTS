@@ -26,6 +26,15 @@ param(
     [int]$StateInterval = 0,
     [string[]]$Ai = @(),
     [string[]]$Opponents = @(),
+    # AHTN defaults to a wall-clock budget, which cannot be reproduced exactly
+    # across JVMs/native code. Both drivers switch to this fixed playout budget
+    # when it is positive. Use 0 to test the stock wall-clock behavior instead.
+    [int]$AhtnIterations = 100,
+    # Puppet also defaults to wall-clock budgets; fixed leaf counts make its
+    # search deterministic. Use 0 to test the stock time-budget behavior.
+    [int]$PuppetIterations = 1000,
+    [int]$PuppetPlanPlayouts = 1000,
+    [switch]$KeepPlanningUnitIds,
     [switch]$IncludeRandom,
     [switch]$SkipBuild
 )
@@ -188,6 +197,29 @@ $smoke = 0
 $failedCases = @()
 $ErrorActionPreference = "Continue"
 
+$previousAhtnIterations = $env:AI_AHTN_ITERATIONS
+$previousPuppetIterations = $env:AI_PUPPET_ITERATIONS
+$previousPuppetPlanPlayouts = $env:AI_PUPPET_PLAN_PLAYOUTS
+$previousIsolateUnitIds = $env:AI_ISOLATE_UNIT_IDS
+if ($AhtnIterations -gt 0) {
+    $env:AI_AHTN_ITERATIONS = "$AhtnIterations"
+} elseif (Test-Path Env:\AI_AHTN_ITERATIONS) {
+    Remove-Item Env:\AI_AHTN_ITERATIONS
+}
+if ($PuppetIterations -gt 0) {
+    $env:AI_PUPPET_ITERATIONS = "$PuppetIterations"
+    $env:AI_PUPPET_PLAN_PLAYOUTS = "$PuppetPlanPlayouts"
+} else {
+    Remove-Item Env:\AI_PUPPET_ITERATIONS -ErrorAction SilentlyContinue
+    Remove-Item Env:\AI_PUPPET_PLAN_PLAYOUTS -ErrorAction SilentlyContinue
+}
+if ($KeepPlanningUnitIds) {
+    Remove-Item Env:\AI_ISOLATE_UNIT_IDS -ErrorAction SilentlyContinue
+} else {
+    $env:AI_ISOLATE_UNIT_IDS = "1"
+}
+
+try {
 foreach ($map in $mapFiles) {
     foreach ($seed in $Seeds) {
         foreach ($aiName in $Ai) {
@@ -224,6 +256,22 @@ foreach ($map in $mapFiles) {
                     }
                 }
             }
+        }
+    }
+}
+} finally {
+    foreach ($entry in @(
+        @("AI_AHTN_ITERATIONS", $previousAhtnIterations),
+        @("AI_PUPPET_ITERATIONS", $previousPuppetIterations),
+        @("AI_PUPPET_PLAN_PLAYOUTS", $previousPuppetPlanPlayouts),
+        @("AI_ISOLATE_UNIT_IDS", $previousIsolateUnitIds)
+    )) {
+        $name = $entry[0]
+        $value = $entry[1]
+        if ($null -eq $value) {
+            Remove-Item "Env:\$name" -ErrorAction SilentlyContinue
+        } else {
+            Set-Item "Env:\$name" $value
         }
     }
 }

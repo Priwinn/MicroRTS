@@ -1,10 +1,12 @@
 //! Rust side of the AI equivalence harness. Mirrors `rust/tools/java/AiDump.java`.
 
-use microrts::ai::make_ai_with_utt;
+use microrts::ai::ahtn::AHTNAI;
+use microrts::ai::puppet::{PuppetNoPlan, PuppetSearchAB};
+use microrts::ai::{make_ai_with_utt, AI, AIWithComputationBudget};
 use microrts::observation::PartiallyObservableGameState;
+use microrts::rng;
 use microrts::units::UnitTypeTable;
 use microrts::{GameState, PhysicalGameState};
-use microrts::rng;
 
 const FNV_OFFSET: u64 = 0xcbf29ce484222325;
 const FNV_PRIME: u64 = 0x100000001b3;
@@ -95,6 +97,57 @@ fn state_hash(gs: &GameState) -> u64 {
     hash.0
 }
 
+/// Constructs an AI for the harness. AHTN uses a wall-clock budget by default,
+/// which makes its global simulated-unit counter (and therefore the IDs of
+/// newly created units) run-dependent. Setting `AI_AHTN_ITERATIONS` switches
+/// both drivers to a fixed playout budget so the whole search, including unit
+/// allocation, is deterministic and exactly comparable.
+fn make_dump_ai(name: &str, seed: i64, utt: &UnitTypeTable) -> microrts::Result<Box<dyn AI>> {
+    let is_ahtn = name == "AHTNAI" || name == "ai.ahtn.AHTNAI";
+    let iterations = std::env::var("AI_AHTN_ITERATIONS")
+        .ok()
+        .and_then(|value| value.parse::<i32>().ok());
+    if is_ahtn {
+        if let Some(iterations) = iterations {
+            let mut ai = AHTNAI::new(utt.clone())?;
+            ai.set_time_budget(0);
+            ai.set_iterations_budget(iterations);
+            return Ok(Box::new(ai));
+        }
+    }
+
+    let puppet_iterations = std::env::var("AI_PUPPET_ITERATIONS")
+        .ok()
+        .and_then(|value| value.parse::<i32>().ok());
+    match name {
+        "PuppetNoPlan" | "ai.puppet.PuppetNoPlan" => {
+            let mut ai = PuppetNoPlan::new(utt);
+            if let Some(iterations) = puppet_iterations {
+                ai.set_time_budget(-1);
+                ai.set_iterations_budget(iterations);
+            }
+            return Ok(Box::new(ai));
+        }
+        "PuppetSearchAB" | "ai.puppet.PuppetSearchAB" => {
+            let mut ai = PuppetSearchAB::new(utt);
+            if let Some(iterations) = puppet_iterations {
+                ai.set_time_budget(-1);
+                ai.set_iterations_budget(iterations);
+                ai.set_plan_time_budget(-1);
+                if let Some(playouts) = std::env::var("AI_PUPPET_PLAN_PLAYOUTS")
+                    .ok()
+                    .and_then(|value| value.parse::<i32>().ok())
+                {
+                    ai.set_plan_iterations_budget(playouts);
+                }
+            }
+            return Ok(Box::new(ai));
+        }
+        _ => {}
+    }
+    make_ai_with_utt(name, seed, utt)
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.len() < 9 {
@@ -110,7 +163,9 @@ fn main() {
     let state_interval: i32 = args[6].parse().unwrap_or(50).max(1);
     let ai1_name = &args[7];
     let ai2_name = &args[8];
-    let partial = args.get(9).is_some_and(|value| value.parse().unwrap_or(false));
+    let partial = args
+        .get(9)
+        .is_some_and(|value| value.parse().unwrap_or(false));
 
     rng::reset_next_unit_id(0);
     rng::set_all_seeds(seed);
@@ -120,11 +175,11 @@ fn main() {
         std::process::exit(3);
     });
     let mut gs = GameState::new(pgs, utt.clone());
-    let mut ai1 = make_ai_with_utt(ai1_name, seed, &utt).unwrap_or_else(|error| {
+    let mut ai1 = make_dump_ai(ai1_name, seed, &utt).unwrap_or_else(|error| {
         println!("ERROR ai-construction {error}");
         std::process::exit(4);
     });
-    let mut ai2 = make_ai_with_utt(ai2_name, seed + 1000, &utt).unwrap_or_else(|error| {
+    let mut ai2 = make_dump_ai(ai2_name, seed + 1000, &utt).unwrap_or_else(|error| {
         println!("ERROR ai-construction {error}");
         std::process::exit(4);
     });
@@ -143,6 +198,7 @@ fn main() {
     let mut total_actions = 0usize;
     while !gameover && gs.get_time() < cycles {
         for player in 0..2 {
+            let saved_next_id = rng::current_next_unit_id();
             let action = if partial {
                 let view = PartiallyObservableGameState::new(&gs, player);
                 if player == 0 {
@@ -155,6 +211,9 @@ fn main() {
             } else {
                 ai2.get_action(player, &gs)
             };
+            if std::env::var_os("AI_ISOLATE_UNIT_IDS").is_some() {
+                rng::reset_next_unit_id(saved_next_id);
+            }
             let mut action = match action {
                 Ok(action) => action,
                 Err(error) => {
@@ -171,6 +230,12 @@ fn main() {
                 );
             }
             if std::env::var_os("AI_DEBUG").is_some() {
+                println!(
+                    "NEXTID {} {} {}",
+                    gs.get_time(),
+                    player,
+                    rng::current_next_unit_id()
+                );
                 for (unit, unit_action) in &action.actions {
                     println!(
                         "DEBUG {} {} {} {} {} {} {} {}",

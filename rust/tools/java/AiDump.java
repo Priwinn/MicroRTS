@@ -1,5 +1,10 @@
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
+import java.lang.reflect.Method;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.IdentityHashMap;
@@ -8,6 +13,7 @@ import java.util.Random;
 import java.util.Set;
 
 import ai.core.AI;
+import ai.core.AIWithComputationBudget;
 import rts.GameState;
 import rts.PartiallyObservableGameState;
 import rts.PhysicalGameState;
@@ -91,12 +97,116 @@ public final class AiDump {
 
     private static AI makeAI(String name, UnitTypeTable utt) throws Exception {
         Class<?> c = Class.forName(name);
+        if (c.getSimpleName().equals("AHTNAI")) {
+            return makeAhtn(utt);
+        }
         try {
             Constructor<?> ctor = c.getConstructor(UnitTypeTable.class);
-            return (AI) ctor.newInstance(utt);
+            return configurePuppet((AI) ctor.newInstance(utt));
         } catch (NoSuchMethodException ignored) {
             Constructor<?> ctor = c.getConstructor();
-            return (AI) ctor.newInstance();
+            return configurePuppet((AI) ctor.newInstance());
+        }
+    }
+
+    /**
+     * Puppet searches also default to wall-clock budgets. Switch them to a
+     * fixed leaf budget so Java and Rust explore the same number of nodes.
+     */
+    private static AI configurePuppet(AI ai) throws Exception {
+        String value = System.getenv("AI_PUPPET_ITERATIONS");
+        if (value == null || !(ai instanceof AIWithComputationBudget)) {
+            return ai;
+        }
+        AIWithComputationBudget budgeted = (AIWithComputationBudget) ai;
+        // Puppet treats a zero time budget as "expired immediately"; -1
+        // disables the time check.
+        budgeted.setTimeBudget(-1);
+        budgeted.setIterationsBudget(Integer.parseInt(value));
+        try {
+            Method planTime = ai.getClass().getMethod("setPlanTimeBudget", int.class);
+            planTime.invoke(ai, -1);
+        } catch (NoSuchMethodException ignored) {
+            // PuppetNoPlan has no plan budget.
+        }
+        String plan = System.getenv("AI_PUPPET_PLAN_PLAYOUTS");
+        if (plan != null) {
+            try {
+                Method planPlayouts =
+                        ai.getClass().getMethod("setPlanIterationsBudget", int.class);
+                planPlayouts.invoke(ai, Integer.parseInt(plan));
+            } catch (NoSuchMethodException ignored) {
+                // PuppetNoPlan has no plan budget.
+            }
+        }
+        return ai;
+    }
+
+    /**
+     * Java's AHTN tokenizer throws an NPE when a Lisp file ends in whitespace
+     * (`LispTokenizer.nextToken` calls `currentToken.toString()` with a null
+     * buffer). Every shipped domain file ends in a newline, so the stock
+     * AHTNAI constructor cannot load them. Feed it an otherwise identical
+     * temporary copy with the trailing whitespace removed.
+     */
+    private static AI makeAhtn(UnitTypeTable utt) throws Exception {
+        Path source = Paths.get(
+                "data/ahtn/microrts-ahtn-definition-flexible-single-target-portfolio.lisp");
+        String text = new String(Files.readAllBytes(source), StandardCharsets.UTF_8);
+        Path sanitized = Files.createTempFile("microrts-ahtn-domain", ".lisp");
+        sanitized.toFile().deleteOnExit();
+        Files.write(sanitized, text.stripTrailing().getBytes(StandardCharsets.UTF_8));
+
+        Object evaluationFunction = Class
+                .forName("ai.evaluation.SimpleSqrtEvaluationFunction3")
+                .getConstructor()
+                .newInstance();
+        AI playout = (AI) Class.forName("ai.abstraction.WorkerRush")
+                .getConstructor(UnitTypeTable.class)
+                .newInstance(utt);
+        Constructor<?> ctor = Class.forName("ai.ahtn.AHTNAI").getConstructor(
+                String.class,
+                int.class,
+                int.class,
+                int.class,
+                Class.forName("ai.evaluation.EvaluationFunction"),
+                AI.class);
+        AI ai = (AI) ctor.newInstance(
+                sanitized.toString(), 100, -1, 100, evaluationFunction, playout);
+        String iterations = System.getenv("AI_AHTN_ITERATIONS");
+        if (iterations != null) {
+            AIWithComputationBudget budgeted = (AIWithComputationBudget) ai;
+            budgeted.setTimeBudget(0);
+            budgeted.setIterationsBudget(Integer.parseInt(iterations));
+        }
+        return ai;
+    }
+
+    private static Object findField(Object object, String name) throws Exception {
+        for (Class<?> c = object.getClass(); c != null; c = c.getSuperclass()) {
+            try {
+                Field field = c.getDeclaredField(name);
+                field.setAccessible(true);
+                return field.get(object);
+            } catch (NoSuchFieldException ignored) {
+                // Keep walking up the hierarchy.
+            }
+        }
+        return null;
+    }
+
+    private static String puppetChoices(AI ai) {
+        try {
+            Object search = findField(ai, "currentPlan") != null
+                    ? ai : findField(ai, "puppet");
+            if (search == null) return "-";
+            Object plan = findField(search, "currentPlan");
+            if (plan == null) return "-";
+            Method method = plan.getClass().getDeclaredMethod("getChoices");
+            method.setAccessible(true);
+            return String.valueOf(method.invoke(plan));
+        } catch (Exception e) {
+            return "?" + e;
         }
     }
 
@@ -177,6 +287,9 @@ public final class AiDump {
             ai2 = makeAI(ai2Name, utt);
         } catch (Exception e) {
             System.out.println("ERROR ai-construction " + e);
+            if (System.getenv("AI_DEBUG") != null) {
+                e.printStackTrace();
+            }
             System.exit(3);
             return;
         }
@@ -194,7 +307,17 @@ public final class AiDump {
             for (int player = 0; player < 2; player++) {
                 GameState view = gs;
                 if (partial) view = new PartiallyObservableGameState(gs, player);
+                long savedNextId = Unit.next_ID;
                 PlayerAction pa = player == 0 ? ai1.getAction(player, view) : ai2.getAction(player, view);
+                if (System.getenv("AI_ISOLATE_UNIT_IDS") != null) {
+                    // Search AIs create units in simulated states, advancing the
+                    // JVM-global counter by an amount that depends on their
+                    // search. That leaks into the IDs of units produced by the
+                    // real game and makes otherwise identical games diverge.
+                    // Restore it so equivalence compares AI decisions, not the
+                    // implementation's simulation bookkeeping.
+                    Unit.next_ID = savedNextId;
+                }
                 if (pa == null) {
                     System.out.println("ERROR null-action " + gs.getTime() + " " + player);
                     System.exit(4);
@@ -203,6 +326,11 @@ public final class AiDump {
                     System.out.println("ACT " + gs.getTime() + " " + player + " " + Long.toUnsignedString(actionHash(pa, utt)));
                 }
                 if (System.getenv("AI_DEBUG") != null) {
+                    System.out.println("NEXTID " + gs.getTime() + " " + player + " " + Unit.next_ID);
+                    if (ai1.getClass().getSimpleName().startsWith("Puppet")) {
+                        System.out.println("PUPPET_CHOICES " + gs.getTime() + " " + player + " "
+                                + puppetChoices(player == 0 ? ai1 : ai2));
+                    }
                     for (Object object : pa.getActions()) {
                         @SuppressWarnings("unchecked")
                         util.Pair<Unit, UnitAction> pair = (util.Pair<Unit, UnitAction>) object;
