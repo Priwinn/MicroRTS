@@ -339,6 +339,7 @@ pub fn make_ai_with_utt(name: &str, seed: i64, utt: &UnitTypeTable) -> Result<Bo
         TwoPhaseNaiveMCTS, UCTFirstPlayUrgency, UCTUnitActions, MLPSMCTS, UCT,
     };
     use crate::ai::minimax::{IDRTMinimax, RTMinimax, RTMinimaxRandomized, ABCD, IDABCD};
+    use crate::ai::montecarlo::lsi::LSI;
     use crate::ai::montecarlo::MonteCarlo;
     use crate::ai::portfolio::portfoliogreedysearch::PGSAI;
     use crate::ai::portfolio::PortfolioAI;
@@ -422,6 +423,7 @@ pub fn make_ai_with_utt(name: &str, seed: i64, utt: &UnitTypeTable) -> Result<Bo
             Ok(Box::new(PuppetSearchMCTS::new(100)))
         }
         "MonteCarlo" | "ai.montecarlo.MonteCarlo" => Ok(Box::new(MonteCarlo::new(100, 50))),
+        "LSI" | "ai.montecarlo.lsi.LSI" => Ok(Box::new(LSI::with_seed(seed))),
         "PortfolioAI" | "ai.portfolio.PortfolioAI" => {
             Ok(Box::new(PortfolioAI::default_portfolio(utt)))
         }

@@ -1,5 +1,7 @@
 //! Flat Monte Carlo action sampling (`ai.montecarlo`).
 
+pub mod lsi;
+
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
