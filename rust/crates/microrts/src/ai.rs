@@ -12,6 +12,7 @@ use crate::units::UnitTypeTable;
 pub mod abstraction;
 pub mod core;
 pub mod evaluation;
+pub mod mcts;
 pub mod minimax;
 pub mod reward;
 
