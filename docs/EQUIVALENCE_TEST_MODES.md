@@ -137,6 +137,19 @@ port failure. If exact randomized-AI parity is required, the Java reference
 needs an injectable RNG/deterministic mode; that would be a deliberate change to
 the reference, not something the Rust port can infer.
 
+## Console progress
+
+Both differential and AI suites print one line per case:
+
+```text
+[17/252] ai.puppet.PuppetNoPlan vs ai.abstraction.WorkerRush melee14x12Mixed18.xml seed=1 ... PASS (4.2s, elapsed 1m12s, eta 4m08s)
+```
+
+The summary reports total elapsed and average seconds per case. `verify.ps1`
+prints elapsed time for cargo tests, the engine differential and the AI matrix,
+plus the total profile time. Progress lines are emitted before each case, so a
+slow search AI is visible rather than looking like a stalled suite.
+
 ## Sampling and cost controls
 
 `ai_equivalence.ps1` exposes:

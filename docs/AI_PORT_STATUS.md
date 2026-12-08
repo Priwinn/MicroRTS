@@ -49,12 +49,21 @@ Implemented:
 
 Tests: `tests/ai_strategies.rs`.
 
-Remaining abstraction variants: `cRush` (`CRanged_Tactic`, `CRush_V1`,
-`CRush_V2`, `RangedAttack`), partial-observability variants (`POHeavyRush`,
-`POLightRush`, `PORangedRush`, `POWorkerRush`), `WorkerRushPlusPlus`. These are
-thin strategy variants over the implemented action layer.
+Abstraction variants — complete:
 
-## Step 3: Search, planning and evaluation — complete, with documented simplifications
+- `WorkerRushPlusPlus`.
+- `cRush`: `CRush_V1`, `CRush_V2`, `CRanged_Tactic`, `RangedAttack`.
+- Partial observability: `POWorkerRush`, `POLightRush`, `POHeavyRush`,
+  `PORangedRush`.
+- Rushes and defenses now share verbatim Java `RushBase`/`DefenseBase` paths;
+  the earlier configurable approximation was removed.
+- Exact harness matrix: 96/96 for the eight rush/defense controllers
+  (2 maps, 2 seeds, 3 opponents, 250 cycles); 32/32 for PO vs exact rushes in
+  partial mode.
+
+Tests: `tests/ai_abstraction_variants.rs`, `tests/ai_strategies.rs`.
+
+## Step 3: Search, planning and evaluation — complete
 
 ### Evaluation and rewards — commit `e32c106`
 
@@ -65,80 +74,149 @@ thin strategy variants over the implemented action layer.
 
 Tests: `tests/ai_evaluation.rs`.
 
-### Minimax — commit `7e620b1`
+### Minimax — full family
 
-- `RTMinimax` alpha-beta search with Java-style lookahead semantics.
-- Full iterative-deepening/ABCD variants are not yet ported.
+- `RTMinimax`, `RTMiniMaxNode`, `RTMiniMaxRandomizedRootNode`.
+- `IDRTMinimax` and `IDRTMinimaxRandomized` with the explicit iterative-
+  deepening stack.
+- `ABCD`/`ABCDNode` with duration-aware alpha-beta and WorkerRush playouts.
+- `IDABCD` with randomly ordered action generators.
+- Java-compatible integer-HP evaluation; the randomized variant reproduces
+  Java’s unused randomized search path during play.
+- Exact equivalence: `RTMinimax`/`ABCD` 80 cycles; `IDABCD` with a fixed
+  iteration budget; `IDRTMinimax` with a fixed horizon. `IDRTMinimax` default
+  play is wall-clock driven and remains a known-gap comparison.
+- Harness cost bounds: 8x8 only, 60-cycle cap, lookahead 4, ABCD depth 2 /
+  playout 20, IDABCD 50 iterations. Measured Java worst case is 27 ms/action.
 
 Tests: `tests/ai_minimax.rs`.
 
-### MCTS — commit `42faa9b`
+### MCTS — full family
 
-- UCT node/selection/expansion/playout/backpropagation.
-- `NaiveMCTS` wrapper.
-- Budgeted AI interface.
+- `UCT`, `UCTFirstPlayUrgency`, `DownsamplingUCT`, `UCTUnitActions` and their
+  nodes.
+- `NaiveMCTS`, `NaiveMCTSNode`, unit-action tables, `TwoPhaseNaiveMCTS`,
+  `TwoPhaseNaiveMCTSPerNode`.
+- `InformedNaiveMCTS` with informed priors.
+- `BS1`/`BS2`/`BS3` believe-state variants and `AIWithBelieveState`.
+- `MLPSMCTS`/`MLPSNode`.
+- Shared `MCTSNode`, exact `BigUint` joint-action keys and Java long codes.
+- Java quirks preserved: UCT’s budget+1 playout, reversed exploration formulas,
+  Downsampling duplicates, NaiveMCTS clone/strategy loss, MLPS sampling,
+  BS1–BS3 reset/belief bugs.
+- Randomized variants are checked with structural tests and seeded smoke
+  games; Java’s shared unseedable RNG prevents exact action-stream parity.
 
-Tests: `tests/ai_mcts.rs`.
+Tests: `tests/ai_mcts_variants.rs`, `tests/ai_mcts.rs`.
 
-### Portfolio, Monte Carlo, stochastic — commit `b9eb961`
+### Portfolio, Monte Carlo, stochastic
 
 - `PortfolioAI` with cross-play evaluation and deterministic/non-deterministic
   strategy handling.
+- `PGSAI`, `UnitScriptsAI` and the full `UnitScript*` family.
+- `LSI` Monte Carlo search and `Sampling`, including estimator, reuse,
+  generation, evaluation, relaxation, epoch and halving modes.
 - Flat `MonteCarlo` action sampling.
 - `UnitActionProbabilityDistribution`, constant/uniform distributions and the
   distribution-driven AI.
 
-Tests: `tests/ai_search.rs`.
+Tests: `tests/ai_search.rs`, `tests/ai_portfolio_greedy.rs`,
+`tests/ai_montecarlo_lsi.rs`.
 
-### AHTN and Puppet — implemented, with documented simplifications
+### AHTN and Puppet — faithful ports
 
-- **AHTN** (`ai/ahtn.rs`): Lisp tokenizer/parser, terms, variables, bindings,
-  clauses, operators, methods, domain loader, predefined predicates/operators,
-  and a depth-first method-decomposition planner. It loads the shipped
-  `data/ahtn/*.lisp` domains and plans against them. The Java adversarial
-  bounded-depth planner is approximated by deterministic first-success
-  decomposition search rather than alpha-beta over both players.
-- **Puppet** (`ai/puppet.rs`): configurable script trait, single-choice script,
-  basic script, `PuppetNoPlan`, `PuppetSearchAB` (one-ply choice evaluation) and
-  `PuppetSearchMCTS` (UCT-backed). The full Java choice-point tree and
-  transposition/cache tables are not reproduced.
-- **MCTS variants**: `TwoPhaseNaiveMCTS`, `InformedNaiveMCTS`, `BS1/2/3`,
-  `MLPSMCTS`, `DownsamplingUCT`, `UCTUnitActions`, `UCTFirstPlayUrgency` are
-  ported as thin wrappers over the UCT core.
-- **Minimax variants**: `IDRTMinimax`, `ABCD`, `IDABCD`,
-  `RTMinimaxRandomized` are ported as wrappers over `RTMinimax`.
+- **AHTN** (`ai/ahtn.rs`, `ai/ahtn/`): full `ai.ahtn` port, split into
+  `lisp`, `symbol`, `term`, `domain`, `predefined` and `planner` modules.
+  - Lisp tokenizer/parser with line and block comments and one-character
+    pushback.
+  - `Parameter`, `Variable`, `Binding`, `Term`, `Function`, clauses and the
+    stateful first/next-match enumeration.
+  - `HtnOperator`, `HtnMethod`, `MethodDecomposition` with Java object
+    identity, cloning and variable renaming.
+  - All predefined predicates/functions/operators, including A* pathfinding
+    and resource usage.
+  - `AdversarialBoundedDepthPlannerAlphaBeta`: alpha-beta, iterative
+    deepening, playout evaluation, binding trail/restore semantics,
+    `AdversarialChoicePoint`, execution-cycle handling and statistics.
+  - `AHTNAI` with the Java defaults (flexible single-target portfolio domain,
+    100 ms, -1 iterations, 100-cycle playout lookahead,
+    `SimpleSqrtEvaluationFunction3`, `WorkerRush` playout policy).
+  - The planner's cycle-0 max/min operator lists match Java on
+    `basesWorkers8x8`. Under a fixed 100-playout budget the full standard
+    matrix (2 maps, 2 seeds, three opponents) matches Java exactly at 250
+    cycles, including the cycle-190 WorkerRush playout regression.
+  - A Java-faithful integer-HP evaluation is used for playouts
+    (`SimpleSqrtEvaluationFunction3` divides `int` hit points before `sqrt`).
+  - Java quirks reproduced and documented: `can-produce` parameter lookup,
+    `direction` first-match behavior, `!wait` `updatedTermCycle == -1`, binding
+    prepending/rollback semantics, and `next-available-unit` including `?_`.
+  - The reference `LispTokenizer` NPE at EOF was fixed in the Java tree so the
+    stock AHTN AI can load its shipped domains on JDK 21.
+- **Puppet** (`ai/puppet.rs`): full `ai.puppet` port.
+  - `ConfigurableScript`, `Options`, exact mixed-radix choice-combination
+    enumeration, `SingleChoiceConfigurableScript`, `BasicConfigurableScript`.
+  - `PuppetBase`, `Move`/`MoveGenerator`, `PuppetNoPlan`.
+  - `PuppetSearchAB` with the explicit ABCD stack, alpha/beta propagation,
+    transposition/cache tables, iterative deepening, plan updates and
+    statistics.
+  - `PuppetSearchMCTS`/`PuppetMCTSNode` with UCT selection/expansion/update,
+    simulation policies and plans.
+  - `PuppetGameState`, `CacheTable`, `TranspositionTable`, Zobrist hashing.
+  - Java bugs preserved/documented: choice-point position vs enum ordinal,
+    Light default before Worker, inconsistent free-resource definitions,
+    expansion reservations, stale frame budgets, plan setters not recomputing
+    `PLAN`, alpha/beta ordering, broken clones, zero-division statistics.
+  - Deterministic equivalence uses fixed leaf budgets. `PuppetNoPlan` and
+    `PuppetSearchAB` match Java exactly on the full standard matrix (2 maps,
+    2 seeds, three opponents, 250 cycles).
+  - Java `AbstractionLayerAI` keys actions by `Unit` identity and `FloodFill`
+    caches stale distances; both quirks affect Puppet on cloned/melee states
+    and are reproduced locally in `puppet.rs` without changing shared code.
+  - Tests: `tests/ai_puppet.rs` (7 tests, including the two-worker cycle-50
+    regression).
 
-## Step 4: Machine learning — core primitives complete
 
-Commit `1c76a05`.
+## Step 4: Machine learning — complete
 
 - `TrainingInstance`.
-- `FeatureGenerator`, `FeatureGeneratorEmpty`, `FeatureGeneratorSimple`.
-- `DiscreteCPD`.
-- `NaiveBayes` training/prediction, Laplace smoothing and gain ratio.
-- Tests in `tests/ai_machinelearning.rs`.
+- `FeatureGenerator`, `FeatureGeneratorEmpty`, `FeatureGeneratorSimple`,
+  `FeatureGeneratorComplex`.
+- `DiscreteCPD` with XML persistence.
+- `BayesianModel`, `NaiveBayes`, `CalibratedNaiveBayes` with smoothing,
+  calibration, gain-ratio selection and cross-validation.
+- `ActionInterdependenceModel` with action/type interdependence statistics and
+  persistence.
+- `BayesianModelByUnitTypeWithDefaultModel`, `FeatureSelection`.
+- Java quirks preserved and documented: invalid `CalibratedNaiveBayes` closing
+  tag, swapped CPD dimensions, additive training, untrained clone semantics,
+  broken cross-validation reduction, calibration shuffle/index mismatch, and
+  `System.exit` paths surfaced as errors.
+- Tests: `tests/ai_machinelearning.rs`, including Java-golden XML/models.
 
-Remaining ML variants: `FeatureGeneratorComplex`,
-`BayesianModelByUnitTypeWithDefaultModel`, `CalibratedNaiveBayes` calibration
-loop, `ActionInterdependenceModel`, `FeatureSelection` cross-validation, and XML
-model persistence.
+Remaining ML plumbing: `FeatureGenerator.loadTraces`/ARFF helpers, which depend
+on trace/zip infrastructure outside the model family.
 
 ## Verification
 
-- `cargo test --release`: 67 tests pass (46 core/unified + 21 AI tests).
+- `cargo test --release`: all test binaries pass, including the new
+  abstraction, minimax, MCTS, portfolio/LSI and ML suites.
 - `cargo fmt --check`: pass.
 - `cargo clippy --all-targets -- -D warnings`: pass.
-- Core differential suite is inherited unchanged from `unified-core`.
+- Core engine differential: pass (108 standard cases; 1260 full cases).
+- AI equivalence: exact action/state hashes for deterministic families;
+  randomized families are seeded smoke checks.
 
-AHTN, Puppet and the search variants landed in commit `d6399aa`.
+Run `rust/scripts/verify.ps1 -Mode fast|standard|full` for the tiered
+whole-port gates. Per-case progress, elapsed time and ETA are printed.
 
-## Remaining outside step 3
+## Remaining outside the non-DSL scope
 
-Step 3 is complete for the ported controller families. The remaining work is in
-other tranches:
+1. Synthesis/DSL and GUI/socket/JNI/tournament integration (explicitly
+   excluded from these steps).
+2. `FeatureGenerator.loadTraces`/ARFF helpers, which need trace/zip plumbing.
+3. Exact action-stream parity for AIs whose Java reference uses unseedable
+   RNGs, and a fixed-horizon Java mode for default `IDRTMinimax`.
 
-1. `cRush` and partial-observability abstraction variants.
-2. ML model persistence/calibration and the remaining model wrappers.
-3. Exact Java parity for the AHTN adversarial planner and Puppet choice-point
-   tree if bit-level controller behavior is required.
-4. Synthesis/DSL and integration work (explicitly excluded from these steps).
+All non-DSL controller families are ported: abstraction/rush/defense/PO, AHTN,
+Puppet, minimax, MCTS, portfolio/PGS, LSI/Monte Carlo, stochastic and the
+Bayesian ML models.
