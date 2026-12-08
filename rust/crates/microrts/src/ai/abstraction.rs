@@ -4,6 +4,13 @@
 //! of Java's object-identity `HashMap<Unit, AbstractAction>`. The high-level
 //! actions are the same: move, train, build, harvest, attack and idle.
 
+pub mod strategies;
+
+pub use strategies::{
+    HeavyDefense, HeavyRush, LightDefense, LightRush, RangedDefense, RangedRush, RushAI,
+    WorkerDefense, WorkerRush,
+};
+
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -16,10 +23,10 @@ use crate::pathfinding::PathFinder;
 use crate::state::GameState;
 use crate::units::{Unit, UnitTypeId};
 
-pub type SharedPathFinder = Rc<RefCell<dyn PathFinder>>;
+pub type SharedPathFinder = Rc<RefCell<Box<dyn PathFinder>>>;
 
 pub fn shared_path_finder<P: PathFinder + 'static>(finder: P) -> SharedPathFinder {
-    Rc::new(RefCell::new(finder))
+    Rc::new(RefCell::new(Box::new(finder)))
 }
 
 /// High-level action. A `None` target means "use the nearest currently valid
@@ -293,6 +300,13 @@ impl AbstractionLayerAI {
         Self {
             actions: HashMap::new(),
             pf: shared_path_finder(pf),
+        }
+    }
+
+    pub fn from_boxed(pf: Box<dyn PathFinder>) -> Self {
+        Self {
+            actions: HashMap::new(),
+            pf: Rc::new(RefCell::new(pf)),
         }
     }
 

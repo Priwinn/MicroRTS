@@ -14,6 +14,28 @@ use crate::action::{
 use crate::state::GameState;
 use crate::units::Unit;
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PathFinderKind {
+    #[default]
+    AStar,
+    Bfs,
+    Greedy,
+    FloodFill,
+    OldAStar,
+}
+
+impl PathFinderKind {
+    pub fn make(self) -> Box<dyn PathFinder> {
+        match self {
+            PathFinderKind::AStar => Box::new(AStarPathFinder::default()),
+            PathFinderKind::Bfs => Box::new(BfsPathFinder::default()),
+            PathFinderKind::Greedy => Box::new(GreedyPathFinder),
+            PathFinderKind::FloodFill => Box::new(FloodFillPathFinder::default()),
+            PathFinderKind::OldAStar => Box::new(OldAStarPathFinder::default()),
+        }
+    }
+}
+
 pub trait PathFinder {
     fn find_path_to_position_in_range(
         &mut self,

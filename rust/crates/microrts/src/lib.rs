@@ -22,7 +22,7 @@ pub use error::{Error, Result};
 pub use game::{Game, GameResult, GameSettings};
 pub use pathfinding::{
     AStarPathFinder, BfsPathFinder, FloodFillPathFinder, GreedyPathFinder, OldAStarPathFinder,
-    PathFinder,
+    PathFinder, PathFinderKind,
 };
 pub use pgs::PhysicalGameState;
 pub use state::{GameState, UnitActionAssignment};
