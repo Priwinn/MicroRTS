@@ -693,6 +693,11 @@ fn all_variants_return_legal_actions_and_are_seed_reproducible() {
     for ai in &mut ais {
         let action = ai.get_action(0, &gs).unwrap();
         action_is_legal(&gs, 0, &action);
+
+        let mut clone = ai.clone_box();
+        assert_eq!(clone.name(), ai.name());
+        let cloned_action = clone.get_action(0, &gs).unwrap();
+        action_is_legal(&gs, 0, &cloned_action);
     }
 
     let mut bs1 = BS1_NaiveMCTS::new(1);
@@ -703,6 +708,12 @@ fn all_variants_return_legal_actions_and_are_seed_reproducible() {
         ai.pre_game_analysis(&gs, 0).unwrap();
         let action = ai.get_action(0, &po).unwrap();
         action_is_legal(&po.state, 0, &action);
+
+        let mut clone = ai.clone_box();
+        assert_eq!(clone.name(), ai.name());
+        clone.pre_game_analysis(&gs, 0).unwrap();
+        let cloned_action = clone.get_action(0, &po).unwrap();
+        action_is_legal(&po.state, 0, &cloned_action);
     }
     let make_naive = || {
         NaiveMCTS::with_parameters(
@@ -763,19 +774,24 @@ fn smoke_headless_matches_with_mcts_controllers() {
     assert!(result.gameover || result.time <= 40);
     assert!((-1..=1).contains(&result.winner));
 
-    // A partial-observability game exercises belief-state updates over frames.
-    let bs2 = BS2_NaiveMCTS::new(1);
-    let settings = GameSettings {
-        map: map_path(),
-        max_cycles: 30,
-        partially_observable: true,
-        ..GameSettings::default()
-    };
-    let mut game =
-        Game::with_ais(settings, Box::new(bs2), Box::new(microrts::ai::PassiveAI)).unwrap();
-    let result = game.run().unwrap();
-    assert!(result.gameover || result.time <= 30);
-    assert!((-1..=1).contains(&result.winner));
+    // Partial-observability games exercise belief-state updates over frames.
+    let belief_ais: Vec<Box<dyn AI>> = vec![
+        Box::new(BS1_NaiveMCTS::new(1)),
+        Box::new(BS2_NaiveMCTS::new(1)),
+        Box::new(BS3_NaiveMCTS::new(1)),
+    ];
+    for bs in belief_ais {
+        let settings = GameSettings {
+            map: map_path(),
+            max_cycles: 30,
+            partially_observable: true,
+            ..GameSettings::default()
+        };
+        let mut game = Game::with_ais(settings, bs, Box::new(microrts::ai::PassiveAI)).unwrap();
+        let result = game.run().unwrap();
+        assert!(result.gameover || result.time <= 30);
+        assert!((-1..=1).contains(&result.winner));
+    }
 }
 
 #[test]
