@@ -125,7 +125,7 @@ model persistence.
 
 ## Verification
 
-- `cargo test --release`: 70 tests pass (46 core/unified + 24 AI tests).
+- `cargo test --release`: 67 tests pass (46 core/unified + 21 AI tests).
 - `cargo fmt --check`: pass.
 - `cargo clippy --all-targets -- -D warnings`: pass.
 - Core differential suite is inherited unchanged from `unified-core`.
