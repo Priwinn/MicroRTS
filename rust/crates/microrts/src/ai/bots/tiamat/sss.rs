@@ -12,6 +12,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use crate::ai::abstraction::{shared_path_finder, POLightRush};
+use crate::ai::bots::common::unit_script::UnitScriptData as SharedUnitScriptData;
 use crate::ai::core::InterruptibleAI;
 use crate::ai::evaluation::{EvaluationFunction, SimpleSqrtEvaluationFunction};
 use crate::ai::{
@@ -24,7 +25,15 @@ use crate::state::GameState;
 use crate::units::{Unit, UnitTypeTable};
 use crate::PlayerAction;
 
-use super::adaptable::AdaptableStratType;
+use super::adaptable::{self, AdaptableStratType};
+
+/// `ai.asymmetric.common.UnitScriptData` specialised to Tiamat scripts.
+type UnitScriptData = SharedUnitScriptData<PortfolioScript>;
+
+/// Java's `UnitScriptData.getAIUnit(u).toString()` cache key.
+fn ai_key(data: &UnitScriptData, slot: u64) -> Option<&str> {
+    data.get_ai_unit(slot).map(|script| script.key.as_str())
+}
 
 /// A portfolio entry.  The key is the Java `AI.toString()` string used by
 /// `SSSmRTSScriptChoiceRandom`'s cache; the AI is shared through
@@ -60,75 +69,6 @@ impl DefaultScript {
             DefaultScript::Standalone(ai) => ai.clone_box(),
             DefaultScript::Shared(script) => script.borrow().clone_ai(),
         }
-    }
-}
-
-/// `ai.asymmetric.common.UnitScriptData`.
-struct UnitScriptData {
-    #[allow(dead_code)]
-    player_for_this_computation: i32,
-    unit_scripts: Vec<(u64, PortfolioScript)>,
-    seed: Option<PortfolioScript>,
-}
-
-impl UnitScriptData {
-    fn new(player: i32) -> Self {
-        UnitScriptData {
-            player_for_this_computation: player,
-            unit_scripts: Vec::new(),
-            seed: None,
-        }
-    }
-
-    fn set_seed_units(&mut self, script: &PortfolioScript) {
-        self.seed = Some(script.clone());
-    }
-
-    fn reset(&mut self) {
-        self.unit_scripts.clear();
-        if let Some(seed) = &self.seed {
-            self.seed = Some(seed.clone());
-        }
-    }
-
-    fn set_unit_script(&mut self, unit: &Unit, script: &PortfolioScript) {
-        let clone = script.clone();
-        if let Some(existing) = self
-            .unit_scripts
-            .iter_mut()
-            .find(|(slot, _)| *slot == unit.slot)
-        {
-            existing.1 = clone;
-        } else {
-            self.unit_scripts.push((unit.slot, clone));
-        }
-    }
-
-    fn get_units(&self) -> Vec<u64> {
-        self.unit_scripts.iter().map(|(slot, _)| *slot).collect()
-    }
-
-    fn get_ai_key(&self, slot: u64) -> Option<&str> {
-        if let Some((_, script)) = self
-            .unit_scripts
-            .iter()
-            .find(|(unit_slot, _)| *unit_slot == slot)
-        {
-            return Some(script.key.as_str());
-        }
-        self.seed.as_ref().map(|script| script.key.as_str())
-    }
-
-    #[allow(dead_code)]
-    fn get_ai_unit(&self, slot: u64) -> Option<&PortfolioScript> {
-        if let Some((_, script)) = self
-            .unit_scripts
-            .iter()
-            .find(|(unit_slot, _)| *unit_slot == slot)
-        {
-            return Some(script);
-        }
-        self.seed.as_ref()
     }
 }
 
@@ -278,7 +218,7 @@ impl SssScriptChoiceRandom {
         let mut current_script_data = UnitScriptData::new(self.player_for_this_computation);
         {
             let seed = self.scripts[seed_player].borrow();
-            current_script_data.set_seed_units(&seed);
+            current_script_data.set_seed_units(seed.clone());
             self.set_all_scripts(
                 self.player_for_this_computation,
                 &mut current_script_data,
@@ -297,9 +237,9 @@ impl SssScriptChoiceRandom {
             &seed_enemy_script,
         )?;
         if finished {
-            AdaptableStratType::increase(self.time_playout, self.time_budget, self.scripts.len());
+            adaptable::increase(self.time_playout, self.time_budget, self.scripts.len());
         } else {
-            AdaptableStratType::decrease(self.number_types);
+            adaptable::decrease(self.number_types);
         }
 
         self.get_final_action(&gs, &current_script_data)
@@ -393,7 +333,7 @@ impl SssScriptChoiceRandom {
         current_script_data.reset();
         for unit in gs.get_units() {
             if unit.player == player {
-                current_script_data.set_unit_script(unit, seed_player);
+                current_script_data.set_unit_script(unit.slot, seed_player.clone());
             }
         }
     }
@@ -411,7 +351,7 @@ impl SssScriptChoiceRandom {
             if unit.player != player {
                 continue;
             }
-            let strat_type = AdaptableStratType::new(unit, gs);
+            let strat_type = adaptable::classify(unit, gs);
             if let Some((_, units)) = groups
                 .iter_mut()
                 .find(|(existing, _)| *existing == strat_type)
@@ -436,7 +376,7 @@ impl SssScriptChoiceRandom {
                     {
                         let script = script.borrow();
                         for unit in units {
-                            current_script_data.set_unit_script(unit, &script);
+                            current_script_data.set_unit_script(unit.slot, script.clone());
                         }
                     }
 
@@ -459,7 +399,7 @@ impl SssScriptChoiceRandom {
                 let script = Rc::clone(&self.scripts[best]);
                 let script = script.borrow();
                 for unit in units {
-                    current_script_data.set_unit_script(unit, &script);
+                    current_script_data.set_unit_script(unit.slot, script.clone());
                 }
 
                 if (self.start_time.elapsed().as_millis() as i64) > self.time_budget as i64 {
@@ -514,9 +454,8 @@ impl SssScriptChoiceRandom {
         }
 
         let mut player_action = PlayerAction::new();
-        for slot in current_script_data.get_units() {
-            let key = current_script_data
-                .get_ai_key(slot)
+        for slot in current_script_data.units() {
+            let key = ai_key(&current_script_data, slot)
                 .ok_or_else(|| Error::Invalid("Tiamat SSS: unit has no script".to_string()))?;
             let script_action = actions.get(key).ok_or_else(|| {
                 Error::Invalid(format!("Tiamat SSS: no cached action for script {key}"))
@@ -542,7 +481,7 @@ impl SssScriptChoiceRandom {
             if unit.player != player {
                 continue;
             }
-            let Some(key) = unit_script_player.get_ai_key(unit.slot) else {
+            let Some(key) = ai_key(unit_script_player, unit.slot) else {
                 continue;
             };
             let Some(script_action) = self.cache.get(key) else {

@@ -33,7 +33,6 @@
 //!   insertion (physical-game-state) order so decisions are reproducible.
 
 mod adaptable;
-mod behavior;
 mod parameters;
 mod script;
 mod scripts;
@@ -352,5 +351,5 @@ fn decode_scripts(encoded: &str) -> Result<Vec<usize>> {
 
 /// Testing hook for the JVM-global `AdaptableStratType` statics.
 pub fn reset_adaptable_strat_type_state() {
-    adaptable::AdaptableStratType::reset_state_for_tests();
+    adaptable::reset_state_for_tests();
 }

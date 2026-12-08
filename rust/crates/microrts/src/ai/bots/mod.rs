@@ -1,9 +1,11 @@
 //! Competition bots ported from external jars.
 //!
 //! Each bot lives in its own module and keeps bot-specific classes together.
-//! Shared search/script infrastructure that proves useful to more than one bot
-//! should eventually move to a common `ai` module; the per-bot modules document
-//! which pieces are candidates.
+//! Infrastructure that is literally the same upstream code under different
+//! package names (the configurable-script stack, `ManagerClosestEnemy`,
+//! `UnitScriptData`, `AdaptableStratType` and the asymmetric CMAB
+//! node/generator) lives in [`common`](crate::ai::bots::common); the per-bot
+//! modules document the small behavioral differences they preserve.
 //!
 //! Ported bots:
 //!
@@ -18,6 +20,7 @@
 //! - `mixedbot` (`ai.JZ.MixedBot`)
 
 pub mod coac;
+pub mod common;
 pub mod droplet;
 pub mod grojoa3n;
 pub mod izanagi;
