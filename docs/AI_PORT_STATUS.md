@@ -113,7 +113,9 @@ Tests: `tests/ai_mcts_variants.rs`, `tests/ai_mcts.rs`.
 
 - `PortfolioAI` with cross-play evaluation and deterministic/non-deterministic
   strategy handling.
-- `PGSAI`, `UnitScriptsAI` and the full `UnitScript*` family.
+- `PGSAI`, `UnitScriptsAI` and the full `UnitScript*` family. Exact with fixed
+  iterations/lookahead on 8x8; the 250-cycle melee multi-unit search still
+  diverges vs rush opponents around cycle 135 and is tracked as a known gap.
 - `LSI` Monte Carlo search and `Sampling`, including estimator, reuse,
   generation, evaluation, relaxation, epoch and halving modes.
 - Flat `MonteCarlo` action sampling.

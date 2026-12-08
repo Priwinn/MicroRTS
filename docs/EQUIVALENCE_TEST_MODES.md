@@ -106,10 +106,10 @@ Representative fast-mode families:
 | Puppet search | `ai.puppet.PuppetNoPlan` |
 
 Standard mode adds the other rush/defense families, `PuppetSearchAB`,
-`RTMinimax`, `IDRTMinimax`, `ABCD` and `IDABCD`. The four minimax controllers
-are still simplified wrappers; their mismatches are reported as
-`known_gap_differences` and do not fail the profile. Use `-Strict` to treat
-them as failures when checking whether a wrapper has been finished.
+`RTMinimax`, `IDRTMinimax`, `ABCD` and `IDABCD`. Known controller gaps (default
+`IDRTMinimax` wall-clock play, and PGSAI's 250-cycle melee search) are reported
+as `known_gap_differences` and do not fail the profile. Use `-Strict` to treat
+them as failures when checking whether a controller has been finished.
 
 Full mode adds the randomized families (`RandomBiasedAI`, MCTS, portfolio,
 Monte Carlo, stochastic, MCTS-backed puppet). They are seeded through Java
