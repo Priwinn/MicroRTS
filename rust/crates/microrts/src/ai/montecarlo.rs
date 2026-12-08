@@ -87,8 +87,7 @@ impl MonteCarlo {
         let mut scores = vec![0.0f64; candidates.len()];
         let mut visits = vec![0u32; candidates.len()];
         let iterations = self.iterations.max(1);
-        let mut performed = 0;
-        for _ in 0..iterations {
+        for performed in 0..iterations {
             if self.time_budget_ms >= 0
                 && started.elapsed() >= Duration::from_millis(self.time_budget_ms as u64)
             {
@@ -100,7 +99,6 @@ impl MonteCarlo {
             let score = self.simulate(next);
             scores[index] += score as f64;
             visits[index] += 1;
-            performed += 1;
         }
         let best = scores
             .iter()

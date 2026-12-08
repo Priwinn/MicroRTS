@@ -162,10 +162,8 @@ impl UCT {
                         }
                     }
                 }
-                if !issued {
-                    if state.cycle().is_err() {
-                        break;
-                    }
+                if !issued && state.cycle().is_err() {
+                    break;
                 }
             }
             depth += 1;
