@@ -1,0 +1,1718 @@
+//! Port of the `mayariBot` controller (`mayariBot.mayari`, version 2.0).
+//!
+//! The Java original is a third-party jar for the microRTS competition. It is a
+//! hand-written rule controller with a flood-fill path planner, an explicit
+//! barracks/heavy production plan, a persistent harvester memory, and several
+//! unusual details that this port preserves deliberately:
+//!
+//! * `_pa`'s `ResourceUsage` is never updated (`PlayerAction.addUnitAction`
+//!   does not merge it), so `fullResourceUse()`'s merge of `_pa` is a no-op.
+//! * `fullResourceUse()` creates a throw-away `Unit` for every locked position
+//!   in `_locationsTaken`. Those constructions advance the JVM-global
+//!   `Unit.next_ID`, so they are reproduced here by advancing the Rust unit-ID
+//!   counter; otherwise produced unit IDs (and state hashes) diverge from Java.
+//! * `tryMoveAway` validates the move against the *pursuer* (`b`), not the
+//!   moving unit (`a`).
+//! * `(int) 1.2*ePower` in `overPowering()` casts 1.2 to 1 before the
+//!   multiplication.
+//! * `soonInAttackRange`/`inAttackRange` compare Euclidean distance against
+//!   `attackRange` without squaring it.
+//! * `bestBuildWorkerDir` tests `posFree(neighbour, dir)`, applying the
+//!   direction twice.
+//! * The `_dirs` list is ordered up, down, left, right (not the direction
+//!   constant order).
+//! * `buildBracks` keeps the first maximum on ties, and removes only the
+//!   selected list element (duplicate positions from overlapping base ranges
+//!   remain in the candidate list).
+//!
+//! One Java behavior is not reproducible: `tryMoveAway` and `moveInDirection`
+//! call `Collections.shuffle` with a freshly time-seeded `Random`, so their
+//! direction choice changes from run to run. The Rust port performs the same
+//! Fisher-Yates shuffle with a fixed seed (`JavaRandom(0)`), which keeps the
+//! controller deterministic. On maps/games that never reach those two methods
+//! the port matches the Java stream exactly; on the maps used by the tests
+//! (basesWorkers8x8 and basesWorkers16x16) neither method is called.
+//!
+//! Reference source: <https://github.com/barvazkrav/mayariBot>, commit
+//! `df5de837032e251323d11a2113d2e0179f83fe90`. The local
+//! `lib/bots/mayariBot.jar` was treated as authoritative.
+
+use std::collections::HashMap;
+use std::time::Instant;
+
+use crate::action::{
+    ResourceUsage, UnitAction, DIRECTION_DOWN, DIRECTION_LEFT, DIRECTION_RIGHT, DIRECTION_UP,
+    TYPE_ATTACK_LOCATION, TYPE_HARVEST, TYPE_MOVE, TYPE_PRODUCE, TYPE_RETURN,
+};
+use crate::ai::{ParameterSpecification, AI};
+use crate::error::Result;
+use crate::pathfinding::{AStarPathFinder, PathFinder};
+use crate::pgs::{TERRAIN_NONE, TERRAIN_WALL};
+use crate::rng::{self, JavaRandom};
+use crate::state::GameState;
+use crate::units::{Unit, UnitTypeId, UnitTypeTable};
+use crate::PlayerAction;
+
+const NO_DIRECTION: i32 = 100;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Pos {
+    x: i32,
+    y: i32,
+}
+
+impl Pos {
+    fn new(x: i32, y: i32) -> Self {
+        Self { x, y }
+    }
+}
+
+/// `mayariBot.mayari`.
+pub struct Mayari {
+    utt: UnitTypeTable,
+    astar: AStarPathFinder,
+    mem_harvesters: Vec<u64>,
+    worker_type: UnitTypeId,
+    base_type: UnitTypeId,
+    barracks_type: UnitTypeId,
+    heavy_type: UnitTypeId,
+    ranged_type: UnitTypeId,
+    light_type: Option<UnitTypeId>,
+}
+
+impl Mayari {
+    pub fn new(utt: UnitTypeTable) -> Self {
+        let worker_type = utt.index_of_name("Worker").unwrap_or(0);
+        let base_type = utt.index_of_name("Base").unwrap_or(0);
+        let barracks_type = utt.index_of_name("Barracks").unwrap_or(0);
+        let heavy_type = utt.index_of_name("Heavy").unwrap_or(0);
+        let ranged_type = utt.index_of_name("Ranged").unwrap_or(0);
+        let light_type = utt.index_of_name("Light");
+        Self {
+            utt,
+            astar: AStarPathFinder::default(),
+            mem_harvesters: Vec::new(),
+            worker_type,
+            base_type,
+            barracks_type,
+            heavy_type,
+            ranged_type,
+            light_type,
+        }
+    }
+
+    fn start_turn<'a>(&'a mut self, player: i32, gs: &'a GameState) -> Turn<'a> {
+        Turn {
+            utt: &self.utt,
+            gs,
+            astar: &mut self.astar,
+            mem_harvesters: &mut self.mem_harvesters,
+            worker_type: self.worker_type,
+            base_type: self.base_type,
+            barracks_type: self.barracks_type,
+            heavy_type: self.heavy_type,
+            ranged_type: self.ranged_type,
+            light_type: self.light_type,
+            player,
+            enemy_player: if player == 0 { 1 } else { 0 },
+            player_resources: 0,
+            enemy_resources: 0,
+            pa: PlayerAction::new(),
+            dirs: vec![
+                DIRECTION_UP,
+                DIRECTION_DOWN,
+                DIRECTION_LEFT,
+                DIRECTION_RIGHT,
+            ],
+            locations_taken: Vec::new(),
+            resources_used: 0,
+            future_barracks: Vec::new(),
+            future_heavies: 0,
+            enemy_future_heavy: 0,
+            resources: Vec::new(),
+            bases: Vec::new(),
+            barracks: Vec::new(),
+            workers: Vec::new(),
+            heavies: Vec::new(),
+            archers: Vec::new(),
+            lights: Vec::new(),
+            ally_units: Vec::new(),
+            ally_combat: Vec::new(),
+            enemy_bases: Vec::new(),
+            enemy_barracks: Vec::new(),
+            enemy_workers: Vec::new(),
+            enemy_heavies: Vec::new(),
+            enemy_archers: Vec::new(),
+            enemy_lights: Vec::new(),
+            enemies: Vec::new(),
+            enemies_combat: Vec::new(),
+            all: Vec::new(),
+            new_dmgs: HashMap::new(),
+            start_cycle_milli: None,
+            latest_ts_milli: None,
+        }
+    }
+}
+
+impl AI for Mayari {
+    fn reset(&mut self) {
+        self.mem_harvesters = Vec::new();
+        self.astar = AStarPathFinder::default();
+    }
+
+    fn get_action(&mut self, player: i32, gs: &GameState) -> Result<PlayerAction> {
+        let mut turn = self.start_turn(player, gs);
+        Ok(turn.run())
+    }
+
+    fn clone_box(&self) -> Box<dyn AI> {
+        // Java's clone() returns `new mayari(_utt)`: no harvester memory and a
+        // fresh A* instance.
+        Box::new(Mayari::new(self.utt.clone()))
+    }
+
+    fn name(&self) -> &'static str {
+        "mayari"
+    }
+
+    fn get_parameters(&self) -> Vec<ParameterSpecification> {
+        Vec::new()
+    }
+}
+
+struct Turn<'a> {
+    utt: &'a UnitTypeTable,
+    gs: &'a GameState,
+    astar: &'a mut AStarPathFinder,
+    mem_harvesters: &'a mut Vec<u64>,
+    worker_type: UnitTypeId,
+    base_type: UnitTypeId,
+    barracks_type: UnitTypeId,
+    heavy_type: UnitTypeId,
+    ranged_type: UnitTypeId,
+    light_type: Option<UnitTypeId>,
+    player: i32,
+    enemy_player: i32,
+    player_resources: i32,
+    enemy_resources: i32,
+    pa: PlayerAction,
+    dirs: Vec<i32>,
+    locations_taken: Vec<i32>,
+    resources_used: i32,
+    future_barracks: Vec<Pos>,
+    future_heavies: i32,
+    enemy_future_heavy: i32,
+    resources: Vec<Unit>,
+    bases: Vec<Unit>,
+    barracks: Vec<Unit>,
+    workers: Vec<Unit>,
+    heavies: Vec<Unit>,
+    archers: Vec<Unit>,
+    lights: Vec<Unit>,
+    ally_units: Vec<Unit>,
+    ally_combat: Vec<Unit>,
+    enemy_bases: Vec<Unit>,
+    enemy_barracks: Vec<Unit>,
+    enemy_workers: Vec<Unit>,
+    enemy_heavies: Vec<Unit>,
+    enemy_archers: Vec<Unit>,
+    enemy_lights: Vec<Unit>,
+    enemies: Vec<Unit>,
+    enemies_combat: Vec<Unit>,
+    all: Vec<Unit>,
+    new_dmgs: HashMap<u64, i32>,
+    start_cycle_milli: Option<Instant>,
+    latest_ts_milli: Option<Instant>,
+}
+
+impl Turn<'_> {
+    fn run(&mut self) -> PlayerAction {
+        self.player_resources = self
+            .gs
+            .get_player(self.player)
+            .map(|p| p.resources)
+            .unwrap_or(0);
+        self.enemy_resources = self
+            .gs
+            .get_player(self.enemy_player)
+            .map(|p| p.resources)
+            .unwrap_or(0);
+        self.pa = PlayerAction::new();
+
+        self.init();
+
+        self.attack_nearby_all();
+
+        self.build_bracks();
+        self.build_base();
+        self.barracks_action();
+        self.bases_action();
+
+        self.worker_action();
+
+        let workers = self.workers.clone();
+        if self.should_workers_attack() {
+            self.go_combat(&workers, 35);
+        } else {
+            self.free_blocks(&workers);
+        }
+
+        let heavies = self.heavies.clone();
+        self.go_combat(&heavies, 30);
+        let archers = self.archers.clone();
+        self.go_combat(&archers, 15);
+        let lights = self.lights.clone();
+        self.go_combat(&lights, 5);
+
+        let mut pa = std::mem::take(&mut self.pa);
+        pa.fill_with_nones(self.gs, self.player, 1);
+        pa
+    }
+
+    // ------------------------------------------------------------------
+    // Unit type helpers
+    // ------------------------------------------------------------------
+
+    fn type_of(&self, unit: &Unit) -> &crate::units::UnitType {
+        &self.utt.unit_types[unit.type_id]
+    }
+
+    fn cost(&self, type_id: UnitTypeId) -> i32 {
+        self.utt
+            .unit_types
+            .get(type_id)
+            .map(|t| t.cost)
+            .unwrap_or(0)
+    }
+
+    fn max_hit_points(&self, unit: &Unit) -> i32 {
+        self.type_of(unit).hp
+    }
+
+    fn max_damage(&self, unit: &Unit) -> i32 {
+        self.type_of(unit).max_damage
+    }
+
+    fn attack_range(&self, unit: &Unit) -> i32 {
+        self.type_of(unit).attack_range
+    }
+
+    fn attack_time(&self, unit: &Unit) -> i32 {
+        self.type_of(unit).attack_time
+    }
+
+    fn produce_time(&self, type_id: UnitTypeId) -> i32 {
+        self.utt
+            .unit_types
+            .get(type_id)
+            .map(|t| t.produce_time)
+            .unwrap_or(0)
+    }
+
+    fn move_time(&self, type_id: UnitTypeId) -> i32 {
+        self.utt
+            .unit_types
+            .get(type_id)
+            .map(|t| t.move_time)
+            .unwrap_or(0)
+    }
+
+    // ------------------------------------------------------------------
+    // Geometry and unit predicates
+    // ------------------------------------------------------------------
+
+    fn to_pos(&self, unit: &Unit) -> Pos {
+        Pos::new(unit.x, unit.y)
+    }
+
+    fn to_positions(&self, units: &[Unit]) -> Vec<Pos> {
+        units.iter().map(|u| self.to_pos(u)).collect()
+    }
+
+    fn out_of_bound(&self, p: Pos) -> bool {
+        let pgs = self.gs.pgs();
+        p.x < 0 || p.y < 0 || p.x >= pgs.width() || p.y >= pgs.height()
+    }
+
+    fn future_pos_xy(&self, x: i32, y: i32, direction: i32) -> Pos {
+        let pgs = self.gs.pgs();
+        let mut nx = x;
+        let mut ny = y;
+        match direction {
+            DIRECTION_DOWN => ny = (ny + 1).min(pgs.height() - 1),
+            DIRECTION_UP => ny = (ny - 1).max(0),
+            DIRECTION_RIGHT => nx = (nx + 1).min(pgs.width() - 1),
+            DIRECTION_LEFT => nx = (nx - 1).max(0),
+            _ => {}
+        }
+        Pos::new(nx, ny)
+    }
+
+    fn future_pos_unit(&self, unit: &Unit) -> Pos {
+        if let Some(assignment) = self.gs.get_action_assignment(unit) {
+            if assignment.action.action_type == TYPE_MOVE {
+                return self.future_pos_xy(unit.x, unit.y, assignment.action.parameter);
+            }
+        }
+        self.to_pos(unit)
+    }
+
+    fn is_enemy_unit(&self, unit: &Unit) -> bool {
+        unit.player >= 0 && unit.player != self.player
+    }
+
+    fn distance(&self, a: Pos, b: Pos) -> i32 {
+        (a.x - b.x).abs() + (a.y - b.y).abs()
+    }
+
+    fn square_dist(&self, a: Pos, b: Pos) -> f64 {
+        let dx = a.x - b.x;
+        let dy = a.y - b.y;
+        (((dx * dx) + (dy * dy)) as f64).sqrt()
+    }
+
+    fn to_dir(&self, src: Pos, dst: Pos) -> i32 {
+        let dx = dst.x - src.x;
+        let dy = dst.y - src.y;
+        let dir_x = if dx > 0 {
+            DIRECTION_RIGHT
+        } else {
+            DIRECTION_LEFT
+        };
+        let dir_y = if dy > 0 { DIRECTION_DOWN } else { DIRECTION_UP };
+        if dx.abs() > dy.abs() {
+            dir_x
+        } else {
+            dir_y
+        }
+    }
+
+    fn all_pos_dist(&self, src: Pos, dist: i32) -> Vec<Pos> {
+        let mut positions = Vec::new();
+        for x in -dist..=dist {
+            let y = dist - x.abs();
+            positions.push(Pos::new(src.x + x, src.y + y));
+            if y != 0 {
+                positions.push(Pos::new(src.x + x, src.y - y));
+            }
+        }
+        positions
+    }
+
+    fn all_pos_range(&self, src: Pos, range: i32) -> Vec<Pos> {
+        let mut positions = Vec::new();
+        for r in 0..=range {
+            positions.extend(self.all_pos_dist(src, r));
+        }
+        positions
+    }
+
+    fn closest(&self, src: Pos, units: &[Unit]) -> Option<Unit> {
+        let mut best: Option<Unit> = None;
+        let mut best_distance = i32::MAX;
+        for unit in units {
+            let distance = self.distance(src, self.to_pos(unit));
+            if distance < best_distance {
+                best_distance = distance;
+                best = Some(unit.clone());
+            }
+        }
+        best
+    }
+
+    fn min_distance(&self, p: Pos, poses: &[Pos]) -> i32 {
+        let mut min_distance = i32::MAX;
+        for pose in poses {
+            let distance = self.distance(p, *pose);
+            min_distance = if min_distance < distance {
+                min_distance
+            } else {
+                distance
+            };
+        }
+        min_distance
+    }
+
+    fn busy(&self, unit: &Unit) -> bool {
+        if self
+            .pa
+            .actions
+            .iter()
+            .any(|(assigned, _)| assigned.slot == unit.slot)
+        {
+            return true;
+        }
+        self.gs.get_action_assignment(unit).is_some()
+    }
+
+    fn dying(&self, unit: &Unit) -> bool {
+        unit.hitpoints <= *self.new_dmgs.get(&unit.slot).unwrap_or(&0)
+    }
+
+    fn will_escape_attack(&self, attacker: &Unit, runner: &Unit) -> bool {
+        let Some(assignment) = self.gs.get_action_assignment(runner) else {
+            return false;
+        };
+        if assignment.action.action_type != TYPE_MOVE {
+            return false;
+        }
+        let eta = assignment
+            .action
+            .eta(runner, self.utt)
+            .wrapping_sub(self.gs.get_time() - assignment.time);
+        eta <= self.attack_time(attacker)
+    }
+
+    fn soon_in_attack_range(&self, attacker: &Unit, runner: &Unit) -> bool {
+        self.square_dist(self.to_pos(attacker), self.future_pos_unit(runner))
+            <= self.attack_range(attacker) as f64
+    }
+
+    fn in_attack_range(&self, attacker: &Unit, runner: &Unit) -> bool {
+        self.square_dist(self.to_pos(attacker), self.to_pos(runner))
+            <= self.attack_range(attacker) as f64
+    }
+
+    fn pos_free(&self, x: i32, y: i32, direction: i32) -> bool {
+        let pos = self.future_pos_xy(x, y, direction);
+        let raster = pos.x + pos.y * self.gs.pgs().width();
+        if self.locations_taken.contains(&raster) {
+            return false;
+        }
+        if self.gs.pgs().get_unit_at(pos.x, pos.y).is_some() {
+            return false;
+        }
+        if self.gs.pgs().get_terrain(pos.x, pos.y) == TERRAIN_WALL {
+            return false;
+        }
+        true
+    }
+
+    fn lock_pos(&mut self, x: i32, y: i32, direction: i32) {
+        let pos = self.future_pos_xy(x, y, direction);
+        let raster = pos.x + pos.y * self.gs.pgs().width();
+        self.locations_taken.push(raster);
+    }
+
+    // ------------------------------------------------------------------
+    // Resource usage and pathfinding
+    // ------------------------------------------------------------------
+
+    fn full_resource_use(&self) -> ResourceUsage {
+        let mut resource_usage = self.gs.get_resource_usage();
+        resource_usage.merge(self.pa.resource_usage());
+
+        for &position in &self.locations_taken {
+            // Java creates `new Unit(0, Worker, x, y)` here. That constructor
+            // advances `Unit.next_ID`; keep the global counter in sync.
+            let _ = rng::next_unit_id();
+            // `UnitAction(TYPE_MOVE, NoDirection).resourceUsage` reports the
+            // unit's own raster position regardless of the direction.
+            if position >= 0 {
+                resource_usage.positions_used.push(position as usize);
+            }
+        }
+        resource_usage
+    }
+
+    fn is_blocked(&self, unit: &Unit, p: Pos) -> bool {
+        if self.out_of_bound(p) || self.gs.pgs().get_terrain(p.x, p.y) != TERRAIN_NONE {
+            return true;
+        }
+        if !self.pos_free(p.x, p.y, NO_DIRECTION) {
+            return true;
+        }
+        let Some(other) = self.gs.pgs().get_unit_at(p.x, p.y) else {
+            return false;
+        };
+        if self.type_of(other).is_resource {
+            return true;
+        }
+        if !self.is_enemy_unit(other) {
+            return true;
+        }
+        if unit.type_id == self.worker_type && other.type_id != self.worker_type {
+            return true;
+        }
+        false
+    }
+
+    fn find_path(&self, unit: &Unit, dst: Pos, max_dist: i32) -> Option<UnitAction> {
+        let pgs = self.gs.pgs();
+        let width = pgs.width();
+        let height = pgs.height();
+        let index = |p: Pos| (p.x * height + p.y) as usize;
+
+        let mut proximity = vec![i32::MAX; (width * height) as usize];
+        if dst.x < 0 || dst.y < 0 || dst.x >= width || dst.y >= height {
+            return None;
+        }
+        proximity[index(dst)] = 0;
+
+        let mut dist = 1;
+        let mut mark_next = self.all_pos_dist(dst, 1);
+        while !mark_next.is_empty() && dist <= max_dist {
+            let mut queue: Vec<Pos> = Vec::new();
+            for &p in &mark_next {
+                if self.is_blocked(unit, p) || proximity[index(p)] != i32::MAX {
+                    continue;
+                }
+                proximity[index(p)] = dist;
+                for n in self.all_pos_dist(p, 1) {
+                    if self.is_blocked(unit, n)
+                        || proximity[index(n)] != i32::MAX
+                        || queue.iter().any(|q| q.x == n.x && q.y == n.y)
+                    {
+                        continue;
+                    }
+                    queue.push(n);
+                }
+            }
+            if proximity[index(self.to_pos(unit))] != i32::MAX {
+                break;
+            }
+            dist += 1;
+            mark_next = queue;
+        }
+
+        let moves = self.all_pos_dist(self.to_pos(unit), 1);
+        let mut best_fit = i32::MIN;
+        let mut best_pos: Option<Pos> = None;
+        for p in moves {
+            if self.out_of_bound(p) || pgs.get_terrain(p.x, p.y) == TERRAIN_WALL {
+                continue;
+            }
+            if proximity[index(p)] == i32::MAX {
+                continue;
+            }
+            if pgs.get_unit_at(p.x, p.y).is_some() {
+                continue;
+            }
+            let fit = -1000 * proximity[index(p)] - (self.square_dist(p, dst) as i32);
+            if fit > best_fit {
+                best_fit = fit;
+                best_pos = Some(p);
+            }
+        }
+
+        let best_pos = best_pos?;
+        let direction = self.to_dir(self.to_pos(unit), best_pos);
+        Some(UnitAction::with_parameter(TYPE_MOVE, direction))
+    }
+
+    fn find_path_adjacent(&mut self, src: &Unit, dst: i32) -> Option<UnitAction> {
+        let width = self.gs.pgs().width();
+        let x = dst % width;
+        let y = dst / width;
+        let dst_pos = Pos::new(x, y);
+
+        let resource_usage = self.full_resource_use();
+        let astar_move = self.astar.find_path_to_adjacent_position(
+            src,
+            dst as usize,
+            self.gs,
+            Some(&resource_usage),
+        );
+        let astar_move = astar_move?;
+        if self.time_remaining(false) <= 35 {
+            return Some(astar_move);
+        }
+
+        let radius = if self.gs.pgs().units.len() > 32 {
+            42
+        } else {
+            64
+        };
+        if let Some(action) = self.find_path(src, dst_pos, radius) {
+            return Some(action);
+        }
+        Some(astar_move)
+    }
+
+    fn is_separated(&mut self, base: &Unit, units: &[Unit]) -> bool {
+        let width = self.gs.pgs().width();
+        let units = units.to_vec();
+        for unit in &units {
+            let raster = unit.x + unit.y * width;
+            let resource_usage = self.full_resource_use();
+            if self
+                .astar
+                .find_path_to_adjacent_position(
+                    base,
+                    raster as usize,
+                    self.gs,
+                    Some(&resource_usage),
+                )
+                .is_some()
+            {
+                return false;
+            }
+        }
+        true
+    }
+
+    // ------------------------------------------------------------------
+    // Actions
+    // ------------------------------------------------------------------
+
+    fn move_towards(&mut self, unit: &Unit, dst: Pos) -> bool {
+        let position = dst.x + dst.y * self.gs.pgs().width();
+        let Some(move_action) = self.find_path_adjacent(unit, position) else {
+            return false;
+        };
+        if !self.gs.is_unit_action_allowed(unit, &move_action) {
+            return false;
+        }
+        let future_position = self.future_pos_xy(unit.x, unit.y, move_action.parameter);
+        let future_raster = future_position.x + future_position.y * self.gs.pgs().width();
+        if self.locations_taken.contains(&future_raster) {
+            return false;
+        }
+        self.pa.add_unit_action(unit.clone(), move_action);
+        self.locations_taken.push(future_raster);
+        true
+    }
+
+    fn shuffled_dirs(&self) -> Vec<i32> {
+        // Java: `new ArrayList<>(_dirs)` + `Collections.shuffle`, with an
+        // unseeded Random. A fixed-seed Fisher-Yates keeps this deterministic.
+        let mut dirs = self.dirs.clone();
+        let mut random = JavaRandom::new(0);
+        for i in (1..dirs.len()).rev() {
+            let j = random.next_int((i + 1) as i32) as usize;
+            dirs.swap(i, j);
+        }
+        dirs
+    }
+
+    fn try_move_away(&mut self, a: &Unit, b: &Unit) -> bool {
+        let start_dist = self.distance(self.to_pos(a), self.to_pos(b));
+        for direction in self.shuffled_dirs() {
+            let new_pos = self.future_pos_xy(a.x, a.y, direction);
+            if self.distance(new_pos, self.to_pos(b)) <= start_dist {
+                continue;
+            }
+            if !self.pos_free(new_pos.x, new_pos.y, NO_DIRECTION) {
+                continue;
+            }
+            let action = UnitAction::with_parameter(TYPE_MOVE, direction);
+            // Java quirk: validates the move for `b`, not `a`.
+            if self.gs.is_unit_action_allowed(b, &action) {
+                self.pa.add_unit_action(a.clone(), action);
+                self.lock_pos(new_pos.x, new_pos.y, NO_DIRECTION);
+                return true;
+            }
+        }
+        false
+    }
+
+    fn move_in_direction(&mut self, a: &Unit, b: &Unit) -> bool {
+        let start_dist = self.distance(self.to_pos(a), self.to_pos(b));
+        for direction in self.shuffled_dirs() {
+            let new_pos = self.future_pos_xy(a.x, a.y, direction);
+            if self.distance(new_pos, self.to_pos(b)) >= start_dist {
+                continue;
+            }
+            if !self.pos_free(new_pos.x, new_pos.y, NO_DIRECTION) {
+                continue;
+            }
+            let action = UnitAction::with_parameter(TYPE_MOVE, direction);
+            if self.gs.is_unit_action_allowed(a, &action) {
+                self.pa.add_unit_action(a.clone(), action);
+                self.lock_pos(new_pos.x, new_pos.y, NO_DIRECTION);
+                return true;
+            }
+        }
+        false
+    }
+
+    fn produce(&mut self, unit: &Unit, direction: i32, type_id: UnitTypeId) -> bool {
+        if self.busy(unit) {
+            return false;
+        }
+        let cost = self.cost(type_id);
+        if self.player_resources - self.resources_used < cost {
+            return false;
+        }
+        if !self.pos_free(unit.x, unit.y, direction) {
+            return false;
+        }
+        let action = UnitAction::with_unit_type(TYPE_PRODUCE, direction, type_id);
+        if !self.gs.is_unit_action_allowed(unit, &action) {
+            return false;
+        }
+        self.pa.add_unit_action(unit.clone(), action);
+        self.lock_pos(unit.x, unit.y, direction);
+        if type_id == self.barracks_type {
+            self.future_barracks
+                .push(self.future_pos_xy(unit.x, unit.y, direction));
+        } else if type_id == self.heavy_type {
+            self.future_heavies += 1;
+        }
+        self.resources_used += cost;
+        true
+    }
+
+    fn produce_wherever(&mut self, unit: &Unit, type_id: UnitTypeId) -> bool {
+        for direction in self.dirs.clone() {
+            if self.produce(unit, direction, type_id) {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn harvest(&mut self, worker: &Unit, resource: &Unit) -> bool {
+        if self.busy(worker) {
+            return false;
+        }
+        if self.distance(self.to_pos(worker), self.to_pos(resource)) != 1 {
+            return false;
+        }
+        let direction = self.to_dir(self.to_pos(worker), self.to_pos(resource));
+        let action = UnitAction::with_parameter(TYPE_HARVEST, direction);
+        if !self.gs.is_unit_action_allowed(worker, &action) {
+            return false;
+        }
+        self.pa.add_unit_action(worker.clone(), action);
+        true
+    }
+
+    fn return_harvest(&mut self, worker: &Unit, base: &Unit) -> bool {
+        if self.busy(worker) {
+            return false;
+        }
+        if self.distance(self.to_pos(worker), self.to_pos(base)) != 1 {
+            return false;
+        }
+        let direction = self.to_dir(self.to_pos(worker), self.to_pos(base));
+        let action = UnitAction::with_parameter(TYPE_RETURN, direction);
+        if !self.gs.is_unit_action_allowed(worker, &action) {
+            return false;
+        }
+        self.pa.add_unit_action(worker.clone(), action);
+        true
+    }
+
+    fn attack_now(&mut self, attacker: &Unit, enemy: &Unit) -> bool {
+        let action = UnitAction::attack_location(enemy.x, enemy.y);
+        if !self.gs.is_unit_action_allowed(attacker, &action) {
+            return false;
+        }
+        self.pa.add_unit_action(attacker.clone(), action);
+        // Java adds max *hit points*, not max damage, for newly planned attacks.
+        let damage = self.max_hit_points(attacker);
+        *self.new_dmgs.entry(enemy.slot).or_insert(0) += damage;
+        true
+    }
+
+    fn do_nothing(&mut self, unit: &Unit) -> bool {
+        self.pa.add_unit_action(unit.clone(), UnitAction::none(1));
+        true
+    }
+
+    // ------------------------------------------------------------------
+    // Initialisation
+    // ------------------------------------------------------------------
+
+    fn init(&mut self) {
+        let units = self.gs.pgs().units.clone();
+        for unit in &units {
+            let type_id = unit.type_id;
+            if self.type_of(unit).is_resource {
+                self.resources.push(unit.clone());
+            } else if type_id == self.base_type && self.is_enemy_unit(unit) {
+                self.enemy_bases.push(unit.clone());
+            } else if type_id == self.base_type {
+                self.bases.push(unit.clone());
+            } else if type_id == self.barracks_type && self.is_enemy_unit(unit) {
+                self.enemy_barracks.push(unit.clone());
+            } else if type_id == self.barracks_type {
+                self.barracks.push(unit.clone());
+            } else if type_id == self.worker_type && self.is_enemy_unit(unit) {
+                self.enemy_workers.push(unit.clone());
+            } else if type_id == self.worker_type {
+                self.workers.push(unit.clone());
+            } else if type_id == self.ranged_type && self.is_enemy_unit(unit) {
+                self.enemy_archers.push(unit.clone());
+            } else if type_id == self.ranged_type {
+                self.archers.push(unit.clone());
+            } else if type_id == self.heavy_type && self.is_enemy_unit(unit) {
+                self.enemy_heavies.push(unit.clone());
+            } else if type_id == self.heavy_type {
+                self.heavies.push(unit.clone());
+            } else if self.light_type == Some(type_id) && self.is_enemy_unit(unit) {
+                self.enemy_lights.push(unit.clone());
+            } else if self.light_type == Some(type_id) {
+                self.lights.push(unit.clone());
+            }
+        }
+
+        for unit in &units {
+            if self.type_of(unit).is_resource {
+                continue;
+            }
+            self.all.push(unit.clone());
+            let enemy = self.is_enemy_unit(unit);
+            if enemy {
+                self.enemies.push(unit.clone());
+            } else {
+                self.ally_units.push(unit.clone());
+            }
+            if enemy && self.type_of(unit).can_attack {
+                self.enemies_combat.push(unit.clone());
+            } else if self.type_of(unit).can_attack {
+                self.ally_combat.push(unit.clone());
+            }
+        }
+
+        for unit in self.all.clone() {
+            let Some(assignment) = self.gs.get_action_assignment(&unit) else {
+                continue;
+            };
+            if assignment.action.action_type != TYPE_PRODUCE {
+                continue;
+            }
+            let direction = assignment.action.parameter;
+            self.lock_pos(unit.x, unit.y, direction);
+            let produced = assignment.action.unit_type;
+            let enemy = self.is_enemy_unit(&unit);
+            if !enemy {
+                if let Some(type_id) = produced {
+                    self.resources_used += self.cost(type_id);
+                }
+            }
+            if !enemy && produced == Some(self.barracks_type) {
+                self.future_barracks
+                    .push(self.future_pos_xy(unit.x, unit.y, direction));
+            }
+            if !enemy && produced == Some(self.heavy_type) {
+                self.future_heavies += 1;
+            }
+            if enemy && produced == Some(self.heavy_type) {
+                self.enemy_future_heavy += 1;
+            }
+        }
+
+        for unit in self.all.clone() {
+            let Some(assignment) = self.gs.get_action_assignment(&unit) else {
+                continue;
+            };
+            if assignment.action.action_type != TYPE_ATTACK_LOCATION {
+                continue;
+            }
+            let Some(target) = self
+                .gs
+                .pgs()
+                .get_unit_at(assignment.action.x, assignment.action.y)
+            else {
+                continue;
+            };
+            let damage = self.max_damage(&unit);
+            *self.new_dmgs.entry(target.slot).or_insert(0) += damage;
+        }
+
+        if self.bases.is_empty() {
+            self.mem_harvesters.clear();
+        }
+        self.mem_harvesters
+            .retain(|id| self.gs.pgs().get_unit(*id).is_some());
+
+        self.init_time_limit();
+    }
+
+    fn init_time_limit(&mut self) {
+        self.start_cycle_milli = None;
+        self.latest_ts_milli = None;
+        if self.gs.pgs().width() < 24 || self.gs.pgs().units.len() < 24 {
+            return;
+        }
+        let now = Instant::now();
+        self.start_cycle_milli = Some(now);
+        self.latest_ts_milli = Some(now);
+    }
+
+    fn time_remaining(&mut self, update_timestamp: bool) -> i64 {
+        let per_cycle_time = 100;
+        let Some(start) = self.start_cycle_milli else {
+            return per_cycle_time;
+        };
+        if update_timestamp {
+            self.latest_ts_milli = Some(Instant::now());
+        }
+        let latest = self.latest_ts_milli.unwrap_or(start);
+        let elapsed = latest.saturating_duration_since(start).as_millis() as i64;
+        per_cycle_time - elapsed
+    }
+
+    // ------------------------------------------------------------------
+    // Combat
+    // ------------------------------------------------------------------
+
+    fn over_powering(&self) -> bool {
+        let mut power = 0;
+        for unit in &self.ally_combat {
+            power += self.max_damage(unit);
+        }
+        let mut enemy_power = 0;
+        for unit in &self.enemies_combat {
+            enemy_power += self.max_damage(unit);
+        }
+        // Java: `(power - (int) 1.2*ePower) > 0`, i.e. the cast applies to 1.2.
+        let factor = 1.2_f64 as i32;
+        power - factor * enemy_power > 0
+    }
+
+    fn combat_score(&self, unit: &Unit, enemy: &Unit) -> i32 {
+        let mut score = -self.distance(self.to_pos(unit), self.to_pos(enemy));
+
+        if unit.type_id == self.ranged_type
+            && enemy.type_id == self.ranged_type
+            && self.gs.pgs().width() > 9
+        {
+            score += 2;
+        }
+
+        if self.gs.pgs().width() >= 16
+            && (unit.type_id == self.heavy_type || unit.type_id == self.ranged_type)
+            && enemy.type_id == self.barracks_type
+        {
+            score += self.gs.pgs().width();
+        }
+
+        score
+    }
+
+    fn go_combat(&mut self, units: &[Unit], time_to_save: i64) {
+        let units = units.to_vec();
+        for unit in &units {
+            if self.busy(unit) || !self.type_of(unit).can_attack {
+                continue;
+            }
+
+            let candidates = self.enemies.clone();
+            let scores: Vec<i32> = candidates
+                .iter()
+                .map(|enemy| self.combat_score(unit, enemy))
+                .collect();
+            let mut order: Vec<usize> = (0..candidates.len()).collect();
+            // Java's comparator is `comparing(e -> -scores[indexOf(e)])` and
+            // Collections.sort is stable, i.e. descending score, first wins ties.
+            order.sort_by(|&a, &b| scores[b].cmp(&scores[a]));
+
+            let mut counter = 0usize;
+            let cut_off = if self.enemies_combat.len() > 24 {
+                12
+            } else {
+                24
+            };
+            let time_remaining = self.time_remaining(true);
+
+            while counter < order.len() && counter < cut_off && time_remaining > time_to_save {
+                let enemy = candidates[order[counter]].clone();
+                let target = self.future_pos_unit(&enemy);
+                if self.move_towards(unit, target) {
+                    break;
+                }
+                counter += 1;
+            }
+            if counter < candidates.len() {
+                continue;
+            }
+            if unit.type_id != self.ranged_type {
+                continue;
+            }
+            let Some(enemy) = candidates.first().cloned() else {
+                continue;
+            };
+            if self.over_powering() {
+                // Java passes the same unit as both arguments here.
+                self.try_move_away(unit, unit);
+            }
+            self.move_in_direction(unit, &enemy);
+        }
+    }
+
+    fn should_workers_attack(&self) -> bool {
+        if self.gs.pgs().width() <= 12 {
+            return true;
+        }
+        self.enemy_heavies_weak()
+            && self.enemy_archers.is_empty()
+            && self.heavies.is_empty()
+            && self.future_heavies == 0
+            && self.archers.is_empty()
+    }
+
+    fn combat_nearby_score(&self, attacker: &Unit, defender: &Unit) -> i32 {
+        if self.dying(defender) {
+            return i32::MIN;
+        }
+        if self.square_dist(self.to_pos(attacker), self.to_pos(defender))
+            > (self.attack_range_by_type(self.ranged_type) + 3) as f64
+        {
+            return i32::MIN;
+        }
+
+        let in_range = self.in_attack_range(attacker, defender);
+        let attack_success = in_range && !self.will_escape_attack(attacker, defender);
+        let attack_success = if attack_success { 1 } else { 0 };
+        let threatened = if self.in_attack_range(defender, attacker) {
+            1
+        } else {
+            0
+        };
+        let will_kill = if self.max_damage(attacker) > defender.hitpoints {
+            1
+        } else {
+            0
+        };
+        let enemy_power = self.max_damage(defender);
+        let archer_to_worker =
+            if attacker.type_id == self.ranged_type && defender.type_id == self.worker_type {
+                1
+            } else {
+                0
+            };
+
+        1000 * attack_success + 100 * will_kill + (archer_to_worker + enemy_power) * 10 + threatened
+    }
+
+    fn attack_range_by_type(&self, type_id: UnitTypeId) -> i32 {
+        self.utt
+            .unit_types
+            .get(type_id)
+            .map(|t| t.attack_range)
+            .unwrap_or(0)
+    }
+
+    fn attack_nearby_pair(&mut self, unit: &Unit, enemy: &Unit) -> bool {
+        let in_range = self.in_attack_range(unit, enemy);
+        let attack_success = in_range && !self.will_escape_attack(unit, enemy);
+        if attack_success {
+            return self.attack_now(unit, enemy);
+        }
+        if self.soon_in_attack_range(unit, enemy) {
+            self.do_nothing(unit);
+            return true;
+        }
+        let threatened = self.in_attack_range(enemy, unit);
+        if threatened {
+            return self.move_towards(unit, self.to_pos(enemy));
+        }
+        false
+    }
+
+    fn attack_nearby_unit(&mut self, unit: &Unit) {
+        let mut candidates = self.enemies.clone();
+        let cut_off = if self.enemies_combat.len() > 24 {
+            12
+        } else {
+            24
+        };
+        let mut counter = 0usize;
+        while !candidates.is_empty() && counter < cut_off {
+            let mut best_index = 0usize;
+            let mut best_score = i32::MIN;
+            for (index, candidate) in candidates.iter().enumerate() {
+                let score = self.combat_nearby_score(unit, candidate);
+                if score > best_score {
+                    best_score = score;
+                    best_index = index;
+                }
+            }
+            let candidate = candidates.remove(best_index);
+            if self.attack_nearby_pair(unit, &candidate) {
+                break;
+            }
+            counter += 1;
+        }
+    }
+
+    fn attack_nearby_all(&mut self) {
+        let units = self.ally_units.clone();
+        for unit in &units {
+            if self.busy(unit) || !self.type_of(unit).can_attack {
+                continue;
+            }
+            self.attack_nearby_unit(unit);
+        }
+    }
+
+    fn free_blocks(&mut self, units: &[Unit]) {
+        let units = units.to_vec();
+        for unit in &units {
+            if self.busy(unit) {
+                continue;
+            }
+            let poses = self.all_pos_dist(self.to_pos(unit), 1);
+            let somebody_near = poses
+                .iter()
+                .any(|p| self.gs.pgs().get_unit_at(p.x, p.y).is_some());
+            if somebody_near {
+                self.try_move_away(unit, unit);
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Economy
+    // ------------------------------------------------------------------
+
+    fn harvest_score(&self, worker: &Unit, bases_remaining: &[Unit]) -> i32 {
+        if self.busy(worker) || worker.resources > 0 {
+            return i32::MAX;
+        }
+        let Some(closest_resource) = self.closest(self.to_pos(worker), &self.resources) else {
+            return i32::MAX;
+        };
+        let Some(closest_base) = self.closest(self.to_pos(worker), bases_remaining) else {
+            return i32::MAX;
+        };
+        self.distance(self.to_pos(worker), self.to_pos(&closest_base))
+            + self.distance(self.to_pos(worker), self.to_pos(&closest_resource))
+    }
+
+    fn go_harvesting(&mut self, worker: &Unit) -> bool {
+        let Some(closest_resource) = self.closest(self.to_pos(worker), &self.resources) else {
+            return false;
+        };
+        let distance = self.distance(self.to_pos(worker), self.to_pos(&closest_resource));
+        if distance == 1 {
+            self.harvest(worker, &closest_resource);
+            return true;
+        }
+        if !self.move_towards(worker, self.to_pos(&closest_resource)) {
+            self.try_move_away(worker, worker);
+        }
+        true
+    }
+
+    fn harvester_per_base(&self) -> i32 {
+        let total_workers = self.workers.len() + self.enemy_workers.len();
+        let total_combat = self.ally_combat.len() + self.enemies_combat.len();
+        let total_resource = self.resources.len();
+        let base_total = self.enemy_bases.len() + self.bases.len();
+        let barracks = self.barracks.len() + self.enemy_barracks.len();
+        let area = self.gs.pgs().width() * self.gs.pgs().height();
+
+        let total_occurrences =
+            total_workers + total_combat + base_total + barracks + total_resource;
+        let dense_threshold = (area as f64 / 2.9) as i32;
+        if self.gs.pgs().width() <= 12 && total_occurrences as i32 > dense_threshold {
+            return 1;
+        }
+        2
+    }
+
+    fn worker_action(&mut self) {
+        let mut ws = self.workers.clone();
+        let mut bs = self.bases.clone();
+        let mut base_har_count: HashMap<u64, i32> = HashMap::new();
+        let per_base = self.harvester_per_base();
+
+        let memorized = self.mem_harvesters.clone();
+        for harvester_id in memorized {
+            let Some(harvester) = self.gs.pgs().get_unit(harvester_id).cloned() else {
+                continue;
+            };
+            let base = self.closest(self.to_pos(&harvester), &bs);
+            if !self.busy(&harvester) && harvester.resources == 0 {
+                self.go_harvesting(&harvester);
+            }
+            ws.retain(|worker| worker.slot != harvester.slot);
+            if let Some(base) = base {
+                *base_har_count.entry(base.slot).or_insert(0) += 1;
+            }
+        }
+
+        let full_bases: Vec<u64> = base_har_count
+            .iter()
+            .filter(|(_, count)| **count >= per_base)
+            .map(|(slot, _)| *slot)
+            .collect();
+        bs.retain(|base| !full_bases.contains(&base.slot));
+
+        while !bs.is_empty() && !ws.is_empty() {
+            let mut best_index = 0usize;
+            let mut best_score = i32::MAX;
+            for (index, worker) in ws.iter().enumerate() {
+                let score = self.harvest_score(worker, &bs);
+                if score < best_score {
+                    best_score = score;
+                    best_index = index;
+                }
+            }
+            if best_score == i32::MAX {
+                break;
+            }
+            let worker = ws[best_index].clone();
+            let base = self.closest(self.to_pos(&worker), &bs);
+            self.go_harvesting(&worker);
+            self.mem_harvesters.push(worker.id);
+            ws.remove(best_index);
+            if let Some(base) = base {
+                // Java only inserts when the base is absent; it does not
+                // increment a count that is already present.
+                let count = base_har_count.entry(base.slot).or_insert(0);
+                if *count == 0 {
+                    *count = 1;
+                }
+                if *count >= per_base {
+                    bs.retain(|candidate| candidate.slot != base.slot);
+                }
+            }
+        }
+
+        let workers = self.workers.clone();
+        for worker in &workers {
+            if self.busy(worker) {
+                continue;
+            }
+            if worker.resources <= 0 {
+                continue;
+            }
+            let Some(base) = self.closest(self.to_pos(worker), &self.bases) else {
+                return;
+            };
+            if self.distance(self.to_pos(worker), self.to_pos(&base)) <= 1 {
+                self.return_harvest(worker, &base);
+            } else {
+                self.move_towards(worker, self.to_pos(&base));
+            }
+        }
+    }
+
+    fn best_build_worker_dir(&self, base: &Unit) -> i32 {
+        let mut best_score = -i32::MAX;
+        let mut best_direction = 0;
+        for direction in self.dirs.clone() {
+            let neighbour = self.future_pos_xy(base.x, base.y, direction);
+            if self.out_of_bound(neighbour)
+                || self.gs.pgs().get_terrain(neighbour.x, neighbour.y) == TERRAIN_WALL
+            {
+                continue;
+            }
+            if self
+                .gs
+                .pgs()
+                .get_unit_at(neighbour.x, neighbour.y)
+                .is_some()
+            {
+                continue;
+            }
+            // Java quirk: applies `direction` a second time.
+            if !self.pos_free(neighbour.x, neighbour.y, direction) {
+                continue;
+            }
+            let Some(enemy) = self.closest(self.to_pos(base), &self.enemies) else {
+                continue;
+            };
+            let resource = self.closest(self.to_pos(base), &self.resources);
+            let score = match resource {
+                Some(resource) if self.workers.len() < 2 * self.bases.len() => {
+                    -self.distance(neighbour, self.to_pos(&resource))
+                }
+                _ => -self.distance(neighbour, self.to_pos(&enemy)),
+            };
+            if score > best_score {
+                best_score = score;
+                best_direction = direction;
+            }
+        }
+        best_direction
+    }
+
+    fn worker_per_base(&mut self, base: &Unit) -> i32 {
+        if self.gs.pgs().width() < 9 {
+            return 15;
+        }
+        if self.gs.pgs().width() > 16 {
+            return 2;
+        }
+        let enemies = self.enemies.clone();
+        if self.is_separated(base, &enemies) || self.gs.get_time() > 1000 {
+            return 2;
+        }
+        let divisor = self.enemy_bases.len().max(1) as i32;
+        let enemy_from_below = self.enemy_workers.len() as i32 / divisor;
+        enemy_from_below.max(2)
+    }
+
+    fn bases_action(&mut self) {
+        let mut producing_worker = 0i32;
+        let producing_count = self
+            .bases
+            .iter()
+            .filter(|base| self.gs.get_action_assignment(base).is_some())
+            .count() as i64;
+
+        let bases = self.bases.clone();
+        for base in &bases {
+            if self.busy(base) {
+                continue;
+            }
+            let worker_per_base = self.worker_per_base(base);
+            let only_option =
+                self.resources.is_empty() && (self.player_resources - self.resources_used) == 1;
+            if only_option {
+                self.produce_wherever(base, self.worker_type);
+                continue;
+            }
+            if self.gs.pgs().width() >= 9
+                && (self.workers.len() as i64 + producing_worker as i64 + producing_count)
+                    >= worker_per_base as i64 * self.bases.len() as i64
+            {
+                continue;
+            }
+            let direction = self.best_build_worker_dir(base);
+            let mut success = self.produce(base, direction, self.worker_type);
+            if !success {
+                success = self.produce_wherever(base, self.worker_type);
+            }
+            producing_worker += if success { 1 } else { 0 };
+        }
+    }
+
+    fn produce_combat(&mut self, barracks: &Unit, type_id: UnitTypeId) -> bool {
+        let enemy_positions = self.to_positions(&self.enemies);
+        let mut directions_left = self.dirs.clone();
+        while !directions_left.is_empty() {
+            let mut best_score = -i32::MAX;
+            let mut best_direction = -i32::MAX;
+            for &direction in &directions_left {
+                let position = self.future_pos_xy(barracks.x, barracks.y, direction);
+                let score = -self.min_distance(position, &enemy_positions);
+                if score > best_score {
+                    best_score = score;
+                    best_direction = direction;
+                }
+            }
+            if self.produce(barracks, best_direction, type_id) {
+                return true;
+            }
+            if let Some(index) = directions_left
+                .iter()
+                .position(|direction| *direction == best_direction)
+            {
+                directions_left.remove(index);
+            }
+        }
+        false
+    }
+
+    fn enemy_heavies_weak(&self) -> bool {
+        if self.enemy_future_heavy > 0 {
+            return false;
+        }
+        if self.enemy_heavies.len() > 1 {
+            return false;
+        }
+        if self.enemy_heavies.len() == 1 && self.enemy_heavies[0].hitpoints > 3 {
+            return false;
+        }
+
+        let mut total_enemy_resources = self.enemy_resources;
+        let enemy_base_positions = self.to_positions(&self.enemy_bases);
+        let resource_positions = self.to_positions(&self.resources);
+        for worker in &self.enemy_workers {
+            let position = self.to_pos(worker);
+            let base_distance = self.min_distance(position, &enemy_base_positions);
+            let resource_distance = if worker.resources > 0 {
+                0
+            } else {
+                self.min_distance(position, &resource_positions)
+            };
+            // Java int arithmetic; two Integer.MAX_VALUE values wrap to -2.
+            if base_distance.wrapping_add(resource_distance) < self.gs.pgs().width() / 2 {
+                total_enemy_resources += 1;
+            }
+        }
+        total_enemy_resources < self.cost(self.heavy_type)
+    }
+
+    fn barracks_action(&mut self) {
+        let barracks = self.barracks.clone();
+        for barrack in &barracks {
+            if self.busy(barrack) {
+                continue;
+            }
+
+            let enemies = self.enemies.clone();
+            if self.is_separated(barrack, &enemies)
+                && self.produce_combat(barrack, self.ranged_type)
+            {
+                continue;
+            }
+
+            if self.produce_combat(barrack, self.heavy_type) {
+                continue;
+            }
+
+            if self.enemy_heavies_weak() && self.produce_combat(barrack, self.ranged_type) {
+                continue;
+            }
+
+            if self.resources.is_empty()
+                && self.player_resources - self.resources_used < self.cost(self.heavy_type)
+            {
+                self.produce_combat(barrack, self.ranged_type);
+            }
+        }
+    }
+
+    fn valid_for_future_build(&self, p: Pos) -> bool {
+        if self.out_of_bound(p) || self.gs.pgs().get_terrain(p.x, p.y) == TERRAIN_WALL {
+            return false;
+        }
+        let existing = self.gs.pgs().get_unit_at(p.x, p.y);
+        if let Some(existing) = existing {
+            if existing.type_id == self.base_type || existing.type_id == self.barracks_type {
+                return false;
+            }
+        }
+        true
+    }
+
+    fn build_base(&mut self) {
+        if self.workers.is_empty() {
+            return;
+        }
+        if !self.bases.is_empty() {
+            return;
+        }
+        if self.resources.is_empty() {
+            return;
+        }
+        if self.player_resources - self.resources_used < self.cost(self.base_type) {
+            return;
+        }
+
+        let resources = self.to_positions(&self.resources);
+        let mut worker: Option<Unit> = None;
+        let mut best_score = i32::MAX;
+        for candidate in &self.workers {
+            let score = if self.busy(candidate) {
+                i32::MAX
+            } else {
+                self.min_distance(self.to_pos(candidate), &resources)
+            };
+            if score < best_score {
+                best_score = score;
+                worker = Some(candidate.clone());
+            }
+        }
+        let Some(worker) = worker else {
+            return;
+        };
+        if self.busy(&worker) {
+            return;
+        }
+
+        for direction in self.dirs.clone() {
+            let p = self.future_pos_xy(worker.x, worker.y, direction);
+            if self.valid_for_future_build(p) && self.produce(&worker, direction, self.base_type) {
+                return;
+            }
+        }
+    }
+
+    fn between(&self, a: Pos, b: Pos, c: Pos) -> bool {
+        if a.x < b.x && c.x < b.x {
+            return false;
+        }
+        if a.x > b.x && c.x > b.x {
+            return false;
+        }
+        if a.y < b.y && c.y < b.y {
+            return false;
+        }
+        if a.y > b.y && c.y > b.y {
+            return false;
+        }
+        true
+    }
+
+    fn build_barrack_worker_score(&self, dst: Pos, worker: &Unit) -> i32 {
+        if self.busy(worker) {
+            return i32::MIN;
+        }
+        let barrack_time = self.produce_time(self.barracks_type) / self.move_time(self.worker_type);
+        let heavy_time = self.produce_time(self.heavy_type) / self.move_time(self.worker_type);
+        let danger_time = barrack_time + heavy_time;
+        let enemy = self.closest(dst, &self.enemies);
+        let enemy_distance = enemy
+            .as_ref()
+            .map(|enemy| self.distance(dst, self.to_pos(enemy)).max(1))
+            .unwrap_or(i32::MAX);
+        let mut danger_penalty = 0;
+        if enemy_distance < danger_time {
+            danger_penalty = (2 * danger_time) / enemy_distance;
+            if let Some(enemy) = &enemy {
+                if self.between(self.to_pos(worker), dst, self.to_pos(enemy)) {
+                    danger_penalty -= 3;
+                }
+            }
+        }
+        let worker_distance = self.distance(self.to_pos(worker), dst) / 2;
+        -danger_penalty - worker_distance
+    }
+
+    fn build_block_penalty(&self, p: Pos, diagonals_penalty: bool) -> f64 {
+        let mut blocking_score = 0.0;
+        for neighbour in self.all_pos_range(p, 2) {
+            let distance = self.distance(neighbour, p);
+            if (!diagonals_penalty && distance == 2) || distance == 0 {
+                continue;
+            }
+            if self.out_of_bound(neighbour)
+                || self.gs.pgs().get_terrain(neighbour.x, neighbour.y) == TERRAIN_WALL
+            {
+                blocking_score += if distance > 1 { 0.0 } else { 0.2 };
+            }
+            let Some(unit) = self.gs.pgs().get_unit_at(neighbour.x, neighbour.y) else {
+                continue;
+            };
+            if self.type_of(unit).is_resource || unit.type_id == self.base_type {
+                blocking_score += if distance > 1 { 1.0 } else { 4.0 };
+            }
+        }
+        blocking_score
+    }
+
+    fn build_barrack_score(&mut self, dst: Pos) -> i32 {
+        if !self.valid_for_future_build(dst) {
+            return i32::MIN;
+        }
+        if self.workers.is_empty() {
+            return i32::MIN;
+        }
+
+        let Some(base) = self.closest(dst, &self.bases) else {
+            return i32::MIN;
+        };
+        let enemies = self.enemies.clone();
+        if self.is_separated(&base, &enemies) {
+            return -((self.build_block_penalty(dst, true) as i32) * 10);
+        }
+
+        let mut all_barracks = self.to_positions(&self.barracks);
+        all_barracks.extend_from_slice(&self.future_barracks);
+        let desert_score = if all_barracks.is_empty() {
+            0
+        } else {
+            self.min_distance(self.to_pos(&base), &all_barracks) / 2
+        };
+
+        let blocking_penalty = self.build_block_penalty(dst, false);
+
+        // Java uses `stream().max(comparingInt(...))`, whose reduction keeps
+        // the first maximum. Recompute both keys per comparison to match the
+        // Java call order (harmless here, but it keeps the port literal).
+        let workers = self.workers.clone();
+        let mut worker = workers[0].clone();
+        for candidate in &workers[1..] {
+            let current_score = self.build_barrack_worker_score(dst, &worker);
+            let candidate_score = self.build_barrack_worker_score(dst, candidate);
+            if current_score < candidate_score {
+                worker = candidate.clone();
+            }
+        }
+        let worker_score = self.build_barrack_worker_score(dst, &worker);
+
+        10 * (desert_score - (blocking_penalty as i32) + worker_score)
+    }
+
+    fn go_build_barrack(&mut self, worker: &Unit, dst: Pos) -> bool {
+        if self.distance(self.to_pos(worker), dst) != 1 {
+            return self.move_towards(worker, dst);
+        }
+        let direction = self.to_dir(self.to_pos(worker), dst);
+        self.produce(worker, direction, self.barracks_type)
+    }
+
+    fn need_new_barracks(&self) -> bool {
+        if self.barracks.len() + self.future_barracks.len() >= self.bases.len() {
+            return false;
+        }
+        let max_distance = self.gs.pgs().width() / 4;
+        for base in &self.bases {
+            let min_distance = self.min_distance(self.to_pos(base), &self.future_barracks);
+            if min_distance <= max_distance {
+                continue;
+            }
+            let barracks = self.closest(self.to_pos(base), &self.barracks);
+            if let Some(barracks) = barracks {
+                if self.distance(self.to_pos(&barracks), self.to_pos(base)) < max_distance {
+                    continue;
+                }
+            }
+            return true;
+        }
+        false
+    }
+
+    fn build_bracks(&mut self) {
+        if self.player_resources - self.resources_used - 1 < self.cost(self.barracks_type) {
+            return;
+        }
+        if !self.need_new_barracks() {
+            return;
+        }
+        if self.bases.is_empty() {
+            return;
+        }
+        if self.workers.is_empty() {
+            return;
+        }
+
+        let mut candidates: Vec<Pos> = Vec::new();
+        for base in &self.bases {
+            let positions = self.all_pos_range(self.to_pos(base), 2);
+            candidates.extend(positions);
+        }
+
+        let mut counter = 0;
+        while !candidates.is_empty() && counter < 2 {
+            // `stream().max(comparingInt(...))`: two key evaluations per
+            // comparison, first maximum wins ties.
+            let mut selected = candidates[0];
+            for candidate in &candidates[1..] {
+                let selected_score = self.build_barrack_score(selected);
+                let candidate_score = self.build_barrack_score(*candidate);
+                if selected_score < candidate_score {
+                    selected = *candidate;
+                }
+            }
+            if self.build_barrack_score(selected) == i32::MIN {
+                break;
+            }
+
+            let workers = self.workers.clone();
+            let mut worker = workers[0].clone();
+            for candidate in &workers[1..] {
+                let selected_score = self.build_barrack_worker_score(selected, &worker);
+                let candidate_score = self.build_barrack_worker_score(selected, candidate);
+                if selected_score < candidate_score {
+                    worker = candidate.clone();
+                }
+            }
+            if self.build_barrack_worker_score(selected, &worker) == i32::MIN {
+                break;
+            }
+
+            if self.go_build_barrack(&worker, selected) {
+                return;
+            }
+            // Java `List.remove(Object)` removes only this element; leave
+            // later duplicate positions in place.
+            if let Some(index) = candidates
+                .iter()
+                .position(|candidate| *candidate == selected)
+            {
+                candidates.remove(index);
+            }
+            counter += 1;
+        }
+    }
+}

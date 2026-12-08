@@ -1,7 +1,8 @@
-//! Controllers that ship as external microRTS jars.
+//! Ports of third-party microRTS bots distributed as jars.
 //!
 //! Ported bots:
 //!
+//! - `mayari` (`mayariBot.mayari`)
 //! - `tiamat` (`ai.competition.tiamat.Tiamat`)
 //! - `droplet` (`GNS.Droplet`)
 //!
@@ -10,9 +11,11 @@
 //! shared by later bots are documented in `docs/BOTS_PORT_PLAN.md`.
 
 pub mod droplet;
+pub mod mayari;
 pub mod tiamat;
 
 pub use droplet::Droplet;
+pub use mayari::Mayari;
 pub use tiamat::{
     BasicExpandedConfigurableScript, ScriptsCreator, SssScriptChoiceRandom, Tiamat, TiamatConfig,
 };
