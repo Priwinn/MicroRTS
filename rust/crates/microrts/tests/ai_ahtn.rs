@@ -1,12 +1,15 @@
 use std::path::Path;
 
-use microrts::action::{TYPE_ATTACK_LOCATION, TYPE_HARVEST, TYPE_MOVE, TYPE_PRODUCE, TYPE_RETURN};
-use microrts::ai::ahtn::{
-    convert_to_operator_list, get_best_plan_iterative_deepening, Domain, Parameter, Symbol, Term,
-    Variable, AHTNAI,
+use microrts::action::{
+    DIRECTION_DOWN, DIRECTION_RIGHT, TYPE_ATTACK_LOCATION, TYPE_HARVEST, TYPE_MOVE, TYPE_NONE,
+    TYPE_PRODUCE, TYPE_RETURN,
 };
-use microrts::ai::evaluation::SimpleSqrtEvaluationFunction;
-use microrts::ai::AI;
+use microrts::ai::ahtn::{
+    convert_to_operator_list, get_best_plan_iterative_deepening, Domain,
+    JavaSimpleSqrtEvaluationFunction3, Parameter, Symbol, Term, Variable, AHTNAI,
+};
+use microrts::ai::{PassiveAI, AI};
+use microrts::rng;
 use microrts::units::UnitTypeTable;
 use microrts::{GameState, PhysicalGameState};
 
@@ -179,7 +182,7 @@ fn planner_matches_java_reference_plan() {
         0,
         &gs,
         &domain,
-        &SimpleSqrtEvaluationFunction::number3(),
+        &JavaSimpleSqrtEvaluationFunction3,
         None,
     )
     .unwrap()
@@ -187,13 +190,10 @@ fn planner_matches_java_reference_plan() {
 
     let term = |text: &str| Term::from_string(text).unwrap();
     // Reference output produced by the Java AHTN planner (JDK 21) with the
-    // same state, domain, evaluation function and no playout lookahead. The
-    // Java tokenizer's trailing-whitespace NPE was bypassed by building the
-    // goal terms directly.
-    //
-    // Only operators scheduled at cycle 0 are compared because later slices
-    // contain units created during planning; this crate's public unit IDs come
-    // from a process-wide counter, while Java starts a fresh counter per VM.
+    // same state, domain, evaluation function and no playout lookahead. Only
+    // cycle 0 is compared because later slices contain units created during
+    // planning, and this crate's public unit IDs come from a process-wide
+    // counter while Java starts a fresh counter per VM.
     let expected_max = vec![
         term("(!produce 6 0 Worker)"),
         term("(!move-into-harvest-range 8 4)"),
@@ -240,7 +240,67 @@ fn ahtn_lowest_level_domain_plans_with_predefined_functions() {
     assert!(action
         .actions
         .iter()
-        .any(|(_, unit_action)| unit_action.action_type != microrts::action::TYPE_NONE));
+        .any(|(_, unit_action)| unit_action.action_type != TYPE_NONE));
+}
+
+/// Regression for the melee action divergence: at cycle 20 the Java AHTN AI
+/// issues `move(right)` for unit 165 (Ranged). The old shared evaluation used a
+/// floating-point HP ratio, while Java's `SimpleSqrtEvaluationFunction3` does
+/// integer division before `sqrt`; damaged-unit playouts then favored a
+/// different plan and unit 165 moved down instead.
+#[test]
+fn ahtn_melee_unit_165_choice_matches_java() {
+    let _guard = AHTN_TEST_LOCK.lock().unwrap();
+    let utt = UnitTypeTable::new(1, 1);
+    let map = repo_root().join("maps/melee14x12Mixed18.xml");
+    let pgs = PhysicalGameState::load(map.to_str().unwrap(), &utt).unwrap();
+    rng::reset_next_unit_id(0);
+    rng::set_all_seeds(1);
+
+    let mut gs = GameState::new(pgs, utt.clone());
+    let mut ai = AHTNAI::new(utt.clone()).unwrap();
+    ai.set_time_budget(0);
+    ai.set_iterations_budget(100);
+    let mut passive = PassiveAI;
+    ai.reset_with_utt(&utt);
+    passive.reset_with_utt(&utt);
+
+    while gs.get_time() < 20 {
+        let mut action0 = ai.get_action(0, &gs).unwrap();
+        let mut action1 = passive.get_action(1, &gs).unwrap();
+        gs.issue_safe(&mut action0).unwrap();
+        gs.issue_safe(&mut action1).unwrap();
+        gs.cycle().unwrap();
+    }
+
+    let action = ai.get_action(0, &gs).unwrap();
+    let action_for = |unit_id: u64| {
+        action
+            .actions
+            .iter()
+            .find(|(unit, _)| unit.id == unit_id)
+            .map(|(_, unit_action)| unit_action)
+    };
+
+    // Java reference at ACT 20 0.
+    let unit160 = action_for(160).expect("unit 160 should have an action");
+    assert_eq!(unit160.action_type, TYPE_MOVE);
+    assert_eq!(unit160.parameter, DIRECTION_RIGHT);
+    let unit164 = action_for(164).expect("unit 164 should have an action");
+    assert_eq!(unit164.action_type, TYPE_MOVE);
+    assert_eq!(unit164.parameter, DIRECTION_DOWN);
+    let unit165 = action_for(165).expect("unit 165 should have an action");
+    assert_eq!(unit165.action_type, TYPE_MOVE);
+    assert_eq!(
+        unit165.parameter, DIRECTION_RIGHT,
+        "unit 165 must move right, matching Java"
+    );
+    for unit_id in 161..=163 {
+        assert_eq!(
+            action_for(unit_id).map(|unit_action| unit_action.action_type),
+            Some(TYPE_NONE)
+        );
+    }
 }
 
 #[test]

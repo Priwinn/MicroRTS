@@ -35,6 +35,11 @@
 //!   expansions are not rolled back inside a choice point's expansion loop.
 //! * `no-more-available-units` / `next-available-unit` use public unit IDs,
 //!   while Rust action assignments use stable unit slots internally.
+//! * `SimpleSqrtEvaluationFunction3` divides `hitPoints/maxHitPoints` as
+//!   integers before `sqrt`; the crate's shared evaluation uses a floating
+//!   ratio, so AHTN supplies `JavaSimpleSqrtEvaluationFunction3` for its default
+//!   leaf evaluation. Without this, damaged-unit playouts score differently and
+//!   the selected plan diverges from Java.
 
 mod domain;
 mod lisp;
@@ -50,7 +55,7 @@ use std::sync::Arc;
 
 use crate::action::PlayerAction;
 use crate::ai::abstraction::WorkerRush;
-use crate::ai::evaluation::{EvaluationFunction, SimpleSqrtEvaluationFunction};
+use crate::ai::evaluation::EvaluationFunction;
 use crate::ai::{ParameterSpecification, ParameterType, ParameterValue, AI};
 use crate::error::Result;
 use crate::state::GameState;
@@ -79,6 +84,69 @@ pub use term::{Binding, Function, Parameter, Term, Variable};
 
 const DEFAULT_DOMAIN_FILE: &str =
     "data/ahtn/microrts-ahtn-definition-flexible-single-target-portfolio.lisp";
+
+/// Java `ai.evaluation.SimpleSqrtEvaluationFunction3`.
+///
+/// The shared Rust `SimpleSqrtEvaluationFunction` computes
+/// `hitpoints / max_hitpoints` in floating point before `sqrt`. Java performs
+/// that division on two `int`s (`u.getHitPoints()/u.getMaxHitPoints()`), so
+/// damaged units contribute `sqrt(0) == 0` rather than a fractional HP bonus.
+/// AHTN uses this faithful copy for its default evaluation; otherwise the
+/// playout evaluations differ from Java as soon as any unit is damaged, which
+/// changes the selected plan.
+pub struct JavaSimpleSqrtEvaluationFunction3;
+
+impl JavaSimpleSqrtEvaluationFunction3 {
+    const RESOURCE: f32 = 20.0;
+    const RESOURCE_IN_WORKER: f32 = 10.0;
+    const UNIT_BONUS_MULTIPLIER: f32 = 40.0;
+
+    fn base_score(&self, player: i32, gs: &GameState) -> f32 {
+        let mut score = gs
+            .get_player(player)
+            .map(|player| player.resources)
+            .unwrap_or(0) as f32
+            * Self::RESOURCE;
+        let mut any_unit = false;
+        for unit in gs.get_units() {
+            if unit.player != player {
+                continue;
+            }
+            any_unit = true;
+            let Some(unit_type) = gs.utt().get_unit_type(unit.type_id) else {
+                continue;
+            };
+            score += unit.resources as f32 * Self::RESOURCE_IN_WORKER;
+            // Java integer division: only a full-health unit contributes.
+            let hitpoint_ratio = (unit.hitpoints / unit_type.hp) as f32;
+            score += Self::UNIT_BONUS_MULTIPLIER * unit_type.cost as f32 * hitpoint_ratio.sqrt();
+        }
+        if any_unit {
+            score
+        } else {
+            0.0
+        }
+    }
+}
+
+impl EvaluationFunction for JavaSimpleSqrtEvaluationFunction3 {
+    fn evaluate(&self, maxplayer: i32, minplayer: i32, gs: &GameState) -> f32 {
+        let s1 = self.base_score(maxplayer, gs);
+        let s2 = self.base_score(minplayer, gs);
+        if s1 + s2 == 0.0 {
+            return 0.5;
+        }
+        (2.0 * s1 / (s1 + s2)) - 1.0
+    }
+
+    fn upper_bound(&self, _gs: &GameState) -> f32 {
+        1.0
+    }
+
+    fn name(&self) -> &'static str {
+        "SimpleSqrtEvaluationFunction3"
+    }
+}
 
 /// AHTN AI (`ai.ahtn.AHTNAI`).
 ///
@@ -113,7 +181,7 @@ impl AHTNAI {
             domain_file_name: path.to_path_buf(),
             domain,
             utt: utt.clone(),
-            evaluation_function: Arc::new(SimpleSqrtEvaluationFunction::number3()),
+            evaluation_function: Arc::new(JavaSimpleSqrtEvaluationFunction3),
             playout_ai: Box::new(WorkerRush::new(utt)),
             time_budget: 100,
             iterations_budget: -1,

@@ -13,7 +13,7 @@ use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::Mutex;
 use std::time::Instant;
 
 use crate::ai::evaluation::{EvaluationFunction, VICTORY};
@@ -107,11 +107,6 @@ pub fn statistics_string() -> String {
 
 fn n_playouts() -> i32 {
     N_PLAYOUTS.load(Ordering::Relaxed)
-}
-
-fn debug_enabled() -> bool {
-    static DEBUG: OnceLock<bool> = OnceLock::new();
-    *DEBUG.get_or_init(|| std::env::var_os("AHTN_DEBUG").is_some())
 }
 
 /// Reborrow an optional trait-object reference for one call. This keeps the
@@ -449,9 +444,6 @@ impl AdversarialChoicePoint {
                 .ok_or_else(|| Error::Invalid("condition without a clause".to_string()))?;
             let mut clause = clause;
             clause.apply_bindings(bindings);
-            if debug_enabled() {
-                eprintln!("[condition] start {}", clause);
-            }
             self.updated_clause = Some(clause);
             self.updated_clause_had_any_matches = false;
             self.last_bindings = None;
@@ -466,14 +458,8 @@ impl AdversarialChoicePoint {
             match next {
                 None => {
                     if self.updated_clause_had_any_matches {
-                        if debug_enabled() {
-                            eprintln!("[condition] exhausted");
-                        }
                         self.updated_clause = None;
                         return Ok(false);
-                    }
-                    if debug_enabled() {
-                        eprintln!("[condition] no matches");
                     }
                     choice_point.borrow_mut().set_execution_state(2);
                     self.updated_clause_had_any_matches = true;
@@ -482,9 +468,6 @@ impl AdversarialChoicePoint {
                 Some(matches) => {
                     if self.last_bindings.as_ref() == Some(&matches) {
                         continue;
-                    }
-                    if debug_enabled() {
-                        eprintln!("[condition] match {matches:?}");
                     }
                     self.last_bindings = Some(matches.clone());
                     self.updated_clause_had_any_matches = true;
@@ -516,25 +499,10 @@ impl AdversarialChoicePoint {
             let indices = dd
                 .get_method_indices_for_goal(&functor)
                 .ok_or_else(|| Error::Invalid(format!("No methods for: {functor}")))?;
-            if debug_enabled() {
-                eprintln!(
-                    "[method] goal {} ({} methods)",
-                    choice_point
-                        .borrow()
-                        .term
-                        .as_ref()
-                        .map(ToString::to_string)
-                        .unwrap_or_default(),
-                    indices.len()
-                );
-            }
             self.possible_methods = Some(indices.to_vec());
         }
 
         if self.possible_methods.as_ref().is_some_and(Vec::is_empty) {
-            if debug_enabled() {
-                eprintln!("[method] exhausted");
-            }
             self.possible_methods = None;
             choice_point.borrow_mut().set_method(None);
             return Ok(false);
@@ -545,9 +513,6 @@ impl AdversarialChoicePoint {
             .as_mut()
             .expect("possible methods is set")
             .remove(0);
-        if debug_enabled() {
-            eprintln!("[method] try {}", dd.methods[index].name);
-        }
         let original = &dd.methods[index];
         self.set_method(choice_point, original, bindings, renaming_index)?;
         Ok(true)
