@@ -26,12 +26,18 @@ pub struct PortfolioAI {
 
 impl PortfolioAI {
     pub fn default_portfolio(utt: &UnitTypeTable) -> Self {
+        Self::default_portfolio_with_seed(utt, 0)
+    }
+
+    /// Java's `PortfolioAI(UnitTypeTable)` uses `new RandomBiasedAI()`; the
+    /// harness seeds that instance, so expose the seed explicitly.
+    pub fn default_portfolio_with_seed(utt: &UnitTypeTable, seed: i64) -> Self {
         Self {
             strategies: vec![
                 Box::new(WorkerRush::new(utt.clone())),
                 Box::new(LightRush::new(utt.clone())),
                 Box::new(RangedRush::new(utt.clone())),
-                Box::new(crate::ai::RandomBiasedAI::new(0)),
+                Box::new(crate::ai::RandomBiasedAI::new(seed)),
             ],
             deterministic: vec![true, true, true, false],
             lookahead: 100,
@@ -92,6 +98,32 @@ impl PortfolioAI {
     }
 }
 
+/// Java's exact minimax selection. Cells that were never played have
+/// `count == 0`, so Java divides 0/0 and keeps the first row/column via NaN
+/// comparisons; using infinities would instead prefer an untested strategy
+/// when the time budget expires mid-grid.
+fn select_best_strategy(scores: &[Vec<f64>], counts: &[Vec<u32>]) -> usize {
+    let n = scores.len();
+    let mut best_max = None;
+    let mut best_max_score = 0.0f64;
+    for i in 0..n {
+        let mut best_min = None;
+        let mut best_min_score = 0.0f64;
+        for j in 0..n {
+            let score = scores[i][j] / counts[i][j] as f64;
+            if best_min.is_none() || score < best_min_score {
+                best_min = Some(j);
+                best_min_score = score;
+            }
+        }
+        if best_max.is_none() || best_min_score > best_max_score {
+            best_max = Some(i);
+            best_max_score = best_min_score;
+        }
+    }
+    best_max.unwrap_or(0)
+}
+
 impl AI for PortfolioAI {
     fn reset(&mut self) {
         for strategy in &mut self.strategies {
@@ -141,22 +173,7 @@ impl AI for PortfolioAI {
                 break;
             }
         }
-        let mut best_max = None;
-        let mut best_max_score = f64::NEG_INFINITY;
-        for i in 0..n {
-            let mut best_min = f64::INFINITY;
-            for j in 0..n {
-                if counts[i][j] == 0 {
-                    continue;
-                }
-                best_min = best_min.min(scores[i][j] / counts[i][j] as f64);
-            }
-            if best_max.is_none() || best_min > best_max_score {
-                best_max = Some(i);
-                best_max_score = best_min;
-            }
-        }
-        let chosen = best_max.unwrap_or(0);
+        let chosen = select_best_strategy(&scores, &counts);
         let mut ai = self.strategies[chosen].clone_box();
         ai.reset();
         ai.get_action(player, gs)
@@ -228,5 +245,26 @@ impl AIWithComputationBudget for PortfolioAI {
             iterations: self.iterations,
             evaluation: Arc::clone(&self.evaluation),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::select_best_strategy;
+
+    #[test]
+    fn unplayed_rows_do_not_beat_a_measured_strategy() {
+        // Java's 0/0 produces NaN, so row 1 loses every comparison and the
+        // measured row 0 remains selected.
+        let scores = vec![vec![0.5, 0.5], vec![0.0, 0.0]];
+        let counts = vec![vec![1, 1], vec![0, 0]];
+        assert_eq!(select_best_strategy(&scores, &counts), 0);
+    }
+
+    #[test]
+    fn all_unplayed_rows_select_the_first_strategy() {
+        let scores = vec![vec![0.0, 0.0], vec![0.0, 0.0]];
+        let counts = vec![vec![0, 0], vec![0, 0]];
+        assert_eq!(select_best_strategy(&scores, &counts), 0);
     }
 }
