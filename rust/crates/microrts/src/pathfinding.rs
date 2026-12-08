@@ -87,6 +87,202 @@ pub trait PathFinder {
     }
 }
 
+/// Java's `GreedyPathFinding`: one step toward the target using squared
+/// Euclidean distance and Java's up/right/down/left neighbor order.
+#[derive(Clone, Debug, Default)]
+pub struct GreedyPathFinder;
+
+impl GreedyPathFinder {
+    fn step(
+        &self,
+        unit: &Unit,
+        target_position: usize,
+        range: i32,
+        game_state: &GameState,
+        resource_usage: Option<&ResourceUsage>,
+    ) -> Option<UnitAction> {
+        let pgs = game_state.pgs();
+        let width = pgs.width();
+        let height = pgs.height();
+        if target_position >= (width * height) as usize {
+            return None;
+        }
+        let target_x = target_position as i32 % width;
+        let target_y = target_position as i32 / width;
+        let min_distance =
+            (target_x - unit.x) * (target_x - unit.x) + (target_y - unit.y) * (target_y - unit.y);
+        if min_distance <= range * range {
+            return None;
+        }
+        let mut best_direction = -1;
+        let mut best_distance = min_distance;
+        // Java order is up, right, down, left.
+        for (direction, &(dx, dy)) in [(0, -1), (1, 0), (0, 1), (-1, 0)].iter().enumerate() {
+            let x = unit.x + dx;
+            let y = unit.y + dy;
+            if x < 0 || y < 0 || x >= width || y >= height {
+                continue;
+            }
+            if !game_state.free(x, y) {
+                continue;
+            }
+            if let Some(usage) = resource_usage {
+                if usage.positions_used.contains(&((x + y * width) as usize)) {
+                    continue;
+                }
+            }
+            let distance = (target_x - x) * (target_x - x) + (target_y - y) * (target_y - y);
+            if best_direction == -1 || distance < best_distance {
+                best_distance = distance;
+                best_direction = direction as i32;
+            }
+        }
+        (best_direction >= 0).then_some(UnitAction::with_parameter(TYPE_MOVE, best_direction))
+    }
+}
+
+impl PathFinder for GreedyPathFinder {
+    fn find_path_to_position_in_range(
+        &mut self,
+        unit: &Unit,
+        target_position: usize,
+        range: i32,
+        game_state: &GameState,
+        resource_usage: Option<&ResourceUsage>,
+    ) -> Option<UnitAction> {
+        self.step(unit, target_position, range, game_state, resource_usage)
+    }
+}
+
+/// Java's `FloodFillPathFinding`: BFS distance field from the target, then pick
+/// the adjacent cell with the smallest distance. The cache is intentionally
+/// per-query here; one extra BFS is cheaper than the Java cache invalidation
+/// logic for the maps used by the port.
+#[derive(Clone, Debug, Default)]
+pub struct FloodFillPathFinder {
+    free: Vec<bool>,
+    distances: Vec<i32>,
+}
+
+impl FloodFillPathFinder {
+    fn action_from_distances(
+        &self,
+        unit: &Unit,
+        width: usize,
+        height: usize,
+    ) -> Option<UnitAction> {
+        let x = unit.x as usize;
+        let y = unit.y as usize;
+        let candidates = [
+            (x.checked_sub(1), Some(y), DIRECTION_LEFT),
+            (Some(x), y.checked_sub(1), DIRECTION_UP),
+            ((x + 1 < width).then_some(x + 1), Some(y), DIRECTION_RIGHT),
+            (Some(x), (y + 1 < height).then_some(y + 1), DIRECTION_DOWN),
+        ];
+        let mut best = i32::MAX;
+        let mut direction = None;
+        for (nx, ny, candidate_direction) in candidates {
+            let (Some(nx), Some(ny)) = (nx, ny) else {
+                continue;
+            };
+            let distance = self.distances[nx + ny * width];
+            if distance < best {
+                best = distance;
+                direction = Some(candidate_direction);
+            }
+        }
+        (best != i32::MAX)
+            .then_some(direction)
+            .flatten()
+            .map(|d| UnitAction::with_parameter(TYPE_MOVE, d))
+    }
+}
+
+impl PathFinder for FloodFillPathFinder {
+    fn find_path_to_position_in_range(
+        &mut self,
+        unit: &Unit,
+        target_position: usize,
+        range: i32,
+        game_state: &GameState,
+        resource_usage: Option<&ResourceUsage>,
+    ) -> Option<UnitAction> {
+        let pgs = game_state.pgs();
+        let width = pgs.width() as usize;
+        let height = pgs.height() as usize;
+        let cell_count = width.checked_mul(height)?;
+        if target_position >= cell_count {
+            return None;
+        }
+        let target_x = (target_position % width) as i32;
+        let target_y = (target_position / width) as i32;
+        let dx = target_x - unit.x;
+        let dy = target_y - unit.y;
+        if dx * dx + dy * dy <= range * range {
+            return None;
+        }
+
+        self.free.resize(cell_count, false);
+        game_state.fill_all_free(&mut self.free).ok()?;
+        if let Some(usage) = resource_usage {
+            for position in &usage.positions_used {
+                if *position < cell_count {
+                    self.free[*position] = false;
+                }
+            }
+        }
+        self.distances.resize(cell_count, i32::MAX);
+        self.distances.fill(i32::MAX);
+        self.distances[target_position] = 0;
+        let mut queue = VecDeque::new();
+        queue.push_back(target_position);
+        while let Some(position) = queue.pop_front() {
+            let x = position % width;
+            let y = position / width;
+            // Java flood-fill order: left, up, right, down.
+            for next in neighbours_ordered(
+                x as i32,
+                y as i32,
+                width,
+                height,
+                [(-1, 0), (0, -1), (1, 0), (0, 1)],
+            ) {
+                if self.distances[next] == i32::MAX && self.free[next] {
+                    self.distances[next] = self.distances[position] + 1;
+                    queue.push_back(next);
+                }
+            }
+        }
+        self.action_from_distances(unit, width, height)
+    }
+}
+
+/// Deprecated Java A* kept for API compatibility. It uses the same search and
+/// tie-breaking as `AStarPathFinder`.
+#[derive(Clone, Debug, Default)]
+pub struct OldAStarPathFinder {
+    inner: AStarPathFinder,
+}
+
+impl PathFinder for OldAStarPathFinder {
+    fn find_path_to_position_in_range(
+        &mut self,
+        unit: &Unit,
+        target_position: usize,
+        range: i32,
+        game_state: &GameState,
+        resource_usage: Option<&ResourceUsage>,
+    ) -> Option<UnitAction> {
+        self.inner.find_path_to_position_in_range(
+            unit,
+            target_position,
+            range,
+            game_state,
+            resource_usage,
+        )
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct BfsPathFinder {
     queue: VecDeque<usize>,
@@ -385,6 +581,26 @@ fn direction_between(start: usize, destination: usize, width: usize) -> Option<i
     } else {
         None
     }
+}
+
+fn neighbours_ordered(
+    x: i32,
+    y: i32,
+    width: usize,
+    height: usize,
+    offsets: [(i32, i32); 4],
+) -> impl Iterator<Item = usize> {
+    let mut result = [usize::MAX; 4];
+    let mut count = 0;
+    for (dx, dy) in offsets {
+        let nx = x + dx;
+        let ny = y + dy;
+        if nx >= 0 && ny >= 0 && (nx as usize) < width && (ny as usize) < height {
+            result[count] = nx as usize + ny as usize * width;
+            count += 1;
+        }
+    }
+    result.into_iter().take(count)
 }
 
 fn neighbours(x: i32, y: i32, width: usize, height: usize) -> impl Iterator<Item = usize> {

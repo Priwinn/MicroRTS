@@ -20,7 +20,10 @@ pub mod xml;
 pub use action::{PlayerAction, ResourceUsage, UnitAction};
 pub use error::{Error, Result};
 pub use game::{Game, GameResult, GameSettings};
-pub use pathfinding::{AStarPathFinder, BfsPathFinder, PathFinder};
+pub use pathfinding::{
+    AStarPathFinder, BfsPathFinder, FloodFillPathFinder, GreedyPathFinder, OldAStarPathFinder,
+    PathFinder,
+};
 pub use pgs::PhysicalGameState;
 pub use state::{GameState, UnitActionAssignment};
 pub use trace::{Trace, TraceEntry};

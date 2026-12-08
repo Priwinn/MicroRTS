@@ -1,5 +1,8 @@
 use microrts::action::ResourceUsage;
-use microrts::pathfinding::{AStarPathFinder, BfsPathFinder, PathFinder};
+use microrts::pathfinding::{
+    AStarPathFinder, BfsPathFinder, FloodFillPathFinder, GreedyPathFinder, OldAStarPathFinder,
+    PathFinder,
+};
 use microrts::pgs::TERRAIN_WALL;
 use microrts::units::{Unit, UnitTypeTable};
 use microrts::{GameState, PhysicalGameState, Player};
@@ -85,6 +88,19 @@ fn bfs_and_astar_agree_on_a_corridor() {
     );
     assert!(astar.find_path(&unit, target, &state, None).is_some());
     assert!(bfs.find_path(&unit, target, &state, None).is_some());
+}
+
+#[test]
+fn all_pathfinder_variants_find_the_corridor() {
+    let state = path_state();
+    let unit = state.pgs().units[0].clone();
+    let target = 4 + 2 * state.pgs().width() as usize;
+    let mut greedy = GreedyPathFinder;
+    let mut flood = FloodFillPathFinder::default();
+    let mut old_astar = OldAStarPathFinder::default();
+    assert!(greedy.find_path(&unit, target, &state, None).is_some());
+    assert!(flood.find_path(&unit, target, &state, None).is_some());
+    assert!(old_astar.find_path(&unit, target, &state, None).is_some());
 }
 
 #[test]

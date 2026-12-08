@@ -518,6 +518,40 @@ impl GameState {
         }
     }
 
+    /// Java's `GameState.free(x, y)`: terrain is clear, no unit occupies the
+    /// cell, and no pending move/produce targets it.
+    pub fn free(&self, x: i32, y: i32) -> bool {
+        if x < 0 || y < 0 || x >= self.pgs.width() || y >= self.pgs.height() {
+            return false;
+        }
+        if self.pgs.get_terrain(x, y) != TERRAIN_NONE {
+            return false;
+        }
+        if self.pgs.get_unit_at(x, y).is_some() {
+            return false;
+        }
+        for assignment in &self.unit_actions {
+            if assignment.action.action_type != TYPE_MOVE
+                && assignment.action.action_type != TYPE_PRODUCE
+            {
+                continue;
+            }
+            let direction = assignment.action.parameter;
+            if !(0..4).contains(&direction) {
+                continue;
+            }
+            let Some(unit) = self.pgs.get_unit_by_slot(assignment.slot) else {
+                continue;
+            };
+            let target_x = unit.x + DIRECTION_OFFSET_X[direction as usize];
+            let target_y = unit.y + DIRECTION_OFFSET_Y[direction as usize];
+            if target_x == x && target_y == y {
+                return false;
+            }
+        }
+        true
+    }
+
     /// Fills a flat row-major free-cell buffer, including terrain, units, and
     /// pending move/produce reservations. Matches Java's `GameState.free`.
     pub fn fill_all_free(&self, free: &mut [bool]) -> Result<()> {
