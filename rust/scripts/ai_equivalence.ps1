@@ -40,6 +40,12 @@ param(
     [int]$MinimaxIterations = 50,
     [int]$MinimaxAbcdDepth = 2,
     [int]$MinimaxAbcdPlayout = 20,
+    # IDRTMinimax's Java runtime is wall-clock driven, so its stock action
+    # stream is not exactly comparable. Setting this > 0 makes both drivers
+    # call its deterministic fixed-horizon search directly (a complete search
+    # to that many game cycles ahead, with no wall-clock cutoff); 0 keeps the
+    # stock wall-clock behavior used by the default profiles.
+    [int]$IdrtMinimaxHorizon = 0,
     # PGSAI defaults to a 100 ms search; fixed playouts make it deterministic.
     [int]$PgsIterations = 20,
     [int]$PgsLookahead = 5,
@@ -299,6 +305,7 @@ $previousMinimaxLookahead = $env:AI_MINIMAX_LOOKAHEAD
 $previousMinimaxIterations = $env:AI_MINIMAX_ITERATIONS
 $previousMinimaxAbcdDepth = $env:AI_MINIMAX_ABCD_DEPTH
 $previousMinimaxAbcdPlayout = $env:AI_MINIMAX_ABCD_PLAYOUT
+$previousIdrtMinimaxHorizon = $env:AI_IDRTMINIMAX_HORIZON
 $previousPgsIterations = $env:AI_PGS_ITERATIONS
 $previousPgsLookahead = $env:AI_PGS_LOOKAHEAD
 $previousPgsI = $env:AI_PGS_I
@@ -328,6 +335,11 @@ if ($MinimaxIterations -gt 0) {
 }
 $env:AI_MINIMAX_ABCD_DEPTH = "$MinimaxAbcdDepth"
 $env:AI_MINIMAX_ABCD_PLAYOUT = "$MinimaxAbcdPlayout"
+if ($IdrtMinimaxHorizon -gt 0) {
+    $env:AI_IDRTMINIMAX_HORIZON = "$IdrtMinimaxHorizon"
+} else {
+    Remove-Item Env:\AI_IDRTMINIMAX_HORIZON -ErrorAction SilentlyContinue
+}
 $env:AI_PGS_ITERATIONS = "$PgsIterations"
 $env:AI_PGS_LOOKAHEAD = "$PgsLookahead"
 $env:AI_PGS_I = "$PgsI"
@@ -439,6 +451,7 @@ foreach ($map in $mapFiles) {
         @("AI_MINIMAX_ITERATIONS", $previousMinimaxIterations),
         @("AI_MINIMAX_ABCD_DEPTH", $previousMinimaxAbcdDepth),
         @("AI_MINIMAX_ABCD_PLAYOUT", $previousMinimaxAbcdPlayout),
+        @("AI_IDRTMINIMAX_HORIZON", $previousIdrtMinimaxHorizon),
         @("AI_PGS_ITERATIONS", $previousPgsIterations),
         @("AI_PGS_LOOKAHEAD", $previousPgsLookahead),
         @("AI_PGS_I", $previousPgsI),

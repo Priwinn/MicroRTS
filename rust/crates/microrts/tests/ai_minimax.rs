@@ -191,6 +191,51 @@ fn idrt_minimax_fixed_lookahead_search_is_deterministic() {
 }
 
 #[test]
+fn idrt_minimax_fixed_horizon_matches_java() {
+    let (gs, utt) = new_game();
+    let run = |horizon: i32| {
+        let mut ai = IDRTMinimax::new();
+        ai.get_action_fixed_horizon(0, &gs, horizon).unwrap()
+    };
+    // Java master: AiDump with AI_IDRTMINIMAX_HORIZON set, seed 12345,
+    // basesWorkers8x8, player 0 vs PassiveAI. A 16-cycle horizon is too
+    // shallow to see the winning push, so the two horizons must agree with
+    // Java on different actions.
+    assert_eq!(action_hash(&run(16), &utt), 4227533169844313414);
+    assert_eq!(action_hash(&run(32), &utt), 9123000606862402758);
+}
+
+#[test]
+fn idrt_minimax_fixed_horizon_stream_is_repeatable() {
+    let run = || {
+        let (mut gs, utt) = new_game();
+        let mut ai = IDRTMinimax::new();
+        let mut hashes = Vec::new();
+        for _ in 0..12 {
+            if gs.can_execute_any_action(0) {
+                let saved = microrts::rng::current_next_unit_id();
+                let mut action = ai.get_action_fixed_horizon(0, &gs, 8).unwrap();
+                // Mirror AiDump's AI_ISOLATE_UNIT_IDS: search-created units
+                // must not perturb real-game unit IDs.
+                microrts::rng::reset_next_unit_id(saved);
+                hashes.push(action_hash(&action, &utt));
+                gs.issue_safe(&mut action).unwrap();
+            } else {
+                hashes.push(FNV_OFFSET);
+            }
+            if gs.cycle().unwrap() {
+                break;
+            }
+        }
+        hashes
+    };
+    let first = run();
+    let second = run();
+    assert!(first.iter().any(|hash| *hash != FNV_OFFSET));
+    assert_eq!(first, second);
+}
+
+#[test]
 fn idrt_minimax_randomized_behaves_like_its_parent_during_play() {
     // Java quirk: getAction inherits IDRTMinimax.computeDuringOneGameFrame,
     // which calls the non-randomized search. The randomized search is exposed

@@ -1,14 +1,15 @@
 //! Rust side of the AI equivalence harness. Mirrors `rust/tools/java/AiDump.java`.
 
 use microrts::ai::ahtn::AHTNAI;
-use microrts::ai::minimax::{RTMinimax, ABCD, IDABCD};
+use microrts::ai::minimax::{IDRTMinimax, RTMinimax, ABCD, IDABCD};
 use microrts::ai::portfolio::portfoliogreedysearch::PGSAI;
 use microrts::ai::puppet::{PuppetNoPlan, PuppetSearchAB};
 use microrts::ai::{make_ai_with_utt, AIWithComputationBudget, AI};
 use microrts::observation::PartiallyObservableGameState;
 use microrts::rng;
 use microrts::units::UnitTypeTable;
-use microrts::{GameState, PhysicalGameState};
+use microrts::{GameState, PhysicalGameState, PlayerAction};
+use std::sync::Arc;
 
 const FNV_OFFSET: u64 = 0xcbf29ce484222325;
 const FNV_PRIME: u64 = 0x100000001b3;
@@ -99,6 +100,50 @@ fn state_hash(gs: &GameState) -> u64 {
     hash.0
 }
 
+/// Fixed-horizon `IDRTMinimax` harness wrapper. When
+/// `AI_IDRTMINIMAX_HORIZON` is set, each decision is one complete search to
+/// that many game cycles ahead instead of the stock wall-clock iterative
+/// deepening loop. Normal AI runtime behavior is unchanged when unset.
+struct FixedHorizonIdrtMinimax {
+    inner: IDRTMinimax,
+    horizon: i32,
+}
+
+impl AI for FixedHorizonIdrtMinimax {
+    fn reset(&mut self) {
+        self.inner.reset();
+    }
+
+    fn get_action(&mut self, player: i32, gs: &GameState) -> microrts::Result<PlayerAction> {
+        self.inner
+            .get_action_fixed_horizon(player, gs, self.horizon)
+    }
+
+    fn clone_box(&self) -> Box<dyn AI> {
+        let mut inner = IDRTMinimax::with_evaluation(
+            self.inner.time_budget,
+            Arc::clone(&self.inner.evaluation),
+        );
+        inner.set_iterations_budget(self.inner.iterations_budget);
+        Box::new(Self {
+            inner,
+            horizon: self.horizon,
+        })
+    }
+
+    fn name(&self) -> &'static str {
+        "IDRTMinimax"
+    }
+
+    fn get_parameters(&self) -> Vec<microrts::ai::ParameterSpecification> {
+        self.inner.get_parameters()
+    }
+
+    fn statistics_string(&self) -> Option<String> {
+        self.inner.statistics_string()
+    }
+}
+
 /// Constructs an AI for the harness. AHTN uses a wall-clock budget by default,
 /// which makes its global simulated-unit counter (and therefore the IDs of
 /// newly created units) run-dependent. Setting `AI_AHTN_ITERATIONS` switches
@@ -119,6 +164,9 @@ fn make_dump_ai(name: &str, seed: i64, utt: &UnitTypeTable) -> microrts::Result<
     }
 
     let minimax_lookahead = std::env::var("AI_MINIMAX_LOOKAHEAD")
+        .ok()
+        .and_then(|value| value.parse::<i32>().ok());
+    let idrt_horizon = std::env::var("AI_IDRTMINIMAX_HORIZON")
         .ok()
         .and_then(|value| value.parse::<i32>().ok());
     let minimax_iterations = std::env::var("AI_MINIMAX_ITERATIONS")
@@ -160,6 +208,16 @@ fn make_dump_ai(name: &str, seed: i64, utt: &UnitTypeTable) -> microrts::Result<
         "RTMinimax" | "ai.minimax.RTMiniMax.RTMinimax" => {
             if let Some(lookahead) = minimax_lookahead {
                 return Ok(Box::new(RTMinimax::new(lookahead)));
+            }
+        }
+        "IDRTMinimax" | "ai.minimax.RTMiniMax.IDRTMinimax" => {
+            if let Some(horizon) = idrt_horizon {
+                if horizon > 0 {
+                    return Ok(Box::new(FixedHorizonIdrtMinimax {
+                        inner: IDRTMinimax::new(),
+                        horizon,
+                    }));
+                }
             }
         }
         "ABCD" | "ai.minimax.ABCD.ABCD" => {
