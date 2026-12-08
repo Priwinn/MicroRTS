@@ -11,6 +11,8 @@ use crate::units::UnitTypeTable;
 
 pub mod abstraction;
 pub mod core;
+pub mod evaluation;
+pub mod reward;
 
 pub use core::{
     AIWithComputationBudget, ContinuingAI, InterruptibleAI, ParameterSpecification, ParameterType,
