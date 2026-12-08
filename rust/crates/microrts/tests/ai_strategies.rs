@@ -50,15 +50,17 @@ fn every_standard_strategy_returns_a_legal_player_action() {
 
 #[test]
 fn worker_rush_runs_a_headless_match() {
-    let mut settings = GameSettings::default();
-    settings.map = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../..")
-        .join("maps/8x8/basesWorkers8x8.xml")
-        .to_string_lossy()
-        .to_string();
-    settings.max_cycles = 30;
-    settings.ai1 = "WorkerRush".to_string();
-    settings.ai2 = "passive".to_string();
+    let settings = GameSettings {
+        map: Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../..")
+            .join("maps/8x8/basesWorkers8x8.xml")
+            .to_string_lossy()
+            .to_string(),
+        max_cycles: 30,
+        ai1: "WorkerRush".to_string(),
+        ai2: "passive".to_string(),
+        ..Default::default()
+    };
     let mut game = Game::new(settings).unwrap();
     let result = game.run().unwrap();
     assert_eq!(result.time, 30);

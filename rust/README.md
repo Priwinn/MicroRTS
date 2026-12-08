@@ -16,7 +16,13 @@ Useful entry points:
 - `microrts::AStarPathFinder` / `BfsPathFinder` — Java-tie-compatible pathfinding,
   including reserved-cell handling and the 600-case Java A* fixture.
 - `microrts::Trace` — XML replay and recording.
-- `microrts::Game` — headless match runner with `RandomAI`, `RandomBiasedAI`, `PassiveAI`.
+- `microrts::Game` — headless match runner with the baseline controllers and the
+  ported abstraction/search/ML controllers.
+- `microrts::ai::abstraction` — rush, defense and economy strategies.
+- `microrts::ai::{evaluation, reward, minimax, mcts, portfolio, montecarlo,
+  stochastic, machinelearning}` — AI algorithms ported from Java.
+- `docs/AI_PORT_PLAN.md` / `docs/AI_PORT_STATUS.md` — staged AI migration plan
+  and current coverage.
 - `examples/sim_dump.rs` — deterministic simulation dump used by differential tests.
 - `scripts/differential.ps1` — compares the Rust engine with Java master.
 - `scripts/action_diff.ps1` — compares legal-action ordering against Java.

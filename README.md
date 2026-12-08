@@ -15,6 +15,8 @@ behavioral equivalence against the Java master branch and a benchmark suite. See
 - [`docs/BRANCH_COMPARISON.md`](docs/BRANCH_COMPARISON.md)
 - [`docs/UNIFIED_MIGRATION_PLAN.md`](docs/UNIFIED_MIGRATION_PLAN.md)
 - [`docs/UNIFIED_PERFORMANCE.md`](docs/UNIFIED_PERFORMANCE.md)
+- [`docs/AI_PORT_PLAN.md`](docs/AI_PORT_PLAN.md)
+- [`docs/AI_PORT_STATUS.md`](docs/AI_PORT_STATUS.md)
 
 ```shell
 cd rust
