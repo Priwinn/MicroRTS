@@ -46,6 +46,31 @@ pub trait PathFinder {
         resource_usage: Option<&ResourceUsage>,
     ) -> Option<UnitAction>;
 
+    /// Java lets callers pass a raw `x + y * width` position that may be
+    /// negative (e.g. the `CRanged_Tactic` formation paths). Java's A* then
+    /// computes `targetposition % width` / `targetposition / width` with Java's
+    /// truncating arithmetic. The default keeps the unsigned contract; A*
+    /// overrides it with the exact signed behavior.
+    fn find_path_to_position_in_range_raw(
+        &mut self,
+        unit: &Unit,
+        target_position: i32,
+        range: i32,
+        game_state: &GameState,
+        resource_usage: Option<&ResourceUsage>,
+    ) -> Option<UnitAction> {
+        if target_position < 0 {
+            return None;
+        }
+        self.find_path_to_position_in_range(
+            unit,
+            target_position as usize,
+            range,
+            game_state,
+            resource_usage,
+        )
+    }
+
     fn find_path(
         &mut self,
         unit: &Unit,
@@ -430,12 +455,39 @@ impl AStarPathFinder {
         if target_position >= cell_count {
             return None;
         }
+        self.run_astar_raw(
+            unit,
+            target_position as i32,
+            range,
+            game_state,
+            resource_usage,
+        )
+    }
+
+    /// Java `AStarPathFinding.runAStar` accepts any `targetpos`; it derives
+    /// `targetx = targetpos % width` and `targety = targetpos / width` with
+    /// Java's truncating integer arithmetic, so negative or off-map positions
+    /// remain usable as heuristic/range goals. This is called by
+    /// `find_path_to_position_in_range_raw`.
+    fn run_astar_raw(
+        &mut self,
+        unit: &Unit,
+        target_position: i32,
+        range: i32,
+        game_state: &GameState,
+        resource_usage: Option<&ResourceUsage>,
+    ) -> Option<SearchResult> {
+        let pgs = game_state.pgs();
+        let width = pgs.width() as usize;
+        let height = pgs.height() as usize;
+        let cell_count = width.checked_mul(height)?;
         let start_position = unit.get_position(pgs.width()) as usize;
         if start_position >= cell_count {
             return None;
         }
-        let target_x = (target_position % width) as i32;
-        let target_y = (target_position / width) as i32;
+        // Java's `%` and `/` truncate toward zero; Rust's do the same.
+        let target_x = target_position % pgs.width();
+        let target_y = target_position / pgs.width();
 
         self.scratch.reset(cell_count);
         game_state.fill_all_free(&mut self.scratch.free).ok()?;
@@ -516,6 +568,21 @@ impl PathFinder for AStarPathFinder {
         resource_usage: Option<&ResourceUsage>,
     ) -> Option<UnitAction> {
         let result = self.run_astar(unit, target_position, range, game_state, resource_usage)?;
+        result
+            .first_direction
+            .map(|direction| UnitAction::with_parameter(TYPE_MOVE, direction))
+    }
+
+    fn find_path_to_position_in_range_raw(
+        &mut self,
+        unit: &Unit,
+        target_position: i32,
+        range: i32,
+        game_state: &GameState,
+        resource_usage: Option<&ResourceUsage>,
+    ) -> Option<UnitAction> {
+        let result =
+            self.run_astar_raw(unit, target_position, range, game_state, resource_usage)?;
         result
             .first_direction
             .map(|direction| UnitAction::with_parameter(TYPE_MOVE, direction))

@@ -4,13 +4,19 @@
 //! of Java's object-identity `HashMap<Unit, AbstractAction>`. The high-level
 //! actions are the same: move, train, build, harvest, attack and idle.
 
+pub mod crush;
+pub mod partial_observability;
 pub mod strategies;
+pub mod worker_rush_plus_plus;
 
+pub use crush::{CRangedTacticAction, CRush_V1, CRush_V2, RangedAttackAction};
+pub use partial_observability::{POHeavyRush, POLightRush, PORangedRush, POWorkerRush};
 pub use strategies::{
     EMRDeterministico, EconomyMilitaryRush, EconomyRush, EconomyRushBurster, HeavyDefense,
     HeavyRush, LightDefense, LightRush, RangedDefense, RangedRush, RushAI, SimpleEconomyRush,
     WorkerDefense, WorkerRush,
 };
+pub use worker_rush_plus_plus::WorkerRushPlusPlus;
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -27,6 +33,37 @@ pub type SharedPathFinder = Rc<RefCell<Box<dyn PathFinder>>>;
 
 pub fn shared_path_finder<P: PathFinder + 'static>(finder: P) -> SharedPathFinder {
     Rc::new(RefCell::new(Box::new(finder)))
+}
+
+/// A Java `Unit` reference captured by an abstract action.
+///
+/// Java's `CRanged_Tactic` and `RangedAttack` keep `Unit` object pointers for
+/// their target/home/enemy-base/barracks roles. Those objects stay non-null
+/// even after the unit dies (with its last coordinates), while Rust's action
+/// layer addresses units by stable slot. `UnitMemory` resolves the live unit
+/// when the slot still exists and falls back to the captured last state, which
+/// reproduces Java's stale-pointer behavior for dead immobile buildings.
+#[derive(Clone, Debug)]
+pub struct UnitMemory {
+    pub slot: u64,
+    pub last: Unit,
+}
+
+impl UnitMemory {
+    pub fn new(unit: &Unit) -> Self {
+        UnitMemory {
+            slot: unit.slot,
+            last: unit.clone(),
+        }
+    }
+
+    pub fn resolve<'a>(&'a self, gs: &'a GameState) -> &'a Unit {
+        gs.pgs().get_unit_by_slot(self.slot).unwrap_or(&self.last)
+    }
+
+    pub fn is_alive(&self, gs: &GameState) -> bool {
+        gs.pgs().get_unit_by_slot(self.slot).is_some()
+    }
 }
 
 /// High-level action. A `None` target means "use the nearest currently valid
@@ -65,6 +102,10 @@ pub enum AbstractAction {
     Idle {
         unit: u64,
     },
+    /// `ai.abstraction.cRush.CRanged_Tactic`.
+    CRangedTactic(crush::CRangedTacticAction),
+    /// `ai.abstraction.cRush.RangedAttack`.
+    CRangedAttack(crush::RangedAttackAction),
 }
 
 impl AbstractAction {
@@ -76,6 +117,8 @@ impl AbstractAction {
             | AbstractAction::Harvest { unit, .. }
             | AbstractAction::Attack { unit, .. }
             | AbstractAction::Idle { unit } => *unit,
+            AbstractAction::CRangedTactic(action) => action.unit,
+            AbstractAction::CRangedAttack(action) => action.unit,
         }
     }
 
@@ -87,6 +130,8 @@ impl AbstractAction {
             | AbstractAction::Harvest { unit, .. }
             | AbstractAction::Attack { unit, .. }
             | AbstractAction::Idle { unit } => *unit = slot,
+            AbstractAction::CRangedTactic(action) => action.unit = slot,
+            AbstractAction::CRangedAttack(action) => action.unit = slot,
         }
     }
 
@@ -112,6 +157,8 @@ impl AbstractAction {
             }
             AbstractAction::Attack { target, .. } => pgs.get_unit_by_slot(*target).is_none(),
             AbstractAction::Idle { .. } => false,
+            AbstractAction::CRangedTactic(action) => action.completed(gs),
+            AbstractAction::CRangedAttack(action) => action.completed(gs),
         }
     }
 
@@ -262,6 +309,8 @@ impl AbstractAction {
                 }
                 None
             }
+            AbstractAction::CRangedTactic(action) => action.execute(gs, ru),
+            AbstractAction::CRangedAttack(action) => action.execute(gs, ru),
         }
     }
 }
@@ -322,7 +371,9 @@ impl AbstractionLayerAI {
         self.actions.clear();
     }
 
-    fn put_action(&mut self, unit_slot: u64, action: AbstractAction) {
+    /// Insert or replace the abstract action for a unit slot. Exposed for the
+    /// custom `CRanged_Tactic`/`RangedAttack` actions.
+    pub fn put_action(&mut self, unit_slot: u64, action: AbstractAction) {
         if let Some((_, existing)) = self.actions.iter_mut().find(|(slot, _)| *slot == unit_slot) {
             *existing = action;
         } else {
@@ -543,6 +594,44 @@ impl AbstractionLayerAI {
         let y = position / pgs.width();
         self.build(unit, type_id, x, y);
         reserved.push(position as usize);
+        true
+    }
+
+    /// Java `AbstractionLayerAI.buildIfNotAlreadyBuilding` verbatim.
+    ///
+    /// Unlike the older Rust helper above, this preserves the Java bug where a
+    /// failed `findBuildingPosition` (`-1`) is still turned into a Build action
+    /// at `(-1, 0)` and stored in the action map. That stale Build is not
+    /// completed (no unit occupies `(-1, 0)`), so it blocks future retries for
+    /// the same building type. Used by the verbatim cRush, PO and
+    /// WorkerRushPlusPlus ports.
+    pub fn java_build_if_not_already_building(
+        &mut self,
+        unit: &Unit,
+        type_id: UnitTypeId,
+        desired_x: i32,
+        desired_y: i32,
+        reserved: &mut Vec<usize>,
+        pgs: &crate::pgs::PhysicalGameState,
+    ) -> bool {
+        let already = matches!(
+            self.get_abstract_action(unit.slot),
+            Some(AbstractAction::Build { type_id: existing, .. }) if *existing == type_id
+        );
+        if already {
+            return false;
+        }
+        let position = self.find_building_position(reserved, desired_x, desired_y, pgs);
+        let x = position % pgs.width();
+        let y = position / pgs.width();
+        self.build(unit, type_id, x, y);
+        // Java stores the raw integer (-1). usize::MAX can never be a real
+        // position, so it is an equivalent reserved sentinel.
+        reserved.push(if position < 0 {
+            usize::MAX
+        } else {
+            position as usize
+        });
         true
     }
 }
