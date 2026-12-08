@@ -96,7 +96,7 @@ fn abcd_first_action_matches_java() {
 }
 
 #[test]
-fn java_sqrt_evaluation_uses_integer_hit_point_division() {
+fn shared_sqrt_evaluation_uses_integer_hit_point_division() {
     let (mut gs, _) = new_game();
     {
         let pgs = gs.pgs_mut();
@@ -110,8 +110,8 @@ fn java_sqrt_evaluation_uses_integer_hit_point_division() {
     let java_eval = SimpleSqrtEvaluationFunction3::new().evaluate(0, 1, &gs);
     let shared_eval = SharedSimpleSqrt::number3().evaluate(0, 1, &gs);
     // Java: (5*20 + 0 + 1*40) vs (5*20 + 10*40 + 1*40) -> 280/680 - 1.
-    assert!((java_eval - (-0.588_235_3)).abs() < 1e-6);
-    assert!((shared_eval - java_eval).abs() > 0.4);
+    assert_eq!(shared_eval.to_bits(), 0xbf16_9696);
+    assert_eq!(shared_eval.to_bits(), java_eval.to_bits());
 }
 
 #[test]

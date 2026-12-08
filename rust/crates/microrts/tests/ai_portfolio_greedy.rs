@@ -210,12 +210,12 @@ fn pgs_matches_the_java_action_and_state_stream() {
 fn pgs_melee_cycle_135_matches_java_playout_evaluation() {
     // Regression for the 250-cycle melee gap: Java's
     // SimpleSqrtEvaluationFunction3 divides `int` hit points by `int` max hit
-    // points before `sqrt`, so damaged units score zero. The shared Rust
-    // evaluation divides in floating point and, on this state, gives unit
-    // 162's idle script a strictly higher playout score than Java does.
-    // Java PGSAI(20 playouts, lookahead 5, I=1, R=0) vs LightRush then emits
-    // this action hash at cycle 135; with the float-HP evaluation Rust picks
-    // a different script for unit 162 (idle attack at (4,9)).
+    // points before `sqrt`, so damaged units score zero. Before the shared Rust
+    // evaluation was corrected it divided in floating point and, on this state,
+    // gave unit 162's idle script a strictly higher playout score than Java
+    // does. Java PGSAI(20 playouts, lookahead 5, I=1, R=0) vs LightRush emits
+    // this action hash at cycle 135; the float-HP behavior picked a different
+    // script for unit 162 (idle attack at (4,9)).
     rng::reset_next_unit_id(0);
     let utt = utt();
     let map = Path::new(env!("CARGO_MANIFEST_DIR"))
