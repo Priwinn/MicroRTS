@@ -90,6 +90,10 @@ public class LispTokenizer {
             }
         }while(br.ready());
         
-        return currentToken.toString();
+        // Reference fix: `BufferedReader.ready()` stays true for a StringReader
+        // even at end of input, so this used to call `toString()` on a null
+        // token and make every `Term.fromString` / AST parse throw. Returning
+        // null is what the parser's sentinel loop already expects.
+        return (currentToken == null ? null : currentToken.toString());
     }    
 }
