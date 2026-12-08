@@ -11,6 +11,7 @@ use crate::units::UnitTypeTable;
 
 pub mod abstraction;
 pub mod ahtn;
+pub mod bots;
 pub mod core;
 pub mod evaluation;
 pub mod machinelearning;
@@ -340,6 +341,11 @@ pub fn make_ai_with_utt(name: &str, seed: i64, utt: &UnitTypeTable) -> Result<Bo
         WorkerDefense, WorkerRush, WorkerRushPlusPlus,
     };
     use crate::ai::ahtn::AHTNAI;
+    use crate::ai::bots::grojoa3n::{GuidedA3NW, GuidedRojoA3N, Rojo};
+    use crate::ai::bots::izanagi::Izanagi;
+    use crate::ai::bots::mayari::Mayari;
+    use crate::ai::bots::tiamat::{Tiamat, TiamatConfig};
+    use crate::ai::bots::Droplet;
     use crate::ai::mcts::{
         BS1_NaiveMCTS, BS2_NaiveMCTS, BS3_NaiveMCTS, DownsamplingUCT, InformedNaiveMCTS, NaiveMCTS,
         TwoPhaseNaiveMCTS, TwoPhaseNaiveMCTSPerNode, UCTFirstPlayUrgency, UCTUnitActions, MLPSMCTS,
@@ -362,6 +368,11 @@ pub fn make_ai_with_utt(name: &str, seed: i64, utt: &UnitTypeTable) -> Result<Bo
             Ok(Box::new(RandomBiasedSingleUnitAI::new(seed)))
         }
         "passive" | "ai.PassiveAI" | "PassiveAI" => Ok(Box::new(PassiveAI)),
+        "mayari" | "mayariBot.mayari" => Ok(Box::new(Mayari::new(utt.clone()))),
+        "CoacAI" | "ai.coac.CoacAI" => Ok(Box::new(crate::ai::bots::coac::CoacAI::new(utt))),
+        "MixedBot" | "ai.JZ.MixedBot" => Ok(Box::new(
+            crate::ai::bots::mixedbot::MixedBot::with_seed(utt.clone(), seed),
+        )),
         "WorkerRush" | "ai.abstraction.WorkerRush" => Ok(Box::new(WorkerRush::new(utt.clone()))),
         "LightRush" | "ai.abstraction.LightRush" => Ok(Box::new(LightRush::new(utt.clone()))),
         "HeavyRush" | "ai.abstraction.HeavyRush" => Ok(Box::new(HeavyRush::new(utt.clone()))),
@@ -454,6 +465,11 @@ pub fn make_ai_with_utt(name: &str, seed: i64, utt: &UnitTypeTable) -> Result<Bo
             Ok(Box::new(UCTFirstPlayUrgency::java_default_with_seed(seed)))
         }
         "AHTNAI" | "ai.ahtn.AHTNAI" => Ok(Box::new(AHTNAI::new(utt.clone())?)),
+        "GuidedRojoA3N" | "ai.competition.GRojoA3N.GuidedRojoA3N" => {
+            Ok(Box::new(GuidedRojoA3N::with_seed(utt, seed)))
+        }
+        "Rojo" | "ai.competition.rojobot.Rojo" => Ok(Box::new(Rojo::with_seed(utt, seed))),
+        "GuidedA3NW" | "ai.CMAB.GuidedA3NW" => Ok(Box::new(GuidedA3NW::with_utt_seed(utt, seed))),
         "PuppetNoPlan" | "ai.puppet.PuppetNoPlan" => Ok(Box::new(PuppetNoPlan::new(utt))),
         "PuppetSearchAB" | "ai.puppet.PuppetSearchAB" => Ok(Box::new(PuppetSearchAB::new(utt))),
         "PuppetSearchMCTS" | "ai.puppet.PuppetSearchMCTS" => {
@@ -475,6 +491,17 @@ pub fn make_ai_with_utt(name: &str, seed: i64, utt: &UnitTypeTable) -> Result<Bo
         | "ai.stochastic.UnitActionProbabilityDistributionAI" => Ok(Box::new(
             UnitActionProbabilityDistributionAI::uniform_with_seed(utt.clone(), seed),
         )),
+        "Tiamat" | "ai.competition.tiamat.Tiamat" => Ok(Box::new(Tiamat::with_config(
+            utt.clone(),
+            TiamatConfig {
+                seed,
+                ..TiamatConfig::default()
+            },
+        ))),
+        "Droplet" | "GNS.Droplet" => Ok(Box::new(Droplet::with_seed(utt.clone(), seed))),
+        "Izanagi" | "ai.competition.IzanagiBot.Izanagi" => {
+            Ok(Box::new(Izanagi::with_seed(utt.clone(), seed)))
+        }
         other => Err(Error::Unsupported(format!("unknown AI '{other}'"))),
     }
 }
