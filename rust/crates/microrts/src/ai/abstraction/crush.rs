@@ -20,6 +20,12 @@ use crate::units::{Unit, UnitTypeId, UnitTypeTable};
 /// the Java object does. `home` and `enemyBase` start null and are assigned on
 /// the first `execute` (to the acting unit and the target respectively), which
 /// mutates the action in place exactly like the Java fields.
+///
+/// Java quirks kept here: the enemy scans use `player != p.getID()`, so neutral
+/// (player -1) bases count as enemy bases; `farthestRangedAlly` is unused and
+/// not ported; and Java's `equals` tests `instanceof Attack` but then casts to
+/// `CRanged_Tactic`, so comparing against a plain `Attack` throws
+/// `ClassCastException` (the Rust action map does not use `equals`).
 #[derive(Clone)]
 pub struct CRangedTacticAction {
     pub unit: u64,
@@ -404,6 +410,11 @@ impl CRangedTacticAction {
 }
 
 /// Java `RangedAttack` action.
+///
+/// A null `racks` is safe in `execute` (`rd` stays 0, so the branch that would
+/// dereference the barracks is unreachable), but Java's `equals` dereferences
+/// `racks` unconditionally and throws when it is null. The Rust action map does
+/// not use `equals`.
 #[derive(Clone)]
 pub struct RangedAttackAction {
     pub unit: u64,
@@ -732,6 +743,8 @@ impl CRush_V1 {
         self.harvest_with_free_workers(&free_workers, player, gs);
     }
 
+    /// Rush behavior: on maps with at most 144 cells, workers rush and no
+    /// barracks is ever built (so no ranged units are trained there).
     #[allow(clippy::collapsible_if)]
     fn rush_workers_behavior(&mut self, workers: &[Unit], player: i32, gs: &GameState) {
         let nbases = count_type(gs, player, self.base_type);
@@ -930,6 +943,8 @@ impl CRush_V2 {
         let nranged = count_type(gs, player, self.ranged_type);
         let mut resources = player_resources(gs, player);
 
+        // Java's `nranged > 6` clause trains a worker regardless of the
+        // current resource count; the produce action is only filtered later.
         if (nworkers < nbases + 1
             && player_resources(gs, player) >= unit_cost(gs, self.worker_type))
             || nranged > 6
@@ -1213,6 +1228,8 @@ impl CRush_V2 {
         }
     }
 
+    /// Rush behavior: on maps with at most 144 cells, workers rush and no
+    /// barracks is ever built (so no ranged units are trained there).
     #[allow(clippy::collapsible_if)]
     fn rush_workers_behavior(&mut self, workers: &[Unit], player: i32, gs: &GameState) {
         let nbases = count_type(gs, player, self.base_type);
