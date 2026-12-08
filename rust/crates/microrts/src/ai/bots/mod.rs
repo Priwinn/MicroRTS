@@ -15,6 +15,7 @@
 //!   `ai.competition.rojobot.Rojo`, `ai.CMAB.GuidedA3NW`)
 //! - `izanagi` (`ai.competition.IzanagiBot.Izanagi`) with its
 //!   `izanagi_scripts`, `izanagi_cmab`, and `izanagi_portfolio` dependencies
+//! - `mixedbot` (`ai.JZ.MixedBot`)
 
 pub mod coac;
 pub mod droplet;
@@ -24,6 +25,7 @@ pub mod izanagi_cmab;
 pub mod izanagi_portfolio;
 pub mod izanagi_scripts;
 pub mod mayari;
+pub mod mixedbot;
 pub mod tiamat;
 
 pub use coac::CoacAI;

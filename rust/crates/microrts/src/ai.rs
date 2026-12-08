@@ -365,6 +365,9 @@ pub fn make_ai_with_utt(name: &str, seed: i64, utt: &UnitTypeTable) -> Result<Bo
         "passive" | "ai.PassiveAI" | "PassiveAI" => Ok(Box::new(PassiveAI)),
         "mayari" | "mayariBot.mayari" => Ok(Box::new(Mayari::new(utt.clone()))),
         "CoacAI" | "ai.coac.CoacAI" => Ok(Box::new(crate::ai::bots::coac::CoacAI::new(utt))),
+        "MixedBot" | "ai.JZ.MixedBot" => Ok(Box::new(
+            crate::ai::bots::mixedbot::MixedBot::with_seed(utt.clone(), seed),
+        )),
         "WorkerRush" | "ai.abstraction.WorkerRush" => Ok(Box::new(WorkerRush::new(utt.clone()))),
         "LightRush" | "ai.abstraction.LightRush" => Ok(Box::new(LightRush::new(utt.clone()))),
         "HeavyRush" | "ai.abstraction.HeavyRush" => Ok(Box::new(HeavyRush::new(utt.clone()))),
