@@ -198,6 +198,28 @@ Tests: `tests/ai_search.rs`, `tests/ai_portfolio_greedy.rs`,
 Remaining ML plumbing: `FeatureGenerator.loadTraces`/ARFF helpers, which depend
 on trace/zip infrastructure outside the model family.
 
+## External competition bots (`lib/bots`)
+
+All seven bundled bots are ported under `src/ai/bots/`:
+
+- Coac (`ai.coac.CoacAI`)
+- Droplet (`GNS.Droplet`)
+- GRojoA3N (`ai.competition.GRojoA3N.GuidedRojoA3N`, `Rojo`,
+  `GuidedA3NW`)
+- Izanagi (`ai.competition.IzanagiBot.Izanagi`)
+- mayariBot (`mayariBot.mayari`)
+- MixedBot (`ai.JZ.MixedBot`)
+- Tiamat (`ai.competition.tiamat.Tiamat`)
+
+The ports preserve each bot's source/jar quirks, use the existing abstraction,
+MCTS, evaluation and script infrastructure where behavior matches, and have
+per-bot tests (`tests/ai_bot_*.rs`). Deterministic bots are compared exactly
+with the jar; randomized/time-budgeted bots are seeded structural and smoke
+checks. `lib/bots/*` is included in the Java equivalence classpath.
+
+See `docs/BOTS_PORT_PLAN.md` for source commits, dependency maps, deviations and
+the bot smoke matrix.
+
 ## Verification
 
 - `cargo test --release`: all test binaries pass, including the new
