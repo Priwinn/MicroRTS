@@ -105,7 +105,10 @@ fn fixed_direction_first_match_binds_variable() {
     let fixed_all = PredefinedPredicates::all_matches_with_fixes(&term, &gs, fixed).unwrap();
     assert_eq!(faithful_all.len(), 4);
     assert_eq!(faithful_all, fixed_all);
-    assert_eq!(faithful_all[0][0].p, Parameter::IntegerConstant(DIRECTION_UP));
+    assert_eq!(
+        faithful_all[0][0].p,
+        Parameter::IntegerConstant(DIRECTION_UP)
+    );
 
     // Constant directions behave the same in both modes.
     let up = Term::from_string("(direction 0)").unwrap();

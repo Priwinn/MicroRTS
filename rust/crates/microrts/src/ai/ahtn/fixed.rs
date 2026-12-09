@@ -31,7 +31,7 @@ use crate::units::UnitTypeTable;
 
 use super::domain::MdRef;
 use super::predefined;
-use super::{AHTNAI, Domain};
+use super::{Domain, AHTNAI};
 
 /// Toggles for the corrections applied by [`AHTNAIFixed`].
 ///

@@ -437,9 +437,11 @@ impl PredefinedPredicates {
             | "next-available-unit"
             | "no-more-available-units"
             | "path"
-            | "path-to-attack" => {
-                Some(Self::first_match_with_fixes(term, gs, fixes).into_iter().collect())
-            }
+            | "path-to-attack" => Some(
+                Self::first_match_with_fixes(term, gs, fixes)
+                    .into_iter()
+                    .collect(),
+            ),
             "unit" => {
                 let mut all = Vec::new();
                 for unit in gs.get_units() {
@@ -613,11 +615,7 @@ fn unit_attribute_matches(
 /// Java's `can-produce.firstMatch`. With
 /// [`AHTNFixes::can_produce_parameters`] the second parameter is resolved
 /// correctly; otherwise the faithful Java lookup (`p1` again) is preserved.
-fn can_produce_first_match(
-    term: &Term,
-    gs: &GameState,
-    fixes: AHTNFixes,
-) -> Option<Vec<Binding>> {
+fn can_produce_first_match(term: &Term, gs: &GameState, fixes: AHTNFixes) -> Option<Vec<Binding>> {
     let p1 = term.parameters.first()?;
     let p2 = term.parameters.get(1)?;
 

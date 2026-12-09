@@ -484,9 +484,7 @@ pub fn make_ai_with_utt(name: &str, seed: i64, utt: &UnitTypeTable) -> Result<Bo
             Ok(Box::new(MLPSMCTSFixed::java_default_with_seed(seed)))
         }
         "AHTNAI" | "ai.ahtn.AHTNAI" => Ok(Box::new(AHTNAI::new(utt.clone())?)),
-        "AHTNAIFixed" | "ai.fixed.ahtn.AHTNAIFixed" => {
-            Ok(Box::new(AHTNAIFixed::new(utt.clone())?))
-        }
+        "AHTNAIFixed" | "ai.fixed.ahtn.AHTNAIFixed" => Ok(Box::new(AHTNAIFixed::new(utt.clone())?)),
         "GuidedRojoA3N" | "ai.competition.GRojoA3N.GuidedRojoA3N" => {
             Ok(Box::new(GuidedRojoA3N::with_seed(utt, seed)))
         }
