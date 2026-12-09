@@ -9,6 +9,11 @@ Gym-RTS action space:
 * use a large PPO minibatch (the full rollout by default) to amortize
   per-minibatch Python and CUDA launch overhead.
 
+The example also changes PPO dynamics relative to a minibatch-512 baseline:
+full-rollout updates, per-env auto-reset, independent seeds and active-cell
+loss normalization. See the "Training dynamics" section in
+``docs/ai/gym/GYM_RTS.md``. The sampler and buffer changes are dynamics-neutral.
+
 Usage:
     python python/examples/ppo.py
     python python/examples/ppo.py --envs 16 --rollout 32 --updates 4

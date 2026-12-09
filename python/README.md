@@ -59,8 +59,14 @@ actions, log_probs = sample_active_actions(
 ```
 
 `python/examples/ppo.py` is a complete GPU PPO example using this sampler and
-a full-rollout minibatch. It typically reaches 9,000-9,900 steps/s with 32 environments
-on an RTX 3080, versus 2,835 for the same network sampling every cell.
+a full-rollout minibatch. It typically reaches 9,000-9,900 steps/s with 32
+environments on an RTX 3080, versus 2,835 for the same network sampling every
+cell.
+
+The example also changes PPO dynamics (full-rollout updates, per-env reset,
+independent seeds, active-cell loss normalization). See "Training dynamics" in
+`docs/ai/gym/GYM_RTS.md`; the throughput numbers are not a sample-efficiency
+claim.
 
 The native module is built from `rust/crates/microrts-py` by maturin. See
 `docs/ai/gym/GYM_RTS.md` for the full observation/action/reward contract.

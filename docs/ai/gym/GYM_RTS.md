@@ -302,8 +302,44 @@ more than Rust's.
 `sample_active_actions` is exported from `microrts_gym`; the complete loop is
 in `python/examples/ppo.py`. The active set grows with army size, so measure on
 your map; CPU sampling cost scales with source cells rather than all map cells.
-Full-batch PPO also changes the gradient dynamics, so tune the minibatch if you
-need more gradient updates per rollout.
+
+### Training dynamics
+
+The throughput table mixes implementation changes with PPO and benchmark
+changes. Only the implementation changes are dynamics-neutral:
+
+- **Neutral:** active-cell CPU sampling, preallocated rollout buffers,
+  active-row gathering, `inference_mode` and `zero_grad(set_to_none=True)`.
+  Sampling is distributionally equivalent to the GPU path; the RNG stream and
+  float ordering differ, giving log-prob differences around 2e-6.
+- **Algorithmic or benchmark changes:** minibatch size, reset semantics,
+  seeding, entropy normalization and policy-loss normalization.
+
+Differences between the original baseline and `python/examples/ppo.py`:
+
+| Change | Effect |
+| --- | --- |
+| Minibatch 512 -> 2048 (2 epochs) | 8 -> 2 optimizer steps per rollout; 4x larger batch, lower gradient noise |
+| Reset all envs on any done -> per-env auto-reset | different episode boundaries and GAE targets |
+| All envs seed 0 -> seed + index | decorrelates initial states and opponents |
+| `entropy.mean()` -> `entropy.sum() / active_cells` | roughly 20-30x stronger entropy gradient in the measured runs |
+| `surrogate.mean()` -> active-env mean | scales the policy gradient by batch / active-env count when envs are idle |
+| Shuffle -> sequential minibatches | neutral for a full batch; matters for smaller minibatches |
+
+Per-env auto-reset is the more standard behavior; reset-all was a benchmark
+simplification. With the original PPO settings (minibatch 512, shuffled,
+batch-mean losses, reset-all, seed 0), active-cell CPU sampling alone gives
+**6,300-6,800 steps/s**, about **2.3x** over the 2,835 baseline. The rest of
+the gain to ~9,500 is a mix of the full-rollout minibatch, preallocated
+buffers, and the reset/seeding/normalization changes; it is not all
+implementation speed.
+
+To preserve the original dynamics, keep minibatch 512, shuffle each epoch, use
+`entropy.mean()` and `surrogate.mean()` over the full batch, and keep the
+reset/seeding behavior. Active-only `entropy.mean()` matches the original
+all-cell entropy because the inactive all-masked cells have zero entropy
+gradient. The example is a throughput benchmark; it has not been compared with
+the baseline on time-to-target win rate or sample efficiency.
 
 Caveats: the CPU runs use Python 3.13 + torch 2.15 (Rust) and Python 3.10 +
 torch 2.14 (Java); the GPU runs use torch 2.11.0+cu128 in both. One process,
@@ -311,7 +347,8 @@ one GPU. The Java numbers include JPype/JVM overhead while the Rust numbers
 include PyO3/NumPy conversion. The PPO network is a small local benchmark, not
 the full MicroRTS-Py gridnet architecture. The optimized Rust figure is from
 `python/examples/ppo.py`; the Java figure uses the same sampling and minibatch
-changes without the preallocated rollout buffers.
+changes without the preallocated buffers or the example's reset, seeding and
+loss-normalization changes.
 
 ## Relation to MicroRTS-Py
 
