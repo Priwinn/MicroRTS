@@ -258,11 +258,60 @@ for roughly 3.8 s of its 9.7 s loop. Pinned-memory/async transfers and a larger
 network would change the split, but the env-only 37x still does not translate
 into a 37x training speedup.
 
+### Python-side training optimizations
+
+Profiling a 32-environment GPU step showed that the environment was not the
+bottleneck:
+
+| Component | Time |
+| --- | ---: |
+| `Categorical` sampling (seven heads, all 256 cells) | 4.70 ms |
+| Policy forward | 0.51 ms |
+| Env step + observation/mask/source stacking | 0.31 ms |
+| Mask transfer | 0.08 ms |
+| Total `sample_actions` | 5.44 ms |
+
+Only about two cells per environment contain an idle unit at reset, but the
+baseline sampled every map cell. Two changes remove that waste:
+
+1. **Sample active cells on the CPU.** Index the source mask, gather only those
+   logit rows to the host, and sample with NumPy. `Categorical` costs roughly
+   380 us per head even for 64 rows because fixed CUDA launch overhead
+   dominates; the NumPy path samples all seven components in about 150 us. The
+   sampling step drops from 5.79 ms to 1.20 ms (~4.8x). The CPU log-probs match
+   torch within 2e-6.
+2. **Use a large PPO minibatch.** Per-minibatch Python/CUDA overhead dominates
+   at 512 samples: 120 ms per update versus 60 ms at 2048 with two epochs.
+   Using the full rollout with sequential indices and active-row gathering
+   reduces the update from 1.17 s to about 0.5 s per 16,384 steps.
+
+End-to-end, with preallocated rollout buffers and active-row gathering in the
+update:
+
+| Configuration | Rust steps/s | Java steps/s |
+| --- | ---: | ---: |
+| Baseline (GPU sampling every cell, minibatch 512) | 2,835 | 1,695 |
+| Active-cell CPU sampling, full-rollout minibatch | ~8,000 | 3,030 |
+| Preallocated buffers + active-first update | **~9,500** (9,000-9,900) | not measured |
+
+For Rust, the optimized loop spends about 1.22 s in rollout and 0.51 s in the
+update for 16,384 steps, versus 4.61 s + 1.17 s at baseline. Java remains
+rollout-bound at roughly 4.8 s because each JPype environment step costs far
+more than Rust's.
+
+`sample_active_actions` is exported from `microrts_gym`; the complete loop is
+in `python/examples/ppo.py`. The active set grows with army size, so measure on
+your map; CPU sampling cost scales with source cells rather than all map cells.
+Full-batch PPO also changes the gradient dynamics, so tune the minibatch if you
+need more gradient updates per rollout.
+
 Caveats: the CPU runs use Python 3.13 + torch 2.15 (Rust) and Python 3.10 +
 torch 2.14 (Java); the GPU runs use torch 2.11.0+cu128 in both. One process,
 one GPU. The Java numbers include JPype/JVM overhead while the Rust numbers
 include PyO3/NumPy conversion. The PPO network is a small local benchmark, not
-the full MicroRTS-Py gridnet architecture.
+the full MicroRTS-Py gridnet architecture. The optimized Rust figure is from
+`python/examples/ppo.py`; the Java figure uses the same sampling and minibatch
+changes without the preallocated rollout buffers.
 
 ## Relation to MicroRTS-Py
 

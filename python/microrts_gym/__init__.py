@@ -12,6 +12,7 @@ import gymnasium as gym
 import numpy as np
 
 from . import _native
+from .sampling import sample_active_actions
 
 __all__ = [
     "MicroRTSEnv",
@@ -19,6 +20,7 @@ __all__ = [
     "Agent",
     "run_match",
     "list_agents",
+    "sample_active_actions",
     "version",
 ]
 
@@ -122,6 +124,11 @@ class MicroRTSEnv(gym.Env):
         return np.asarray(self._env.observation(), dtype=np.uint8).reshape(
             self.height, self.width, self.channels
         )
+
+    @property
+    def action_dims(self) -> tuple[int, ...]:
+        """Per-cell action component sizes, e.g. ``(6, 4, 4, 4, 4, 7, 49)``."""
+        return tuple(self._dims)
 
     @property
     def time(self) -> int:
