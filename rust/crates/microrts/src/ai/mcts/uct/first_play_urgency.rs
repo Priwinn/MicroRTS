@@ -138,8 +138,9 @@ fn fpu_select_leaf(
     let two_evaluation_bound = 2.0 * evaluation_bound;
     let c = UCTNodeFirstPlayUrgency::C as f64;
     let ln_parent_visits = parent_visits.ln();
-    let mut best_score = 0.0f64;
+    let fpu_value = nodes[node_index].fpu_value;
     let mut best = None;
+    let mut best_score = None;
     {
         // Borrow the child list directly instead of cloning it every visit.
         let children = nodes[node_index]
@@ -148,8 +149,8 @@ fn fpu_select_leaf(
             .as_ref()
             .expect("non-terminal node has children");
         if let Some((&first, rest)) = children.split_first() {
-            best = Some(first);
-            best_score = fpu_child_score(
+            let mut best_index = first;
+            let mut score = fpu_child_score(
                 nodes[first].base.accum_evaluation,
                 nodes[first].base.visit_count,
                 parent_type,
@@ -168,17 +169,18 @@ fn fpu_select_leaf(
                     c,
                     ln_parent_visits,
                 );
-                if tmp > best_score {
-                    best = Some(child_index);
-                    best_score = tmp;
+                if tmp > score {
+                    best_index = child_index;
+                    score = tmp;
                 }
             }
+            best = Some(best_index);
+            best_score = Some(score);
         }
     }
 
-    let fpu_value = nodes[node_index].fpu_value;
-    if let Some(best_index) = best {
-        if best_score > fpu_value {
+    if let (Some(best_index), Some(score)) = (best, best_score) {
+        if score > fpu_value {
             return fpu_select_leaf(nodes, best_index, maxplayer, minplayer, max_depth);
         }
     }

@@ -196,7 +196,6 @@ fn downsampling_select_leaf(
     let parent_visits = nodes[node_index].base.visit_count as f64;
     let ln_parent_visits = parent_visits.ln();
     let c = DownsamplingUCTNode::C as f64;
-    let mut best_score = 0.0f64;
     let mut best = None;
     {
         // Borrow the child list directly instead of cloning it every visit.
@@ -206,8 +205,8 @@ fn downsampling_select_leaf(
             .as_ref()
             .expect("non-terminal node has children");
         if let Some((&first, rest)) = children.split_first() {
-            best = Some(first);
-            best_score = downsampling_child_score(
+            let mut best_index = first;
+            let mut best_score = downsampling_child_score(
                 nodes[first].base.accum_evaluation,
                 nodes[first].base.visit_count,
                 node_type,
@@ -227,10 +226,11 @@ fn downsampling_select_leaf(
                     ln_parent_visits,
                 );
                 if tmp > best_score {
-                    best = Some(child_index);
+                    best_index = child_index;
                     best_score = tmp;
                 }
             }
+            best = Some(best_index);
         }
     }
 

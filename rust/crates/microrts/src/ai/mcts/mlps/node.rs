@@ -193,7 +193,6 @@ pub fn select_leaf(
     let mut not_sampled_yet_ids: Vec<usize> = Vec::new();
     {
         let node = &mut nodes[node_index];
-        let table_len = node.unit_action_table.as_ref().expect("table").len();
         let max_nactions = node.max_nactions;
         // Java computes `Math.log(node.visit_count)` for every action; it is the
         // same value within this node visit, so hoist it (bit-identical).

@@ -171,7 +171,6 @@ fn unit_actions_select_leaf(
     let evaluation_bound = nodes[node_index].evaluation_bound as f64;
     let two_evaluation_bound = 2.0 * evaluation_bound;
     let c = UCTUnitActionsNode::C as f64;
-    let mut best_score = 0.0f64;
     let mut best = None;
     {
         // Borrow the child list directly instead of cloning it every visit.
@@ -181,8 +180,8 @@ fn unit_actions_select_leaf(
             .as_ref()
             .expect("children checked above");
         if let Some((&first, rest)) = children.split_first() {
-            best = Some(first);
-            best_score = unit_actions_child_score(
+            let mut best_index = first;
+            let mut best_score = unit_actions_child_score(
                 nodes[first].base.accum_evaluation,
                 nodes[first].base.visit_count,
                 parent_type,
@@ -202,10 +201,11 @@ fn unit_actions_select_leaf(
                     parent_visits,
                 );
                 if tmp > best_score {
-                    best = Some(child_index);
+                    best_index = child_index;
                     best_score = tmp;
                 }
             }
+            best = Some(best_index);
         }
     }
 
