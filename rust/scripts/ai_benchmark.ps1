@@ -11,6 +11,8 @@
 
   Java is warmed with one discarded match because JIT warmup otherwise makes
   the first measured match unrepresentative. Rust is warmed too for symmetry.
+  `-AhtnPlayoutLookahead` overrides AHTN's playout horizon (0 disables the
+  playout and measures the planner alone).
 
 .EXAMPLE
   ./scripts/ai_benchmark.ps1 -Mode fixed
@@ -26,6 +28,7 @@ param(
     [int]$Seed = 12345,
     [int]$Warmup = 1,
     [int]$TimeoutSec = 300,
+    [int]$AhtnPlayoutLookahead = -1,
     [string]$OutFile = "",
     [switch]$SkipBuild
 )
@@ -124,6 +127,7 @@ if ($Cycles -eq 0) {
 $previous = @{
     AI_TIME_BUDGET_MS = $env:AI_TIME_BUDGET_MS
     AI_AHTN_ITERATIONS = $env:AI_AHTN_ITERATIONS
+    AI_AHTN_PLAYOUT_LOOKAHEAD = $env:AI_AHTN_PLAYOUT_LOOKAHEAD
     AI_PUPPET_ITERATIONS = $env:AI_PUPPET_ITERATIONS
     AI_PUPPET_PLAN_PLAYOUTS = $env:AI_PUPPET_PLAN_PLAYOUTS
     AI_MINIMAX_LOOKAHEAD = $env:AI_MINIMAX_LOOKAHEAD
@@ -144,6 +148,11 @@ try {
     $env:AI_ISOLATE_UNIT_IDS = "1"
     $env:AI_TIMING = "1"
     $env:AI_STATS = "1"
+    if ($AhtnPlayoutLookahead -ge 0) {
+        $env:AI_AHTN_PLAYOUT_LOOKAHEAD = "$AhtnPlayoutLookahead"
+    } else {
+        Remove-Item Env:\AI_AHTN_PLAYOUT_LOOKAHEAD -ErrorAction SilentlyContinue
+    }
 
     if ($Mode -eq "fixed") {
         Remove-Item Env:\AI_TIME_BUDGET_MS -ErrorAction SilentlyContinue

@@ -281,6 +281,11 @@ public final class AiDump {
             budgeted.setTimeBudget(0);
             budgeted.setIterationsBudget(Integer.parseInt(iterations));
         }
+        String playoutLookahead = System.getenv("AI_AHTN_PLAYOUT_LOOKAHEAD");
+        if (playoutLookahead != null) {
+            ai.getClass().getMethod("setPlayoutLookahead", int.class)
+                    .invoke(ai, Integer.parseInt(playoutLookahead));
+        }
         return ai;
     }
 

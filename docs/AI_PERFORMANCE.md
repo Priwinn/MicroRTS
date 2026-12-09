@@ -107,10 +107,17 @@ Observations:
   logic, and the larger melee state reverses the 8x8 result.
 - `AHTNAI` at a fixed 100 playouts is **0.91x** on 8x8 and **0.88x** on melee,
   i.e. slightly slower in Rust. It is not a correctness issue: the AHTN
-  standard-profile cases are exact. The port allocates and clones method
-  decomposition state through owned Rust structures, and at this small fixed
-  budget that overhead exceeds the savings. AHTN is faster at a wall-clock
-  budget (see below), where it can complete its search sooner. Other
+  standard-profile cases are exact, and the planner statistics are identical
+  (max 35 leaves, 510 nodes, depth 70 on 8x8), so both sides do the same search.
+  An isolation run with `PLAYOUT_LOOKAHEAD=0` (planner only) measured **0.73x**
+  (408 ms Java vs 559 ms Rust), while the normal 100-cycle playout measured
+  **0.85-0.91x**. The Rust playout is therefore faster and narrows the gap; the
+  regression is constant-factor planner bookkeeping. The port represents each
+  decomposition node as `Rc<RefCell<...>>` with a `u64` identity map and copies
+  `Vec<MdRef>` subelement/operator lists in hot execution-cycle paths, whereas
+  Java uses plain mutable object references and iterates live lists. At this
+  small fixed budget those costs exceed the playout savings. AHTN is faster at a
+  wall-clock budget (see below), where it can complete its search sooner. Other
   fixed-budget regressions are covered in the melee and randomized-bot sections.
 
 ### Melee (`melee14x12Mixed18`)
@@ -321,6 +328,11 @@ From the repository root:
           'ai.competition.IzanagiBot.Izanagi', 'ai.JZ.MixedBot',
           'ai.competition.tiamat.Tiamat') -Cycles 10 -Warmup 1
 
+# AHTN planner-only isolation (skips the 100-cycle playout).
+./rust/scripts/ai_benchmark.ps1 -Mode fixed `
+    -Maps @('maps/8x8/basesWorkers8x8.xml') -Ai @('ai.ahtn.AHTNAI') `
+    -Cycles 40 -Warmup 1 -AhtnPlayoutLookahead 0
+
 # Fair first-cycle MCTS iteration comparison.
 ./rust/scripts/ai_benchmark.ps1 -Mode time50 -Cycles 1 -Warmup 1 `
     -Ai @('ai.mcts.uct.UCT', 'ai.mcts.naivemcts.NaiveMCTS',
@@ -335,8 +347,10 @@ From the repository root:
 
 Use `-OutFile <path>` to save the CSV, `-SkipBuild` to reuse existing
 binaries, `-Ai`/`-Maps` to narrow a run, `-ExcludeAi` to drop controllers from
-the default list, and `-TimeoutSec` to change the per-invocation cap (default
-300 s). The harness restores all `AI_*` environment variables when it exits.
+the default list, `-TimeoutSec` to change the per-invocation cap (default
+300 s), and `-AhtnPlayoutLookahead` to override AHTN's playout horizon
+(`0` measures the planner alone). The harness restores all `AI_*` environment
+variables when it exits.
 
 ## Artifacts
 

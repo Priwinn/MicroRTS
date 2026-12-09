@@ -252,6 +252,12 @@ fn make_dump_ai(name: &str, seed: i64, utt: &UnitTypeTable) -> microrts::Result<
             let mut ai = AHTNAI::new(utt.clone())?;
             ai.set_time_budget(0);
             ai.set_iterations_budget(iterations);
+            if let Some(lookahead) = std::env::var("AI_AHTN_PLAYOUT_LOOKAHEAD")
+                .ok()
+                .and_then(|value| value.parse::<i32>().ok())
+            {
+                ai.set_playout_lookahead(lookahead);
+            }
             return Ok(Box::new(ai));
         }
     }
