@@ -319,32 +319,37 @@ Differences between the original baseline and `python/examples/ppo.py`:
 
 | Change | Effect |
 | --- | --- |
-| Minibatch 512 -> 2048 (2 epochs) | 8 -> 2 optimizer steps per rollout; 4x larger batch, lower gradient noise |
-| Reset all envs on any done -> per-env auto-reset | different episode boundaries and GAE targets |
+| Minibatch 512 -> full rollout (or `--minibatch`) | fewer, larger updates; lower gradient noise |
 | All envs seed 0 -> seed + index | decorrelates initial states and opponents |
-| `entropy.mean()` -> `entropy.sum() / active_cells` | roughly 20-30x stronger entropy gradient in the measured runs |
+| `entropy.mean()` -> `entropy.sum() / batch_size` | same per-batch scale; inactive rows contribute zero |
 | `surrogate.mean()` -> active-env mean | scales the policy gradient by batch / active-env count when envs are idle |
 | Shuffle -> sequential minibatches | neutral for a full batch; matters for smaller minibatches |
 
-Per-env auto-reset is the more standard behavior; reset-all was a benchmark
-simplification.
+Both modes reset only the finished environment, matching the vendored
+MicroRTS-Py `step_wait`.
 
-`python/examples/ppo.py --reference-dynamics` selects the dynamics-preserving
-preset: minibatch 512, shuffled epochs, reset-all, uniform seeding and
-batch-mean losses. It keeps the CPU sampler and preallocated buffers but
-overrides `--minibatch` and `--epochs`.
+`python/examples/ppo.py --reference-dynamics` selects batch-mean losses,
+shuffled epochs and uniform seeding. It keeps the CPU sampler and
+preallocated buffers; `--minibatch 0` keeps the reference default of 512, and
+`--epochs` is respected, so paper settings such as
+`--minibatch 3072 --epochs 4` can be selected. The reference preset also uses
+`max_steps=2000`, per-minibatch advantage normalization, `0.5 * MSE` value loss
+and Adam `eps=1e-5`. It does not implement the paper's LR annealing, clipped
+value loss, GridNet architecture or the 6x6 map; those are not in the current
+source.
 
 | Preset | Rust steps/s | Relative to baseline |
 | --- | ---: | ---: |
 | Reference dynamics (`--reference-dynamics`) | 7,700-7,950 | ~2.7x |
 | Fast default | 9,000-9,900 | ~3.35x |
 
-Active-only `entropy.mean()` matches the original all-cell entropy because the
-inactive all-masked cells have zero entropy gradient. The reference preset is
-therefore the one to use for controlled comparisons; the fast preset's
-additional ~1.2x comes from the dynamics-changing settings above. The example
-is a throughput benchmark; it has not been compared with the baseline on
-time-to-target win rate or sample efficiency.
+Fast mode divides active-cell entropy by the batch size, so `--entropy-coef`
+keeps the paper's per-batch scale. The policy loss still averages over active
+environments. The reference preset is the one to use for controlled
+comparisons; the fast preset's additional ~1.2x comes from the dynamics-changing
+settings above. Use `--eval-games 100` to measure win rate against the
+configured opponent after training, and `--train-hours` to stop long runs with
+time left for evaluation.
 
 Caveats: the CPU runs use Python 3.13 + torch 2.15 (Rust) and Python 3.10 +
 torch 2.14 (Java); the GPU runs use torch 2.11.0+cu128 in both. One process,

@@ -69,8 +69,41 @@ independent seeds, active-cell loss normalization). See "Training dynamics" in
 claim.
 
 For controlled comparisons, add `--reference-dynamics`. It keeps the original
-minibatch-512, shuffled, reset-all, uniform-seed and batch-mean settings while
-retaining the CPU sampler and buffers, and reaches about 7,700-7,950 steps/s.
+minibatch-512, shuffled, uniform-seed and batch-mean settings while retaining
+the CPU sampler and buffers.
+
+## Backend implementations
+
+Three bot-only Rust-backed alternatives live in `microrts_gym.backends`:
+
+| Backend | Class / import | Surface |
+| --- | --- | --- |
+| Drop-in | `microrts_gym.backends.MicroRTSGridModeVecEnv` | Old Gym-MicroRTS 4-tuple API, `get_action_mask`, `action_plane_space`, `source_unit_mask` |
+| Behavior | `microrts_gym.backends.MicroRTSVecEnv` | Gymnasium 5-tuple, same observations/actions/rewards/masks |
+| Fast | `microrts_gym.backends.FastMicroRTSVecEnv` | Preallocated uint8 buffers, 2-tuple `(rewards, dones)` |
+
+The drop-in class is a separate implementation; it does not modify the
+vendored `gym_microrts` package. Self-play is not implemented, and rendering is
+unsupported. Use the common training adapter through the example:
+
+```bash
+python python/examples/ppo.py --backend dropin
+python python/examples/ppo.py --backend behavior
+python python/examples/ppo.py --backend fast
+```
+
+`--reference-dynamics` applies to all three. Short 32-env comparison
+(64-step rollout, 10 updates; relative numbers, not a long benchmark):
+
+| Backend | Steps/s |
+| --- | ---: |
+| native | 5,180 |
+| drop-in | 3,899 |
+| behavior | 4,176 |
+| fast | 5,053 |
+
+The drop-in/behavior wrappers pay for the old int32/stacked API; the fast
+wrapper keeps the preallocated uint8 path.
 
 The native module is built from `rust/crates/microrts-py` by maturin. See
 `docs/ai/gym/GYM_RTS.md` for the full observation/action/reward contract.
