@@ -1,19 +1,28 @@
 //! Rust side of the AI equivalence harness. Mirrors `rust/tools/java/AiDump.java`.
 
-use microrts::ai::ahtn::AHTNAI;
-use microrts::ai::bots::droplet::Droplet;
-use microrts::ai::bots::grojoa3n::GuidedRojoA3N;
-use microrts::ai::bots::izanagi::Izanagi;
+use microrts::ai::ahtn::{AHTNAIFixed, AHTNAI};
+use microrts::ai::bots::droplet::{Droplet, DropletFixed};
+use microrts::ai::bots::grojoa3n::{GuidedRojoA3N, GuidedRojoA3NFixed};
+use microrts::ai::bots::izanagi::{Izanagi, IzanagiFixed};
+use microrts::ai::bots::mixedbot::{MixedBot, MixedBotFixed};
+use microrts::ai::bots::tiamat::{Tiamat, TiamatConfig, TiamatFixed};
 use microrts::ai::mcts::{
-    BS1_NaiveMCTS, BS2_NaiveMCTS, BS3_NaiveMCTS, DownsamplingUCT, InformedNaiveMCTS, NaiveMCTS,
-    TwoPhaseNaiveMCTS, TwoPhaseNaiveMCTSPerNode, UCTFirstPlayUrgency, UCTUnitActions, MLPSMCTS,
-    UCT,
+    BS1_NaiveMCTS, BS1_NaiveMCTSFixed, BS2_NaiveMCTS, BS2_NaiveMCTSFixed, BS3_NaiveMCTS,
+    BS3_NaiveMCTSFixed, DownsamplingUCT, InformedNaiveMCTS, MLPSMCTSFixed, NaiveMCTS,
+    TwoPhaseNaiveMCTS, TwoPhaseNaiveMCTSPerNode, UCTFirstPlayUrgency, UCTFixed, UCTUnitActions,
+    UCTUnitActionsFixed, MLPSMCTS, UCT,
 };
-use microrts::ai::minimax::{IDRTMinimax, RTMinimax, ABCD, IDABCD};
+use microrts::ai::minimax::{
+    ABCDFixed, IDABCDFixed, IDRTMinimax, IDRTMinimaxRandomized, IDRTMinimaxRandomizedFixed,
+    RTMinimax, ABCD, IDABCD,
+};
 use microrts::ai::montecarlo::MonteCarlo;
 use microrts::ai::portfolio::portfoliogreedysearch::PGSAI;
 use microrts::ai::portfolio::PortfolioAI;
-use microrts::ai::puppet::{PuppetNoPlan, PuppetSearchAB};
+use microrts::ai::puppet::{
+    PuppetNoPlan, PuppetNoPlanFixed, PuppetSearchAB, PuppetSearchABFixed, PuppetSearchMCTS,
+    PuppetSearchMCTSFixed,
+};
 use microrts::ai::{make_ai_with_utt, AIWithComputationBudget, AI};
 use microrts::observation::PartiallyObservableGameState;
 use microrts::rng;
@@ -169,7 +178,10 @@ fn apply_iterations<T: AIWithComputationBudget + 'static>(
     mut ai: T,
     iterations: i32,
 ) -> Box<dyn AI> {
-    ai.set_time_budget(0);
+    // -1 means "no wall-clock limit" for every ported budget loop. Using 0
+    // here would make the controllers that test `time_budget >= 0` stop after
+    // a single playout, turning an iteration benchmark into a one-playout one.
+    ai.set_time_budget(-1);
     ai.set_iterations_budget(iterations);
     Box::new(ai)
 }
@@ -237,6 +249,30 @@ fn make_fixed_iteration_ai(
         )))),
         "ai.portfolio.PortfolioAI" => Some(Ok(apply_iterations(
             PortfolioAI::default_portfolio_with_seed(utt, seed),
+            iterations,
+        ))),
+        "UCTFixed" | "ai.fixed.mcts.UCTFixed" => Some(Ok(apply_iterations(
+            UCTFixed::java_default_with_seed(seed),
+            iterations,
+        ))),
+        "UCTUnitActionsFixed" | "ai.fixed.mcts.UCTUnitActionsFixed" => Some(Ok(apply_iterations(
+            UCTUnitActionsFixed::java_default_with_seed(seed),
+            iterations,
+        ))),
+        "BS1_NaiveMCTSFixed" | "ai.fixed.mcts.BS1_NaiveMCTSFixed" => Some(Ok(apply_iterations(
+            BS1_NaiveMCTSFixed::java_default_with_seed(seed),
+            iterations,
+        ))),
+        "BS2_NaiveMCTSFixed" | "ai.fixed.mcts.BS2_NaiveMCTSFixed" => Some(Ok(apply_iterations(
+            BS2_NaiveMCTSFixed::java_default_with_seed(seed),
+            iterations,
+        ))),
+        "BS3_NaiveMCTSFixed" | "ai.fixed.mcts.BS3_NaiveMCTSFixed" => Some(Ok(apply_iterations(
+            BS3_NaiveMCTSFixed::java_default_with_seed(seed),
+            iterations,
+        ))),
+        "MLPSMCTSFixed" | "ai.fixed.mcts.MLPSMCTSFixed" => Some(Ok(apply_iterations(
+            MLPSMCTSFixed::java_default_with_seed(seed),
             iterations,
         ))),
         _ => None,
@@ -320,6 +356,12 @@ fn make_time_limited_ai(
             Droplet::with_seed(utt.clone(), seed),
             ms,
         ))),
+        "IDRTMinimaxRandomized" | "ai.minimax.RTMiniMax.IDRTMinimaxRandomized" => Some(Ok(
+            apply_time_budget(IDRTMinimaxRandomized::with_utt(utt), ms),
+        )),
+        "IDRTMinimaxRandomizedFixed" | "ai.fixed.minimax.IDRTMinimaxRandomizedFixed" => Some(Ok(
+            apply_time_budget(IDRTMinimaxRandomizedFixed::with_utt(utt), ms),
+        )),
         _ => None,
     }
 }
@@ -339,8 +381,17 @@ fn make_fixed_bot_ai(
             iterations,
             seed,
         )))),
+        "DropletFixed" | "ai.fixed.droplet.DropletFixed" => Some(Ok(Box::new(
+            DropletFixed::with_search_budget(utt.clone(), -1, iterations, seed),
+        ))),
         "ai.competition.GRojoA3N.GuidedRojoA3N" => {
             let mut ai = GuidedRojoA3N::with_seed(utt, seed);
+            ai.set_time_budget(-1);
+            ai.set_iterations_budget(iterations);
+            Some(Ok(Box::new(ai)))
+        }
+        "GuidedRojoA3NFixed" | "ai.fixed.grojoa3n.GuidedRojoA3NFixed" => {
+            let mut ai = GuidedRojoA3NFixed::with_seed(utt, seed);
             ai.set_time_budget(-1);
             ai.set_iterations_budget(iterations);
             Some(Ok(Box::new(ai)))
@@ -350,6 +401,48 @@ fn make_fixed_bot_ai(
             iterations,
             seed,
         )))),
+        "IzanagiFixed" | "ai.fixed.izanagi.IzanagiFixed" => Some(Ok(Box::new(
+            IzanagiFixed::with_search_iterations(utt.clone(), iterations, seed),
+        ))),
+        // MixedBot's override is a per-decision inner search budget in
+        // milliseconds; keep the same small bound for both variants.
+        "MixedBot" | "ai.JZ.MixedBot" => {
+            let mut ai = MixedBot::with_seed(utt.clone(), seed);
+            ai.set_search_budget_override(Some(iterations.min(5)));
+            Some(Ok(Box::new(ai)))
+        }
+        "MixedBotFixed" | "ai.fixed.mixedbot.MixedBotFixed" | "ai.fixed.mixedbot.MixedBot" => {
+            let mut ai = MixedBotFixed::with_seed(utt.clone(), seed);
+            ai.set_search_budget_override(Some(iterations.min(5)));
+            Some(Ok(Box::new(ai)))
+        }
+        // Tiamat's inner SSS gets an explicit small budget for both variants.
+        "Tiamat" | "ai.competition.tiamat.Tiamat" | "ai.JZ.Tiamat" => {
+            Some(Ok(Box::new(Tiamat::with_config(
+                utt.clone(),
+                TiamatConfig {
+                    seed,
+                    time_budget: -1,
+                    iterations_budget: -1,
+                    inner_time_budget: iterations.min(2),
+                    lookahead: 4,
+                    sum_playouts: 2,
+                },
+            ))))
+        }
+        "TiamatFixed" | "ai.fixed.tiamat.TiamatFixed" | "ai.fixed.tiamat.Tiamat" => {
+            Some(Ok(Box::new(TiamatFixed::with_config(
+                utt.clone(),
+                TiamatConfig {
+                    seed,
+                    time_budget: -1,
+                    iterations_budget: -1,
+                    inner_time_budget: iterations.min(2),
+                    lookahead: 4,
+                    sum_playouts: 2,
+                },
+            ))))
+        }
         _ => None,
     }
 }
@@ -379,19 +472,29 @@ fn make_dump_ai(name: &str, seed: i64, utt: &UnitTypeTable) -> microrts::Result<
             return result;
         }
     }
-    let is_ahtn = name == "AHTNAI" || name == "ai.ahtn.AHTNAI";
+    let ahtn_fixed = name == "AHTNAIFixed" || name == "ai.fixed.ahtn.AHTNAIFixed";
+    let is_ahtn = ahtn_fixed || name == "AHTNAI" || name == "ai.ahtn.AHTNAI";
     let iterations = std::env::var("AI_AHTN_ITERATIONS")
         .ok()
         .and_then(|value| value.parse::<i32>().ok());
     if is_ahtn {
         if let Some(iterations) = iterations {
+            let lookahead = std::env::var("AI_AHTN_PLAYOUT_LOOKAHEAD")
+                .ok()
+                .and_then(|value| value.parse::<i32>().ok());
+            if ahtn_fixed {
+                let mut ai = AHTNAIFixed::new(utt.clone())?;
+                ai.set_time_budget(0);
+                ai.set_iterations_budget(iterations);
+                if let Some(lookahead) = lookahead {
+                    ai.set_playout_lookahead(lookahead);
+                }
+                return Ok(Box::new(ai));
+            }
             let mut ai = AHTNAI::new(utt.clone())?;
             ai.set_time_budget(0);
             ai.set_iterations_budget(iterations);
-            if let Some(lookahead) = std::env::var("AI_AHTN_PLAYOUT_LOOKAHEAD")
-                .ok()
-                .and_then(|value| value.parse::<i32>().ok())
-            {
+            if let Some(lookahead) = lookahead {
                 ai.set_playout_lookahead(lookahead);
             }
             return Ok(Box::new(ai));
@@ -464,9 +567,42 @@ fn make_dump_ai(name: &str, seed: i64, utt: &UnitTypeTable) -> microrts::Result<
                 )));
             }
         }
+        "ABCDFixed" | "ai.fixed.minimax.ABCDFixed" => {
+            if abcd_depth.is_some() || abcd_playout.is_some() {
+                return Ok(Box::new(ABCDFixed::with_limits(
+                    utt,
+                    abcd_depth.unwrap_or(4),
+                    abcd_playout.unwrap_or(100),
+                )));
+            }
+        }
         "IDABCD" | "ai.minimax.ABCD.IDABCD" => {
             if let Some(iterations) = minimax_iterations {
                 let mut ai = IDABCD::with_utt(utt);
+                ai.set_time_budget(0);
+                ai.set_iterations_budget(iterations);
+                return Ok(Box::new(ai));
+            }
+        }
+        "IDABCDFixed" | "ai.fixed.minimax.IDABCDFixed" => {
+            if let Some(iterations) = minimax_iterations {
+                let mut ai = IDABCDFixed::with_utt(utt);
+                ai.set_time_budget(0);
+                ai.set_iterations_budget(iterations);
+                return Ok(Box::new(ai));
+            }
+        }
+        "IDRTMinimaxRandomized" | "ai.minimax.RTMiniMax.IDRTMinimaxRandomized" => {
+            if let Some(iterations) = minimax_iterations {
+                let mut ai = IDRTMinimaxRandomized::with_utt(utt);
+                ai.set_time_budget(0);
+                ai.set_iterations_budget(iterations);
+                return Ok(Box::new(ai));
+            }
+        }
+        "IDRTMinimaxRandomizedFixed" | "ai.fixed.minimax.IDRTMinimaxRandomizedFixed" => {
+            if let Some(iterations) = minimax_iterations {
+                let mut ai = IDRTMinimaxRandomizedFixed::with_utt(utt);
                 ai.set_time_budget(0);
                 ai.set_iterations_budget(iterations);
                 return Ok(Box::new(ai));
@@ -487,6 +623,14 @@ fn make_dump_ai(name: &str, seed: i64, utt: &UnitTypeTable) -> microrts::Result<
             }
             return Ok(Box::new(ai));
         }
+        "PuppetNoPlanFixed" | "ai.fixed.puppet.PuppetNoPlanFixed" => {
+            let mut ai = PuppetNoPlanFixed::new(utt);
+            if let Some(iterations) = puppet_iterations {
+                ai.set_time_budget(-1);
+                ai.set_iterations_budget(iterations);
+            }
+            return Ok(Box::new(ai));
+        }
         "PuppetSearchAB" | "ai.puppet.PuppetSearchAB" => {
             let mut ai = PuppetSearchAB::new(utt);
             if let Some(iterations) = puppet_iterations {
@@ -501,6 +645,31 @@ fn make_dump_ai(name: &str, seed: i64, utt: &UnitTypeTable) -> microrts::Result<
                 }
             }
             return Ok(Box::new(ai));
+        }
+        "PuppetSearchABFixed" | "ai.fixed.puppet.PuppetSearchABFixed" => {
+            let mut ai = PuppetSearchABFixed::new(utt);
+            if let Some(iterations) = puppet_iterations {
+                ai.set_time_budget(-1);
+                ai.set_iterations_budget(iterations);
+                ai.inner_mut().set_plan_time_budget(-1);
+                if let Some(playouts) = std::env::var("AI_PUPPET_PLAN_PLAYOUTS")
+                    .ok()
+                    .and_then(|value| value.parse::<i32>().ok())
+                {
+                    ai.inner_mut().set_plan_iterations_budget(playouts);
+                }
+            }
+            return Ok(Box::new(ai));
+        }
+        "PuppetSearchMCTS" | "ai.puppet.PuppetSearchMCTS" => {
+            if let Some(iterations) = puppet_iterations {
+                return Ok(Box::new(PuppetSearchMCTS::with_utt(utt, iterations)));
+            }
+        }
+        "PuppetSearchMCTSFixed" | "ai.fixed.puppet.PuppetSearchMCTSFixed" => {
+            if let Some(iterations) = puppet_iterations {
+                return Ok(Box::new(PuppetSearchMCTSFixed::with_utt(utt, iterations)));
+            }
         }
         _ => {}
     }
