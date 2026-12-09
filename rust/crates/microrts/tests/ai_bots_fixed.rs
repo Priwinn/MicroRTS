@@ -258,7 +258,10 @@ fn mixedbot_fixed_reduced_state_uses_the_units_own_sight() {
 
     let faithful = reduced_game_state(&gs);
     assert!(
-        !faithful.get_units().iter().any(|unit| unit.slot == base_slot),
+        !faithful
+            .get_units()
+            .iter()
+            .any(|unit| unit.slot == base_slot),
         "faithful code checks the enemy's sight radius"
     );
 
@@ -313,15 +316,8 @@ fn tiamat_fixed_forwards_budget_drops_stale_base_and_clones_scripts() {
         script.java_to_string(),
         Box::new(script),
     )))];
-    let sss = SssScriptChoiceRandom::new_with_scripts_fixed(
-        utt.clone(),
-        scripts,
-        "test",
-        1,
-        1,
-        1,
-        3,
-    );
+    let sss =
+        SssScriptChoiceRandom::new_with_scripts_fixed(utt.clone(), scripts, "test", 1, 1, 1, 3);
     let mut clone = sss.clone_box();
     let action = clone.get_action(0, &gs).unwrap();
     assert_legal(&gs, 0, &action);
@@ -333,9 +329,9 @@ fn fixed_variants_play_legal_8x8_smoke_games() {
     let map = "8x8/basesWorkers8x8.xml";
 
     // IzanagiFixed vs PassiveAI.
-    let utt = utt();
+    let izanagi_utt = utt();
     let mut gs = load(map);
-    let mut bot = IzanagiFixed::with_search_iterations(utt.clone(), 1, 21);
+    let mut bot = IzanagiFixed::with_search_iterations(izanagi_utt, 1, 21);
     let mut passive = microrts::ai::PassiveAI;
     for _ in 0..20 {
         if gs.get_time() >= 20 || gs.gameover() {
@@ -355,9 +351,9 @@ fn fixed_variants_play_legal_8x8_smoke_games() {
     assert!(gs.get_time() > 0 && gs.integrity_check());
 
     // MixedBotFixed vs PassiveAI with a small search budget.
-    let utt = utt();
+    let mixed_utt = utt();
     let mut gs = load(map);
-    let mut bot = MixedBotFixed::with_seed(utt, 22);
+    let mut bot = MixedBotFixed::with_seed(mixed_utt, 22);
     bot.set_search_budget_override(Some(2));
     let mut passive = microrts::ai::PassiveAI;
     for _ in 0..20 {

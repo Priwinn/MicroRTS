@@ -290,7 +290,7 @@ mod tests {
         fixed.knob = 1;
         assert_eq!(
             fixed.classify(&unit, &gs).hp_level,
-            unit.hitpoints * 1 / max_hp.max(1)
+            unit.hitpoints / max_hp.max(1)
         );
     }
 }

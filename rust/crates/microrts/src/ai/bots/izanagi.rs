@@ -43,9 +43,9 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use crate::action::PlayerAction;
+use crate::ai::abstraction::POLightRush;
 use crate::ai::bots::izanagi_cmab::CmabAssymetricMCTS;
 use crate::ai::bots::izanagi_portfolio::ScriptPortfolioAI;
-use crate::ai::abstraction::POLightRush;
 use crate::ai::bots::izanagi_scripts::{ConfigurableScript, ScriptsCreator};
 use crate::ai::evaluation::SimpleSqrtEvaluationFunction;
 use crate::ai::{
@@ -122,11 +122,7 @@ impl Izanagi {
     }
 
     /// Corrected variant with a fixed CMAB iteration budget.
-    pub fn with_search_iterations_fixed(
-        utt: UnitTypeTable,
-        iterations: i32,
-        seed: i64,
-    ) -> Self {
+    pub fn with_search_iterations_fixed(utt: UnitTypeTable, iterations: i32, seed: i64) -> Self {
         let mut ai = Self::with_seed_fixed(utt, seed);
         ai.search_iterations = iterations;
         ai
@@ -260,14 +256,8 @@ impl Izanagi {
         } else if height == 8 && width == 9 {
             self.playout_lookahead = 200;
             let scripts = self.decode_scripts("203;3;")?;
-            let ai = ScriptPortfolioAI::sss_random(
-                self.utt.clone(),
-                scripts,
-                "Izanagi",
-                4,
-                200,
-                seed,
-            );
+            let ai =
+                ScriptPortfolioAI::sss_random(self.utt.clone(), scripts, "Izanagi", 4, 200, seed);
             self.base_ai = Some(self.finish_portfolio(ai));
         } else if (9..=16).contains(&height) && (9..=16).contains(&width) {
             let choice = self.rand.next_int(2);

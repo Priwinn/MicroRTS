@@ -554,8 +554,7 @@ impl SssScriptChoiceRandom {
                 {
                     continue;
                 }
-                player_action
-                    .add_unit_action(unit.clone(), crate::action::UnitAction::none(10));
+                player_action.add_unit_action(unit.clone(), crate::action::UnitAction::none(10));
             }
         }
         Ok(player_action)

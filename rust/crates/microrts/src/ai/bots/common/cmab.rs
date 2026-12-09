@@ -491,11 +491,11 @@ fn select_from_already_sampled_ucb1(
         if safe {
             if node.evaluation_bound.abs() > f64::EPSILON {
                 if node.node_type == 0 {
-                    exploitation = (node.evaluation_bound + exploitation)
-                        / (2.0 * node.evaluation_bound);
+                    exploitation =
+                        (node.evaluation_bound + exploitation) / (2.0 * node.evaluation_bound);
                 } else {
-                    exploitation = (node.evaluation_bound - exploitation)
-                        / (2.0 * node.evaluation_bound);
+                    exploitation =
+                        (node.evaluation_bound - exploitation) / (2.0 * node.evaluation_bound);
                 }
             }
         } else if node.node_type == 0 {

@@ -454,8 +454,11 @@ impl AI for TiamatFixed {
 
     fn clone_box(&self) -> Box<dyn AI> {
         Box::new(Self {
-            inner: Tiamat::with_config_fixed(self.inner.utt.clone().unwrap(), self.inner.config.clone())
-                .expect("TiamatFixed clone requires the standard unit type table"),
+            inner: Tiamat::with_config_fixed(
+                self.inner.utt.clone().unwrap(),
+                self.inner.config.clone(),
+            )
+            .expect("TiamatFixed clone requires the standard unit type table"),
         })
     }
 
@@ -491,8 +494,11 @@ impl AIWithComputationBudget for TiamatFixed {
 
     fn clone_budgeted(&self) -> Box<dyn AIWithComputationBudget> {
         Box::new(Self {
-            inner: Tiamat::with_config_fixed(self.inner.utt.clone().unwrap(), self.inner.config.clone())
-                .expect("TiamatFixed clone requires the standard unit type table"),
+            inner: Tiamat::with_config_fixed(
+                self.inner.utt.clone().unwrap(),
+                self.inner.config.clone(),
+            )
+            .expect("TiamatFixed clone requires the standard unit type table"),
         })
     }
 }
