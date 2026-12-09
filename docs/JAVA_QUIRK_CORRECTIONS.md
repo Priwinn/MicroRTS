@@ -206,6 +206,15 @@ Shared fixes: CMAB edge handling (`CmabQuirks`), safe HP bucketing
 (`AdaptableStratState`), safe SSS portfolio handling. Tests:
 `rust/crates/microrts/tests/ai_bots_fixed.rs`.
 
+## Final validation
+
+- `cargo test --release`: all suites pass, including the new `*Fixed` suites.
+- `cargo fmt --all -- --check` and `cargo clippy --all-targets -- -D warnings`:
+  clean.
+- `rust/scripts/ai_equivalence.ps1 -Mode standard`: **252/252 exact, 0
+  failures, 0 known gaps** (8m10s). The faithful controllers are unchanged and
+  the `*Fixed` variants are not part of the matrix.
+
 ## Validation policy
 
 Each corrected variant needs:
