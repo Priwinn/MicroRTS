@@ -233,9 +233,7 @@ pub(crate) fn get_closest_not_observable_location_near_full(
                 if (x - start_x).abs() + (y - start_y).abs() != distance {
                     continue;
                 }
-                if !gs.observable(x, y)
-                    && gs.free(x, y)
-                    && believe_free(last_known, infered, x, y)
+                if !gs.observable(x, y) && gs.free(x, y) && believe_free(last_known, infered, x, y)
                 {
                     unit.x = x;
                     unit.y = y;

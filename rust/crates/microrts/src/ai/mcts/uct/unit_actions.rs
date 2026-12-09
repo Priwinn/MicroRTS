@@ -9,7 +9,7 @@ use crate::ai::core::{
 use crate::ai::evaluation::EvaluationFunction;
 use crate::ai::mcts::{
     advance_to_playable, default_evaluation, discount, is_game_over, simulate_lookahead,
-    tree_capacity, MctsFixes, MCTSNode,
+    tree_capacity, MCTSNode, MctsFixes,
 };
 use crate::ai::{RandomBiasedAI, AI};
 use crate::error::Result;
@@ -278,14 +278,9 @@ fn unit_actions_select_leaf(
 
     match best {
         None => Ok(node_index),
-        Some(child) => unit_actions_select_leaf(
-            nodes,
-            child,
-            maxplayer,
-            minplayer,
-            max_depth,
-            fixes,
-        ),
+        Some(child) => {
+            unit_actions_select_leaf(nodes, child, maxplayer, minplayer, max_depth, fixes)
+        }
     }
 }
 

@@ -196,8 +196,6 @@ impl BS3_NaiveMCTS {
                 best_idxs.clear();
                 best_idxs.push(index);
                 best_score = visits;
-            } else if visits > best_score {
-                best_idxs.push(index);
             } else if self.fixes.belief_state && visits == best_score {
                 best_idxs.push(index);
             }
@@ -388,8 +386,7 @@ impl BS3_NaiveMCTS {
                         if !self.type_seen[producer] {
                             let hp = gs.utt().unit_types[producer].hp;
                             let mut new_unit = Unit::new(opponent, producer, hp, 0, 0, 0);
-                            let valid_position =
-                                self.relocate(gs, &mut new_unit, unit.x, unit.y);
+                            let valid_position = self.relocate(gs, &mut new_unit, unit.x, unit.y);
                             if valid_position {
                                 self.infered_units.push(new_unit);
                             }

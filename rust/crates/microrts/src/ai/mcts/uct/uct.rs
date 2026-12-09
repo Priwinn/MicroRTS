@@ -10,7 +10,7 @@ use crate::ai::core::{
 use crate::ai::evaluation::EvaluationFunction;
 use crate::ai::mcts::{
     advance_to_playable, default_evaluation, discount, is_game_over, simulate_lookahead,
-    tree_capacity, MctsFixes, MCTSNode,
+    tree_capacity, MCTSNode, MctsFixes,
 };
 use crate::ai::{RandomBiasedAI, AI};
 use crate::error::Result;

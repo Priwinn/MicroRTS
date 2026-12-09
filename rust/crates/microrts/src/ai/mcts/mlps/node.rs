@@ -8,7 +8,7 @@ use std::collections::HashMap;
 
 use crate::action::PlayerActionGenerator;
 use crate::ai::mcts::naivemcts::node::UnitActionTableEntry;
-use crate::ai::mcts::{advance_to_playable, is_game_over, MctsFixes, MCTSNode};
+use crate::ai::mcts::{advance_to_playable, is_game_over, MCTSNode, MctsFixes};
 use crate::error::Result;
 use crate::rng::JavaRandom;
 use crate::state::GameState;
@@ -520,10 +520,7 @@ pub fn complete_partial_action(
                 .copied()
                 .unwrap_or(0.0);
             let score = exploitation + c * exploration;
-            if chosen
-                .as_ref()
-                .map_or(true, |(_, _, best)| score > *best)
-            {
+            if chosen.as_ref().is_none_or(|(_, _, best)| score > *best) {
                 chosen = Some((code, usage, score));
             }
         }
@@ -533,8 +530,8 @@ pub fn complete_partial_action(
         pa.r.merge(&usage);
         pa.add_unit_action(entry.u.clone(), entry.actions[code].clone());
         links.push((entry_index as u32, code as u32));
-        *action_code = (*action_code)
-            .wrapping_add((code as i64).wrapping_mul(node.multipliers[entry_index]));
+        *action_code =
+            (*action_code).wrapping_add((code as i64).wrapping_mul(node.multipliers[entry_index]));
         assigned[entry_index] = true;
     }
     true

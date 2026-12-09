@@ -2,14 +2,14 @@ use std::collections::HashSet;
 use std::path::Path;
 use std::sync::Arc;
 
+use microrts::ai::evaluation::EvaluationFunction;
 use microrts::ai::mcts::believestatemcts::AIWithBelieveState;
 use microrts::ai::mcts::mlps::node::complete_partial_action;
 use microrts::ai::mcts::{
-    BS1_NaiveMCTS, BS1_NaiveMCTSFixed, BS2_NaiveMCTS, BS2_NaiveMCTSFixed, BS3_NaiveMCTS,
-    BS3_NaiveMCTSFixed, MLPSMCTSFixed, MLPSNode, MctsFixes, NaiveMCTSNode, UCTFixed,
-    UCTUnitActionsFixed, UCTUnitActionsNode, UCTNode, MCTSNode, UCT,
+    BS1_NaiveMCTS, BS1_NaiveMCTSFixed, BS2_NaiveMCTSFixed, BS3_NaiveMCTS, BS3_NaiveMCTSFixed,
+    MCTSNode, MLPSMCTSFixed, MLPSNode, MctsFixes, NaiveMCTSNode, UCTFixed, UCTNode,
+    UCTUnitActionsFixed, UCTUnitActionsNode, UCT,
 };
-use microrts::ai::evaluation::EvaluationFunction;
 use microrts::ai::{make_ai_with_utt, AI};
 use microrts::observation::PartiallyObservableGameState;
 use microrts::units::{Unit, UnitTypeTable};
@@ -78,15 +78,7 @@ fn action_is_legal(gs: &GameState, player: i32, action: &PlayerAction) {
 #[test]
 fn uct_fixed_runs_exactly_the_iteration_budget() {
     let gs = state();
-    let mut fixed = UCTFixed::with_parameters(
-        -1,
-        5,
-        8,
-        10,
-        policy(3),
-        constant_eval(0.25),
-        3,
-    );
+    let mut fixed = UCTFixed::with_parameters(-1, 5, 8, 10, policy(3), constant_eval(0.25), 3);
     let action = fixed.get_action(0, &gs).unwrap();
     action_is_legal(&gs, 0, &action);
     assert_eq!(fixed.total_runs, 5);
@@ -103,24 +95,10 @@ fn uct_fixed_runs_exactly_the_iteration_budget() {
 #[test]
 fn uct_unit_actions_fixed_uses_standard_exploration() {
     let gs = state();
-    let mut root = UCTUnitActionsNode::new_with_fixes(
-        0,
-        1,
-        gs.clone(),
-        None,
-        0,
-        1.0,
-        MctsFixes::ALL,
-    );
-    let mut child = UCTUnitActionsNode::new_with_fixes(
-        0,
-        1,
-        gs.clone(),
-        Some(0),
-        1,
-        1.0,
-        MctsFixes::ALL,
-    );
+    let mut root =
+        UCTUnitActionsNode::new_with_fixes(0, 1, gs.clone(), None, 0, 1.0, MctsFixes::ALL);
+    let mut child =
+        UCTUnitActionsNode::new_with_fixes(0, 1, gs.clone(), Some(0), 1, 1.0, MctsFixes::ALL);
     child.base.accum_evaluation = 0.2;
     child.base.visit_count = 4;
     root.base.visit_count = 8;
@@ -167,15 +145,23 @@ fn bs1_fixed_reset_clears_tree_and_beliefs() {
     ai.set_initial_believe_state(0, &gs, &po);
     assert_eq!(ai.get_believe_units().len(), initial_belief_count);
 
-    ai.inner.total_runs = 7;
-    ai.inner.tree = Some(vec![
-        NaiveMCTSNode::new(0, 1, gs.clone(), None, 0, 1.0, 0, true).unwrap(),
-    ]);
+    ai.inner.inner.total_runs = 7;
+    ai.inner.inner.tree = Some(vec![NaiveMCTSNode::new(
+        0,
+        1,
+        gs.clone(),
+        None,
+        0,
+        1.0,
+        0,
+        true,
+    )
+    .unwrap()]);
     ai.reset();
     assert!(ai.initial_game_state.is_none());
     assert!(ai.last_known_position.is_empty());
-    assert!(ai.inner.tree.is_none());
-    assert_eq!(ai.inner.total_runs, 0);
+    assert!(ai.inner.inner.tree.is_none());
+    assert_eq!(ai.inner.inner.total_runs, 0);
 }
 
 #[test]
@@ -195,7 +181,7 @@ fn bs1_fixed_tie_breaks_return_a_best_action_index() {
     child1.base.visit_count = 5;
     let mut child2 = NaiveMCTSNode::new(0, 1, gs.clone(), Some(0), 1, 1.0, 3, true).unwrap();
     child2.base.visit_count = 5;
-    ai.inner.tree = Some(vec![root, child0, child1, child2]);
+    ai.inner.inner.tree = Some(vec![root, child0, child1, child2]);
 
     for _ in 0..32 {
         let index = ai.get_most_visited_action_idx();
@@ -233,12 +219,12 @@ fn bs2_fixed_reset_and_missing_baseline_are_safe() {
     ai.set_initial_believe_state(0, &gs, &po);
     assert!(!ai.last_known_position.is_empty());
     assert!(ai.last_observed_game.is_some());
-    ai.inner.total_runs = 3;
+    ai.inner.inner.total_runs = 3;
     ai.reset();
     assert!(ai.initial_game_state.is_none());
     assert!(ai.last_known_position.is_empty());
     assert!(ai.last_observed_game.is_none());
-    assert_eq!(ai.inner.total_runs, 0);
+    assert_eq!(ai.inner.inner.total_runs, 0);
 
     let mut fresh = BS2_NaiveMCTSFixed::new(1);
     assert!(fresh.last_observed_game.is_none());
@@ -260,14 +246,14 @@ fn bs3_fixed_reset_clears_inference_and_belief_state() {
             .clone(),
     );
     ai.type_seen = vec![true; gs.utt().unit_types.len()];
-    ai.inner.total_runs = 4;
+    ai.inner.inner.total_runs = 4;
     ai.reset();
     assert!(ai.initial_game_state.is_none());
     assert!(ai.last_known_position.is_empty());
     assert!(ai.infered_units.is_empty());
     assert!(ai.last_observed_game.is_none());
     assert!(ai.type_seen.is_empty());
-    assert_eq!(ai.inner.total_runs, 0);
+    assert_eq!(ai.inner.inner.total_runs, 0);
 }
 
 #[test]
@@ -287,7 +273,7 @@ fn bs3_fixed_tie_breaks_return_a_best_action_index() {
     child1.base.visit_count = 5;
     let mut child2 = NaiveMCTSNode::new(0, 1, gs.clone(), Some(0), 1, 1.0, 3, true).unwrap();
     child2.base.visit_count = 5;
-    ai.inner.tree = Some(vec![root, child0, child1, child2]);
+    ai.inner.inner.tree = Some(vec![root, child0, child1, child2]);
 
     for _ in 0..32 {
         let index = ai.get_most_visited_action_idx();
@@ -315,14 +301,7 @@ fn bs3_fixed_drops_unplaceable_inferred_units() {
     for y in 0..po.state.pgs().height() {
         for x in 0..po.state.pgs().width() {
             if !po.observable(x, y) && po.state.free(x, y) {
-                fog_units.push(Unit::new(
-                    1,
-                    enemy.type_id,
-                    enemy_type.hp,
-                    x,
-                    y,
-                    0,
-                ));
+                fog_units.push(Unit::new(1, enemy.type_id, enemy_type.hp, x, y, 0));
             }
         }
     }
@@ -501,8 +480,7 @@ fn fixed_variants_play_legal_8x8_smoke_games() {
             max_cycles: 12,
             ..GameSettings::default()
         };
-        let mut game =
-            Game::with_ais(settings, ai, Box::new(microrts::ai::PassiveAI)).unwrap();
+        let mut game = Game::with_ais(settings, ai, Box::new(microrts::ai::PassiveAI)).unwrap();
         let result = game.run().unwrap();
         assert!(result.gameover || result.time <= 12);
         assert!((-1..=1).contains(&result.winner));
@@ -556,8 +534,7 @@ fn fixed_variants_play_legal_8x8_smoke_games() {
             partially_observable: true,
             ..GameSettings::default()
         };
-        let mut game =
-            Game::with_ais(settings, ai, Box::new(microrts::ai::PassiveAI)).unwrap();
+        let mut game = Game::with_ais(settings, ai, Box::new(microrts::ai::PassiveAI)).unwrap();
         let result = game.run().unwrap();
         assert!(result.gameover || result.time <= 8);
         assert!((-1..=1).contains(&result.winner));

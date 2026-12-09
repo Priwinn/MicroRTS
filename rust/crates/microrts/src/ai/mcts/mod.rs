@@ -132,7 +132,7 @@ pub use believestatemcts::{
     BS3_NaiveMCTS, BS3_NaiveMCTSFixed,
 };
 pub use informedmcts::{InformedNaiveMCTS, InformedNaiveMCTSNode, InformedUnitActionTableEntry};
-pub use mlps::{MLPSMCTS, MLPSMCTSFixed, MLPSNode};
+pub use mlps::{MLPSMCTSFixed, MLPSNode, MLPSMCTS};
 pub use naivemcts::{
     NaiveMCTS, NaiveMCTSNode, TwoPhaseNaiveMCTS, TwoPhaseNaiveMCTSNode, TwoPhaseNaiveMCTSPerNode,
     UnitActionTableEntry,
