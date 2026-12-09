@@ -12,6 +12,7 @@ use microrts::ai::mcts::{
 use microrts::ai::minimax::{IDRTMinimax, RTMinimax, ABCD, IDABCD};
 use microrts::ai::montecarlo::MonteCarlo;
 use microrts::ai::portfolio::portfoliogreedysearch::PGSAI;
+use microrts::ai::portfolio::PortfolioAI;
 use microrts::ai::puppet::{PuppetNoPlan, PuppetSearchAB};
 use microrts::ai::{make_ai_with_utt, AIWithComputationBudget, AI};
 use microrts::observation::PartiallyObservableGameState;
@@ -164,6 +165,84 @@ fn apply_time_budget<T: AIWithComputationBudget + 'static>(mut ai: T, ms: i32) -
     Box::new(ai)
 }
 
+fn apply_iterations<T: AIWithComputationBudget + 'static>(
+    mut ai: T,
+    iterations: i32,
+) -> Box<dyn AI> {
+    ai.set_time_budget(0);
+    ai.set_iterations_budget(iterations);
+    Box::new(ai)
+}
+
+/// Benchmark-only fixed-iteration construction for native stochastic AIs.
+/// Used by `AI_ITERATIONS_BUDGET`; this is not part of normal controller
+/// behavior.
+fn make_fixed_iteration_ai(
+    name: &str,
+    seed: i64,
+    utt: &UnitTypeTable,
+    iterations: i32,
+) -> Option<microrts::Result<Box<dyn AI>>> {
+    match name {
+        "ai.mcts.uct.UCT" => Some(Ok(apply_iterations(
+            UCT::java_default_with_seed(seed),
+            iterations,
+        ))),
+        "ai.mcts.uct.UCTFirstPlayUrgency" => Some(Ok(apply_iterations(
+            UCTFirstPlayUrgency::java_default_with_seed(seed),
+            iterations,
+        ))),
+        "ai.mcts.uct.DownsamplingUCT" => Some(Ok(apply_iterations(
+            DownsamplingUCT::java_default_with_seed(seed),
+            iterations,
+        ))),
+        "ai.mcts.uct.UCTUnitActions" => Some(Ok(apply_iterations(
+            UCTUnitActions::java_default_with_seed(seed),
+            iterations,
+        ))),
+        "ai.mcts.naivemcts.NaiveMCTS" => Some(Ok(apply_iterations(
+            NaiveMCTS::java_default_with_seed(seed),
+            iterations,
+        ))),
+        "ai.mcts.naivemcts.TwoPhaseNaiveMCTS" => Some(Ok(apply_iterations(
+            TwoPhaseNaiveMCTS::java_default_with_seed(seed),
+            iterations,
+        ))),
+        "ai.mcts.naivemcts.TwoPhaseNaiveMCTSPerNode" => Some(Ok(apply_iterations(
+            TwoPhaseNaiveMCTSPerNode::java_default_with_seed(seed),
+            iterations,
+        ))),
+        "ai.mcts.informedmcts.InformedNaiveMCTS" => Some(Ok(apply_iterations(
+            InformedNaiveMCTS::java_default_with_seed(seed),
+            iterations,
+        ))),
+        "ai.mcts.believestatemcts.BS1_NaiveMCTS" => Some(Ok(apply_iterations(
+            BS1_NaiveMCTS::java_default_with_seed(seed),
+            iterations,
+        ))),
+        "ai.mcts.believestatemcts.BS2_NaiveMCTS" => Some(Ok(apply_iterations(
+            BS2_NaiveMCTS::java_default_with_seed(seed),
+            iterations,
+        ))),
+        "ai.mcts.believestatemcts.BS3_NaiveMCTS" => Some(Ok(apply_iterations(
+            BS3_NaiveMCTS::java_default_with_seed(seed),
+            iterations,
+        ))),
+        "ai.mcts.mlps.MLPSMCTS" => Some(Ok(apply_iterations(
+            MLPSMCTS::java_default_with_seed(seed),
+            iterations,
+        ))),
+        "ai.montecarlo.MonteCarlo" => Some(Ok(Box::new(MonteCarlo::with_parameters(
+            -1, iterations, 100, -1, seed,
+        )))),
+        "ai.portfolio.PortfolioAI" => Some(Ok(apply_iterations(
+            PortfolioAI::default_portfolio_with_seed(utt, seed),
+            iterations,
+        ))),
+        _ => None,
+    }
+}
+
 /// Benchmark-only construction path for controllers whose effort scales with a
 /// wall-clock budget. Returns `None` for AIs handled by the normal registry.
 fn make_time_limited_ai(
@@ -276,6 +355,14 @@ fn make_fixed_bot_ai(
 }
 
 fn make_dump_ai(name: &str, seed: i64, utt: &UnitTypeTable) -> microrts::Result<Box<dyn AI>> {
+    if let Some(iterations) = std::env::var("AI_ITERATIONS_BUDGET")
+        .ok()
+        .and_then(|value| value.parse::<i32>().ok())
+    {
+        if let Some(result) = make_fixed_iteration_ai(name, seed, utt, iterations) {
+            return result;
+        }
+    }
     if let Some(iterations) = std::env::var("AI_BOT_ITERATIONS")
         .ok()
         .and_then(|value| value.parse::<i32>().ok())

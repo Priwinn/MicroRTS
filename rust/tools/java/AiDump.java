@@ -102,10 +102,10 @@ public final class AiDump {
         }
         try {
             Constructor<?> ctor = c.getConstructor(UnitTypeTable.class);
-            return configureTimeBudget(configurePortfolio(configureMinimax(configurePuppet((AI) ctor.newInstance(utt)))));
+            return configureIterationsBudget(configureTimeBudget(configurePortfolio(configureMinimax(configurePuppet((AI) ctor.newInstance(utt))))));
         } catch (NoSuchMethodException ignored) {
             Constructor<?> ctor = c.getConstructor();
-            return configureTimeBudget(configurePortfolio(configureMinimax(configurePuppet((AI) ctor.newInstance()))));
+            return configureIterationsBudget(configureTimeBudget(configurePortfolio(configureMinimax(configurePuppet((AI) ctor.newInstance())))));
         }
     }
 
@@ -157,6 +157,21 @@ public final class AiDump {
             AIWithComputationBudget budgeted = (AIWithComputationBudget) ai;
             budgeted.setTimeBudget(Integer.parseInt(value));
             budgeted.setIterationsBudget(-1);
+        }
+        return ai;
+    }
+
+    /**
+     * Benchmark-only fixed-work override for deterministic stochastic-AI
+     * comparisons. Disables the wall-clock budget and uses a fixed iteration
+     * count. Used only when AI_ITERATIONS_BUDGET is set.
+     */
+    private static AI configureIterationsBudget(AI ai) {
+        String value = System.getenv("AI_ITERATIONS_BUDGET");
+        if (value != null && ai instanceof AIWithComputationBudget) {
+            AIWithComputationBudget budgeted = (AIWithComputationBudget) ai;
+            budgeted.setTimeBudget(0);
+            budgeted.setIterationsBudget(Integer.parseInt(value));
         }
         return ai;
     }
@@ -382,6 +397,22 @@ public final class AiDump {
         int version = Integer.parseInt(args[1]);
         int policy = Integer.parseInt(args[2]);
         long seed = Long.parseLong(args[3]);
+        boolean seeded = false;
+        try {
+            Class<?> seededRng = Class.forName("ai.seeded.Rng");
+            seededRng.getMethod("setSeed", long.class).invoke(null, seed);
+            String shared = System.getenv("AI_SEEDED_RNG_SHARED");
+            if (shared != null) {
+                seededRng.getMethod("setShared", boolean.class).invoke(null, Boolean.parseBoolean(shared));
+            }
+            String same = System.getenv("AI_SEEDED_RNG_SAME");
+            if (same != null) {
+                seededRng.getMethod("setSame", boolean.class).invoke(null, Boolean.parseBoolean(same));
+            }
+            seeded = true;
+        } catch (ClassNotFoundException ignored) {
+            // Normal (non-seeded) classpath: original Java RNG behavior.
+        }
         int cycles = Integer.parseInt(args[4]);
         int actionInterval = Math.max(1, Integer.parseInt(args[5]));
         int stateInterval = Math.max(1, Integer.parseInt(args[6]));
@@ -395,7 +426,9 @@ public final class AiDump {
         }
 
         Unit.next_ID = 0;
-        seedStatics(seed);
+        if (!seeded) {
+            seedStatics(seed);
+        }
         UnitTypeTable utt = new UnitTypeTable(version, policy);
         PhysicalGameState pgs = PhysicalGameState.load(map, utt);
         GameState gs = new GameState(pgs, utt);
@@ -413,8 +446,10 @@ public final class AiDump {
             System.exit(3);
             return;
         }
-        seedRandomFields(ai1, seed, Collections.newSetFromMap(new IdentityHashMap<>()), new int[] {0});
-        seedRandomFields(ai2, seed + 1000, Collections.newSetFromMap(new IdentityHashMap<>()), new int[] {0});
+        if (!seeded) {
+            seedRandomFields(ai1, seed, Collections.newSetFromMap(new IdentityHashMap<>()), new int[] {0});
+            seedRandomFields(ai2, seed + 1000, Collections.newSetFromMap(new IdentityHashMap<>()), new int[] {0});
+        }
         ai1.reset();
         ai2.reset();
 
