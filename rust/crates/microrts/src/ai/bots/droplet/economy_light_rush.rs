@@ -145,13 +145,13 @@ impl EconomyLightRush {
         }
     }
 
-    fn workers_behavior(&mut self, workers: &[Unit], player: i32, gs: &GameState) {
+    fn workers_behavior(&mut self, workers: Vec<Unit>, player: i32, gs: &GameState) {
         if workers.is_empty() {
             return;
         }
         let nbases = self.count(gs, player, self.base_type);
         let nbarracks = self.count(gs, player, self.barracks_type);
-        let mut free_workers: Vec<Unit> = workers.to_vec();
+        let mut free_workers = workers;
         let resources = gs.get_player(player).map(|p| p.resources).unwrap_or(0);
         let base_cost = self.cost(self.base_type);
         let barracks_cost = self.cost(self.barracks_type);
@@ -365,8 +365,7 @@ impl AI for EconomyLightRush {
             self.n_worker_base = 3;
         }
 
-        let units = gs.pgs().units.clone();
-        for unit in &units {
+        for unit in &gs.pgs().units {
             if unit.type_id == self.base_type
                 && unit.player == player
                 && gs.get_action_assignment(unit).is_none()
@@ -374,7 +373,7 @@ impl AI for EconomyLightRush {
                 self.base_behavior(unit, player, p.resources, gs);
             }
         }
-        for unit in &units {
+        for unit in &gs.pgs().units {
             if unit.type_id == self.barracks_type
                 && unit.player == player
                 && gs.get_action_assignment(unit).is_none()
@@ -383,7 +382,9 @@ impl AI for EconomyLightRush {
             }
         }
 
-        let workers: Vec<Unit> = units
+        let workers: Vec<Unit> = gs
+            .pgs()
+            .units
             .iter()
             .filter(|u| {
                 u.player == player
@@ -395,9 +396,9 @@ impl AI for EconomyLightRush {
             })
             .cloned()
             .collect();
-        self.workers_behavior(&workers, player, gs);
+        self.workers_behavior(workers, player, gs);
 
-        for unit in &units {
+        for unit in &gs.pgs().units {
             if unit.player == player
                 && gs.get_action_assignment(unit).is_none()
                 && gs

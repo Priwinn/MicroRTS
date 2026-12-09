@@ -371,17 +371,19 @@ impl CmabAssymetricMCTSNode {
         Ok(())
     }
 
-    fn install_generator(&mut self, generator: CmabAssymetricGenerator) {
+    fn install_generator(&mut self, mut generator: CmabAssymetricGenerator) {
         let mut multipliers = vec![BigUint::one(); generator.choices.len()];
         let mut base_multiplier = BigUint::one();
         for (index, (_, actions)) in generator.choices.iter().enumerate() {
             multipliers[index] = base_multiplier.clone();
             base_multiplier = base_multiplier.mul_small(actions.len() as u32);
         }
-        let table = generator
-            .choices
-            .iter()
-            .map(|(unit, actions)| CmabUnitActionTableEntry::new(unit.clone(), actions.clone()))
+        // Move the choices into the table instead of deep-copying every unit
+        // and action list. The stored generator is only queried for its size.
+        let choices = std::mem::take(&mut generator.choices);
+        let table = choices
+            .into_iter()
+            .map(|(unit, actions)| CmabUnitActionTableEntry::new(unit, actions))
             .collect();
         self.unit_action_table = Some(table);
         self.multipliers = multipliers;
@@ -535,144 +537,149 @@ fn select_leaf_using_local_mabs(
     params: &CmabTreeParams,
     scripts: &mut [Box<dyn AI>],
 ) -> Result<Option<usize>> {
-    let node_type = nodes[index].node_type;
-    let force = nodes[index].force_exploration;
     let quirks = params.quirks;
-    let table = nodes[index]
-        .unit_action_table
-        .as_ref()
-        .expect("leaf with a table")
-        .clone();
-    let multipliers = nodes[index].multipliers.clone();
-
-    let mut distributions: Vec<Vec<f64>> = Vec::with_capacity(table.len());
-    let mut not_sampled_yet: Vec<usize> = Vec::with_capacity(table.len());
-    for (entry_index, entry) in table.iter().enumerate() {
-        let nactions = entry.nactions;
-        let mut distribution = vec![0.0f64; nactions];
-        let mut best_index: Option<usize> = None;
-        let mut best_evaluation = 0.0f64;
-        let mut visits = 0i32;
-        for action_index in 0..nactions {
-            let visit_count = entry.visit_count[action_index];
-            let evaluation = if visit_count > 0 {
-                entry.accum_evaluation[action_index] / visit_count as f64
-            } else {
-                0.0
-            };
-            let better = match best_index {
-                None => true,
-                Some(_) => {
-                    if visits != 0 && visit_count == 0 {
-                        true
-                    } else if visits != 0 {
-                        if node_type == 0 {
-                            evaluation > best_evaluation
-                        } else {
-                            evaluation < best_evaluation
-                        }
-                    } else {
-                        false
-                    }
-                }
-            };
-            if better {
-                best_index = Some(action_index);
-                best_evaluation = evaluation;
-                visits = visit_count;
-            }
-            distribution[action_index] = quirks.epsilon_distribution(epsilon_l, nactions);
-        }
-        let best_index = best_index.expect("at least one action");
-        if entry.visit_count[best_index] != 0 {
-            distribution[best_index] = quirks.best_action_mass(epsilon_l, nactions);
-        } else if force {
-            for (action_index, count) in entry.visit_count.iter().enumerate() {
-                if *count > 0 {
-                    distribution[action_index] = 0.0;
-                }
-            }
-        }
-        not_sampled_yet.push(entry_index);
-        distributions.push(distribution);
-    }
-
     let mut pa2 = PlayerAction::new();
-    let mut action_code = BigUint::zero();
-    pa2.set_resource_usage(base_resource_usage(&nodes[index].gs));
+    // Read-only walk over the node state. Borrowing the table and multipliers
+    // directly avoids the deep clone (`Unit`s, per-unit action vectors and the
+    // evaluation counters) that used to happen on every leaf selection.
+    let (action_code, existing) = {
+        let node = &nodes[index];
+        let node_type = node.node_type;
+        let force = node.force_exploration;
+        let table = node
+            .unit_action_table
+            .as_ref()
+            .expect("leaf with a table");
+        let multipliers = &node.multipliers;
 
-    while !not_sampled_yet.is_empty() {
-        let pick = rng.next_int(not_sampled_yet.len() as i32) as usize;
-        let entry_index = not_sampled_yet.remove(pick);
-        let entry = &table[entry_index];
-        let distribution = &distributions[entry_index];
-
-        let mut code = weighted(rng, distribution);
-        let mut chosen_action: Option<UnitAction> = None;
-        let mut chosen_usage = None;
-
-        if let Some(action) = entry.actions.get(code).cloned().flatten() {
-            let mut usage =
-                action.resource_usage(&entry.u, nodes[index].gs.pgs(), nodes[index].gs.utt());
-            if pa2
-                .resource_usage()
-                .consistent_with(&usage, nodes[index].gs.pgs())
-            {
-                chosen_action = Some(action);
-                chosen_usage = Some(usage);
-            } else {
-                let mut dist_l = distribution.clone();
-                let mut outputs: Vec<usize> = (0..distribution.len()).collect();
-                while let Some(position) = outputs.iter().position(|value| *value == code) {
-                    dist_l.remove(position);
-                    outputs.remove(position);
-                    let Some(next_code) = weighted_outputs(rng, &dist_l, &outputs) else {
-                        break;
-                    };
-                    code = next_code;
-                    let Some(next_action) = entry.actions.get(code).cloned().flatten() else {
-                        break;
-                    };
-                    usage = next_action.resource_usage(
-                        &entry.u,
-                        nodes[index].gs.pgs(),
-                        nodes[index].gs.utt(),
-                    );
-                    if pa2
-                        .resource_usage()
-                        .consistent_with(&usage, nodes[index].gs.pgs())
-                    {
-                        chosen_action = Some(next_action);
-                        chosen_usage = Some(usage);
-                        break;
+        let mut distributions: Vec<Vec<f64>> = Vec::with_capacity(table.len());
+        let mut not_sampled_yet: Vec<usize> = Vec::with_capacity(table.len());
+        for (entry_index, entry) in table.iter().enumerate() {
+            let nactions = entry.nactions;
+            let mut distribution = vec![0.0f64; nactions];
+            let mut best_index: Option<usize> = None;
+            let mut best_evaluation = 0.0f64;
+            let mut visits = 0i32;
+            for action_index in 0..nactions {
+                let visit_count = entry.visit_count[action_index];
+                let evaluation = if visit_count > 0 {
+                    entry.accum_evaluation[action_index] / visit_count as f64
+                } else {
+                    0.0
+                };
+                let better = match best_index {
+                    None => true,
+                    Some(_) => {
+                        if visits != 0 && visit_count == 0 {
+                            true
+                        } else if visits != 0 {
+                            if node_type == 0 {
+                                evaluation > best_evaluation
+                            } else {
+                                evaluation < best_evaluation
+                            }
+                        } else {
+                            false
+                        }
+                    }
+                };
+                if better {
+                    best_index = Some(action_index);
+                    best_evaluation = evaluation;
+                    visits = visit_count;
+                }
+                distribution[action_index] = quirks.epsilon_distribution(epsilon_l, nactions);
+            }
+            let best_index = best_index.expect("at least one action");
+            if entry.visit_count[best_index] != 0 {
+                distribution[best_index] = quirks.best_action_mass(epsilon_l, nactions);
+            } else if force {
+                for (action_index, count) in entry.visit_count.iter().enumerate() {
+                    if *count > 0 {
+                        distribution[action_index] = 0.0;
                     }
                 }
             }
-        } else {
-            // Java's null action throws inside the sampling `try` and the unit
-            // is silently skipped.
-            continue;
+            not_sampled_yet.push(entry_index);
+            distributions.push(distribution);
         }
 
-        let (Some(action), Some(usage)) = (chosen_action, chosen_usage) else {
-            // Java catches the exhausted-distribution exception and skips the
-            // unit entirely (it also contributes 0 to the action code).
-            continue;
-        };
-        if nodes[index].gs.get_unit(entry.u.id).is_none() {
-            if quirks.error_on_missing_unit {
-                return Err(Error::Invalid(
-                    "CmabAssymetricMCTSNode: issuing an action to an inexistent unit".to_string(),
-                ));
+        let mut action_code = BigUint::zero();
+        pa2.set_resource_usage(base_resource_usage(&node.gs));
+
+        while !not_sampled_yet.is_empty() {
+            let pick = rng.next_int(not_sampled_yet.len() as i32) as usize;
+            let entry_index = not_sampled_yet.remove(pick);
+            let entry = &table[entry_index];
+            let distribution = &distributions[entry_index];
+
+            let mut code = weighted(rng, distribution);
+            let mut chosen_action: Option<UnitAction> = None;
+            let mut chosen_usage = None;
+
+            if let Some(action) = entry.actions.get(code).cloned().flatten() {
+                let mut usage = action.resource_usage(&entry.u, node.gs.pgs(), node.gs.utt());
+                if pa2
+                    .resource_usage()
+                    .consistent_with(&usage, node.gs.pgs())
+                {
+                    chosen_action = Some(action);
+                    chosen_usage = Some(usage);
+                } else {
+                    let mut dist_l = distribution.clone();
+                    let mut outputs: Vec<usize> = (0..distribution.len()).collect();
+                    while let Some(position) = outputs.iter().position(|value| *value == code) {
+                        dist_l.remove(position);
+                        outputs.remove(position);
+                        let Some(next_code) = weighted_outputs(rng, &dist_l, &outputs) else {
+                            break;
+                        };
+                        code = next_code;
+                        let Some(next_action) = entry.actions.get(code).cloned().flatten() else {
+                            break;
+                        };
+                        usage =
+                            next_action.resource_usage(&entry.u, node.gs.pgs(), node.gs.utt());
+                        if pa2
+                            .resource_usage()
+                            .consistent_with(&usage, node.gs.pgs())
+                        {
+                            chosen_action = Some(next_action);
+                            chosen_usage = Some(usage);
+                            break;
+                        }
+                    }
+                }
+            } else {
+                // Java's null action throws inside the sampling `try` and the
+                // unit is silently skipped.
+                continue;
             }
-            continue;
-        }
-        pa2.r.merge(&usage);
-        pa2.add_unit_action(entry.u.clone(), action);
-        action_code = action_code.add(&multipliers[entry_index].mul_small(code as u32));
-    }
 
-    if let Some(&child) = nodes[index].children_map.get(&action_code) {
+            let (Some(action), Some(usage)) = (chosen_action, chosen_usage) else {
+                // Java catches the exhausted-distribution exception and skips
+                // the unit entirely (it also contributes 0 to the action code).
+                continue;
+            };
+            if node.gs.get_unit(entry.u.id).is_none() {
+                if quirks.error_on_missing_unit {
+                    return Err(Error::Invalid(
+                        "CmabAssymetricMCTSNode: issuing an action to an inexistent unit"
+                            .to_string(),
+                    ));
+                }
+                continue;
+            }
+            pa2.r.merge(&usage);
+            pa2.add_unit_action(entry.u.clone(), action);
+            action_code = action_code.add(&multipliers[entry_index].mul_small(code as u32));
+        }
+
+        let existing = node.children_map.get(&action_code).copied();
+        (action_code, existing)
+    };
+
+    if let Some(child) = existing {
         return select_leaf(
             nodes,
             child,
@@ -706,7 +713,7 @@ fn select_leaf_using_local_mabs(
         nodes[index].depth + 1,
         nodes[index].evaluation_bound,
         creation_id,
-        force,
+        nodes[index].force_exploration,
         scripts,
     )?;
     let child_index = nodes.len();

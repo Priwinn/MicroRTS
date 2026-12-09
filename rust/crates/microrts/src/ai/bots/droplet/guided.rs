@@ -94,8 +94,10 @@ impl GuidedGreedyNaiveMCTSNode {
             match acting {
                 Some((player, node_type)) => {
                     base.node_type = node_type;
-                    let generator = PlayerActionGenerator::new(&base.gs, player, 10)?;
-                    let choices = generator.choices.clone();
+                    let mut generator = PlayerActionGenerator::new(&base.gs, player, 10)?;
+                    // Move the choice lists into the node table; the stored
+                    // generator is only used for its branch-factor size.
+                    let choices = std::mem::take(&mut generator.choices);
                     move_generator = Some(generator);
                     base.actions = Some(Vec::new());
                     base.children = Some(Vec::new());

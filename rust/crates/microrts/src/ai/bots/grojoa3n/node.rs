@@ -342,12 +342,15 @@ fn select_leaf_using_local_mabs(
             1 - node_type
         };
         let guidance = {
-            let gs = nodes[node_index].base.gs.clone();
-            let mut scripts = nodes[node_index].abstraction.borrow_mut();
+            // `get_action` takes the state by reference, so query the script
+            // against the node's state directly instead of cloning the whole
+            // GameState for every guided selection.
+            let node = &nodes[node_index];
+            let mut scripts = node.abstraction.borrow_mut();
             let script = scripts.first_mut().ok_or_else(|| {
                 Error::Invalid("GuidedA3NWithinMCTSNode: script portfolio is empty".to_string())
             })?;
-            script.get_action(acting_player, &gs)?
+            script.get_action(acting_player, &node.base.gs)?
         };
         let mut pa2 = PlayerAction::new();
         let mut action_code = BigUint::zero();
@@ -465,61 +468,62 @@ fn select_leaf_using_local_mabs(
     }
 
     let mut pa2 = PlayerAction::new();
-    let mut action_code = BigUint::zero();
-    pa2.set_resource_usage(base_resource_usage(&nodes[node_index].base.gs));
+    let (action_code, existing) = {
+        let node = &nodes[node_index];
+        let table = node.unit_action_table.as_ref().expect("table");
+        pa2.set_resource_usage(base_resource_usage(&node.base.gs));
 
-    while !not_sampled_yet.is_empty() {
-        let remove_index = rng.next_int(not_sampled_yet.len() as i32) as usize;
-        let entry_index = not_sampled_yet.remove(remove_index);
-        let (unit, actions, distribution, multiplier) = {
-            let entry = &nodes[node_index].unit_action_table.as_ref().expect("table")[entry_index];
-            (
-                entry.u.clone(),
-                entry.actions.clone(),
-                distributions[entry_index].clone(),
-                nodes[node_index].multipliers[entry_index].clone(),
-            )
-        };
-        let mut code = weighted(rng, &distribution);
-        let mut unit_action = actions[code].clone();
-        let pgs = nodes[node_index].base.gs.pgs();
-        let utt = nodes[node_index].base.gs.utt();
-        let mut usage = unit_action.resource_usage(&unit, pgs, utt);
-        let mut accepted = pa2.resource_usage().consistent_with(&usage, pgs);
-        if !accepted {
-            let mut dist_l = distribution.clone();
-            let mut dist_outputs: Vec<usize> = (0..distribution.len()).collect();
-            while let Some(position) = dist_outputs.iter().position(|value| *value == code) {
-                dist_l.remove(position);
-                dist_outputs.remove(position);
-                let Some(next_code) = weighted_outputs(rng, &dist_l, &dist_outputs) else {
-                    break;
-                };
-                code = next_code;
-                unit_action = actions[code].clone();
-                usage = unit_action.resource_usage(&unit, pgs, utt);
-                if pa2.resource_usage().consistent_with(&usage, pgs) {
-                    accepted = true;
-                    break;
+        let mut action_code = BigUint::zero();
+        while !not_sampled_yet.is_empty() {
+            let remove_index = rng.next_int(not_sampled_yet.len() as i32) as usize;
+            let entry_index = not_sampled_yet.remove(remove_index);
+            let entry = &table[entry_index];
+            let distribution = &distributions[entry_index];
+            let multiplier = &node.multipliers[entry_index];
+            let mut code = weighted(rng, distribution);
+            let mut unit_action = entry.actions[code].clone();
+            let pgs = node.base.gs.pgs();
+            let utt = node.base.gs.utt();
+            let mut usage = unit_action.resource_usage(&entry.u, pgs, utt);
+            let mut accepted = pa2.resource_usage().consistent_with(&usage, pgs);
+            if !accepted {
+                let mut dist_l = distribution.clone();
+                let mut dist_outputs: Vec<usize> = (0..distribution.len()).collect();
+                while let Some(position) = dist_outputs.iter().position(|value| *value == code) {
+                    dist_l.remove(position);
+                    dist_outputs.remove(position);
+                    let Some(next_code) = weighted_outputs(rng, &dist_l, &dist_outputs) else {
+                        break;
+                    };
+                    code = next_code;
+                    unit_action = entry.actions[code].clone();
+                    usage = unit_action.resource_usage(&entry.u, pgs, utt);
+                    if pa2.resource_usage().consistent_with(&usage, pgs) {
+                        accepted = true;
+                        break;
+                    }
                 }
             }
+            if !accepted {
+                // Java catches the exception raised when the distribution is
+                // exhausted and silently omits this unit.
+                continue;
+            }
+            if node.base.gs.get_unit(entry.u.id).is_none() {
+                return Err(Error::Invalid(
+                    "GuidedA3NWithinMCTSNode: issuing an action to an inexistent unit!"
+                        .to_string(),
+                ));
+            }
+            pa2.r.merge(&usage);
+            pa2.add_unit_action(entry.u.clone(), unit_action);
+            action_code = action_code.add(&multiplier.mul_small(code as u32));
         }
-        if !accepted {
-            // Java catches the exception raised when the distribution is
-            // exhausted and silently omits this unit.
-            continue;
-        }
-        if nodes[node_index].base.gs.get_unit(unit.id).is_none() {
-            return Err(Error::Invalid(
-                "GuidedA3NWithinMCTSNode: issuing an action to an inexistent unit!".to_string(),
-            ));
-        }
-        pa2.r.merge(&usage);
-        pa2.add_unit_action(unit, unit_action);
-        action_code = action_code.add(&multiplier.mul_small(code as u32));
-    }
+        let existing = node.children_map.get(&action_code).copied();
+        (action_code, existing)
+    };
 
-    if let Some(child_index) = nodes[node_index].children_map.get(&action_code).copied() {
+    if let Some(child_index) = existing {
         return select_leaf(
             nodes,
             child_index,
