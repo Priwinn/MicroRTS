@@ -1964,8 +1964,18 @@ mod fixed_tests {
         pgs.add_unit(a.clone()).unwrap();
         pgs.add_unit(b.clone()).unwrap();
         let gs = state_with(pgs, &utt);
-        let a = gs.get_units().iter().find(|u| u.id == a.id).unwrap().clone();
-        let b = gs.get_units().iter().find(|u| u.id == b.id).unwrap().clone();
+        let a = gs
+            .get_units()
+            .iter()
+            .find(|u| u.id == a.id)
+            .unwrap()
+            .clone();
+        let b = gs
+            .get_units()
+            .iter()
+            .find(|u| u.id == b.id)
+            .unwrap()
+            .clone();
 
         let run = |fixed: bool| {
             let mut ai = Mayari::with_fixed(utt.clone(), fixed);
@@ -1998,8 +2008,7 @@ mod fixed_tests {
         pgs.add_player(Player::new(1, 0)).unwrap();
         pgs.set_terrain(3, 1, TERRAIN_WALL);
         pgs.add_unit(Unit::new(0, base, 10, 3, 3, 0)).unwrap();
-        pgs.add_unit(Unit::new(-1, resource, 1, 3, 0, 20))
-            .unwrap();
+        pgs.add_unit(Unit::new(-1, resource, 1, 3, 0, 20)).unwrap();
         pgs.add_unit(Unit::new(1, base, 10, 7, 7, 0)).unwrap();
         let gs = state_with(pgs, &utt);
         let base = gs
@@ -2072,7 +2081,12 @@ mod fixed_tests {
             .find(|u| u.player == 0)
             .unwrap()
             .clone();
-        let enemy = gs.get_units().iter().find(|u| u.id == enemy.id).unwrap().clone();
+        let enemy = gs
+            .get_units()
+            .iter()
+            .find(|u| u.id == enemy.id)
+            .unwrap()
+            .clone();
 
         let run = |fixed: bool| {
             let mut ai = Mayari::with_fixed(utt.clone(), fixed);

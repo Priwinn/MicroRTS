@@ -15,8 +15,8 @@ pub use crush::{
     CRangedTacticAction, CRush_V1, CRush_V1Fixed, CRush_V2, CRush_V2Fixed, RangedAttackAction,
 };
 pub use partial_observability::{
-    POHeavyRush, POHeavyRushFixed, POLightRush, POLightRushFixed, PORangedRush,
-    PORangedRushFixed, POWorkerRush, POWorkerRushFixed,
+    POHeavyRush, POHeavyRushFixed, POLightRush, POLightRushFixed, PORangedRush, PORangedRushFixed,
+    POWorkerRush, POWorkerRushFixed,
 };
 pub use strategies::{
     EMRDeterministico, EconomyMilitaryRush, EconomyRush, EconomyRushBurster, HeavyDefense,
@@ -679,9 +679,14 @@ impl AbstractionLayerAI {
         pgs: &crate::pgs::PhysicalGameState,
     ) -> i32 {
         let free = pgs.get_all_free();
-        search_building_position(reserved, desired_x, desired_y, pgs.width(), pgs.height(), |x, y| {
-            free[x as usize][y as usize]
-        })
+        search_building_position(
+            reserved,
+            desired_x,
+            desired_y,
+            pgs.width(),
+            pgs.height(),
+            |x, y| free[x as usize][y as usize],
+        )
     }
 
     /// Corrected `findBuildingPosition` used by the `*Fixed` controllers.
@@ -701,9 +706,14 @@ impl AbstractionLayerAI {
     ) -> i32 {
         let free = gs.get_all_free();
         let pgs = gs.pgs();
-        search_building_position(reserved, desired_x, desired_y, pgs.width(), pgs.height(), |x, y| {
-            free[x as usize][y as usize]
-        })
+        search_building_position(
+            reserved,
+            desired_x,
+            desired_y,
+            pgs.width(),
+            pgs.height(),
+            |x, y| free[x as usize][y as usize],
+        )
     }
 
     pub fn build_if_not_already_building(
@@ -795,8 +805,7 @@ impl AbstractionLayerAI {
         if already {
             return false;
         }
-        let position =
-            self.find_building_position_fixed(reserved, desired_x, desired_y, gs);
+        let position = self.find_building_position_fixed(reserved, desired_x, desired_y, gs);
         if position < 0 {
             return false;
         }

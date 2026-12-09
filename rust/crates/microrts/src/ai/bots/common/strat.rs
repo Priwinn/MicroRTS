@@ -283,14 +283,15 @@ mod tests {
         let max_hp = gs.utt().get_unit_type(unit.type_id).unwrap().hp;
 
         let mut faithful = AdaptableStratState::with_div_zero_hp_level(-1);
-        faithful.knob = 1;
+        // `maxHP / knob == 0` for a one-HP Worker only when `knob >= 2`.
+        faithful.knob = 2;
         assert_eq!(faithful.classify(&unit, &gs).hp_level, -1);
 
         let mut fixed = AdaptableStratState::with_safe_hp_buckets();
-        fixed.knob = 1;
+        fixed.knob = 2;
         assert_eq!(
             fixed.classify(&unit, &gs).hp_level,
-            unit.hitpoints / max_hp.max(1)
+            (unit.hitpoints.max(0) * 2) / max_hp.max(1)
         );
     }
 }

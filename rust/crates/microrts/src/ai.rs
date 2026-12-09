@@ -336,12 +336,12 @@ pub fn make_ai(name: &str, seed: i64) -> Result<Box<dyn AI>> {
 pub fn make_ai_with_utt(name: &str, seed: i64, utt: &UnitTypeTable) -> Result<Box<dyn AI>> {
     use crate::ai::abstraction::{
         CRush_V1, CRush_V1Fixed, CRush_V2, CRush_V2Fixed, EMRDeterministico, EconomyMilitaryRush,
-        EconomyRush, EconomyRushBurster, HeavyDefense, HeavyDefenseFixed, HeavyRush, HeavyRushFixed,
-        LightDefense, LightDefenseFixed, LightRush, LightRushFixed, POHeavyRush, POHeavyRushFixed,
-        POLightRush, POLightRushFixed, PORangedRush, PORangedRushFixed, POWorkerRush,
-        POWorkerRushFixed, RangedDefense, RangedDefenseFixed, RangedRush, RangedRushFixed,
-        SimpleEconomyRush, WorkerDefense, WorkerDefenseFixed, WorkerRush, WorkerRushFixed,
-        WorkerRushPlusPlus, WorkerRushPlusPlusFixed,
+        EconomyRush, EconomyRushBurster, HeavyDefense, HeavyDefenseFixed, HeavyRush,
+        HeavyRushFixed, LightDefense, LightDefenseFixed, LightRush, LightRushFixed, POHeavyRush,
+        POHeavyRushFixed, POLightRush, POLightRushFixed, PORangedRush, PORangedRushFixed,
+        POWorkerRush, POWorkerRushFixed, RangedDefense, RangedDefenseFixed, RangedRush,
+        RangedRushFixed, SimpleEconomyRush, WorkerDefense, WorkerDefenseFixed, WorkerRush,
+        WorkerRushFixed, WorkerRushPlusPlus, WorkerRushPlusPlusFixed,
     };
     use crate::ai::ahtn::{AHTNAIFixed, AHTNAI};
     use crate::ai::bots::coac::CoacAIFixed;

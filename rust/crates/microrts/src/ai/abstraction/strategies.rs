@@ -192,16 +192,8 @@ fixed_defense_wrapper!(
     DefenseKind::Worker,
     "WorkerDefenseFixed"
 );
-fixed_defense_wrapper!(
-    LightDefenseFixed,
-    DefenseKind::Light,
-    "LightDefenseFixed"
-);
-fixed_defense_wrapper!(
-    HeavyDefenseFixed,
-    DefenseKind::Heavy,
-    "HeavyDefenseFixed"
-);
+fixed_defense_wrapper!(LightDefenseFixed, DefenseKind::Light, "LightDefenseFixed");
+fixed_defense_wrapper!(HeavyDefenseFixed, DefenseKind::Heavy, "HeavyDefenseFixed");
 fixed_defense_wrapper!(
     RangedDefenseFixed,
     DefenseKind::Ranged,

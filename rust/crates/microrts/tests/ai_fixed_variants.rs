@@ -64,12 +64,10 @@ fn fixed_building_position_respects_pending_move_reservations() {
         // The builder's own cell and the two blocked cells above it.
         pgs.set_terrain(1, 1, TERRAIN_WALL);
         pgs.set_terrain(2, 1, TERRAIN_WALL);
-        pgs.add_unit(Unit::new(0, worker_type, 1, 2, 2, 0))
-            .unwrap();
+        pgs.add_unit(Unit::new(0, worker_type, 1, 2, 2, 0)).unwrap();
         let mover = Unit::new(0, worker_type, 1, 3, 0, 0);
         pgs.add_unit(mover.clone()).unwrap();
-        pgs.add_unit(Unit::new(1, base_type, 10, 7, 7, 0))
-            .unwrap();
+        pgs.add_unit(Unit::new(1, base_type, 10, 7, 7, 0)).unwrap();
         mover
     };
 
@@ -117,8 +115,7 @@ fn fixed_build_refuses_a_missing_position() {
     pgs.set_terrain(1, 0, TERRAIN_WALL);
     pgs.set_terrain(0, 1, TERRAIN_WALL);
     pgs.set_terrain(1, 1, TERRAIN_WALL);
-    pgs.add_unit(Unit::new(0, worker_type, 1, 0, 0, 0))
-        .unwrap();
+    pgs.add_unit(Unit::new(0, worker_type, 1, 0, 0, 0)).unwrap();
     let gs = GameState::new(pgs, utt.clone());
     let unit = gs.get_units()[0].clone();
     let base_type = utt.index_of_name("Base").unwrap();
@@ -144,14 +141,7 @@ fn fixed_build_refuses_a_missing_position() {
 
     let mut fixed = AbstractionLayerAI::new(AStarPathFinder::default());
     let mut reserved = Vec::new();
-    assert!(!fixed.build_if_not_already_building_fixed(
-        &unit,
-        base_type,
-        0,
-        0,
-        &mut reserved,
-        &gs
-    ));
+    assert!(!fixed.build_if_not_already_building_fixed(&unit, base_type, 0, 0, &mut reserved, &gs));
     assert!(fixed.get_abstract_action(unit.slot).is_none());
     assert!(reserved.is_empty());
 }
@@ -164,20 +154,38 @@ fn fixed_rush_defense_and_crush_registry_names() {
         ("LightRushFixed", "ai.fixed.abstraction.LightRushFixed"),
         ("HeavyRushFixed", "ai.fixed.abstraction.HeavyRushFixed"),
         ("RangedRushFixed", "ai.fixed.abstraction.RangedRushFixed"),
-        ("WorkerDefenseFixed", "ai.fixed.abstraction.WorkerDefenseFixed"),
-        ("LightDefenseFixed", "ai.fixed.abstraction.LightDefenseFixed"),
-        ("HeavyDefenseFixed", "ai.fixed.abstraction.HeavyDefenseFixed"),
-        ("RangedDefenseFixed", "ai.fixed.abstraction.RangedDefenseFixed"),
+        (
+            "WorkerDefenseFixed",
+            "ai.fixed.abstraction.WorkerDefenseFixed",
+        ),
+        (
+            "LightDefenseFixed",
+            "ai.fixed.abstraction.LightDefenseFixed",
+        ),
+        (
+            "HeavyDefenseFixed",
+            "ai.fixed.abstraction.HeavyDefenseFixed",
+        ),
+        (
+            "RangedDefenseFixed",
+            "ai.fixed.abstraction.RangedDefenseFixed",
+        ),
         ("CRush_V1Fixed", "ai.fixed.abstraction.CRush_V1Fixed"),
         ("CRush_V2Fixed", "ai.fixed.abstraction.CRush_V2Fixed"),
         (
             "WorkerRushPlusPlusFixed",
             "ai.fixed.abstraction.WorkerRushPlusPlusFixed",
         ),
-        ("POWorkerRushFixed", "ai.fixed.abstraction.POWorkerRushFixed"),
+        (
+            "POWorkerRushFixed",
+            "ai.fixed.abstraction.POWorkerRushFixed",
+        ),
         ("POLightRushFixed", "ai.fixed.abstraction.POLightRushFixed"),
         ("POHeavyRushFixed", "ai.fixed.abstraction.POHeavyRushFixed"),
-        ("PORangedRushFixed", "ai.fixed.abstraction.PORangedRushFixed"),
+        (
+            "PORangedRushFixed",
+            "ai.fixed.abstraction.PORangedRushFixed",
+        ),
         ("CoacAIFixed", "ai.fixed.coac.CoacAIFixed"),
         ("MayariFixed", "ai.fixed.mayari.MayariFixed"),
     ];
@@ -357,12 +365,10 @@ fn coac_fixed_barracks_position_respects_terrain() {
     let mut pgs = PhysicalGameState::new(8, 8);
     pgs.add_player(Player::new(0, 20)).unwrap();
     pgs.add_player(Player::new(1, 0)).unwrap();
-    pgs.add_unit(Unit::new(0, base_type, 10, 2, 2, 0))
-        .unwrap();
+    pgs.add_unit(Unit::new(0, base_type, 10, 2, 2, 0)).unwrap();
     let worker = Unit::new(0, worker_type, 1, 3, 3, 0);
     pgs.add_unit(worker.clone()).unwrap();
-    pgs.add_unit(Unit::new(1, base_type, 10, 7, 7, 0))
-        .unwrap();
+    pgs.add_unit(Unit::new(1, base_type, 10, 7, 7, 0)).unwrap();
     // The only candidate Java accepts for the barracks is a wall cell; the
     // other three neighbours are occupied by neutral units.
     pgs.set_terrain(3, 2, TERRAIN_WALL);
@@ -427,4 +433,3 @@ fn coac_and_mayari_fixed_smoke_games_are_legal() {
         }
     }
 }
-
