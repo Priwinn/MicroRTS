@@ -1,0 +1,5 @@
+"Mode","AI","Map","Cycles","Repeats","MedianMs","MinMs","MaxMs","MedianRunsPerCycle"
+"fixed","ai.portfolio.portfoliogreedysearch.PGSAI","basesWorkers8x8.xml","40","3","0.43","0.42","0.46",
+"fixed","ai.portfolio.portfoliogreedysearch.PGSAI","melee14x12Mixed18.xml","40","3","45.31","44.8","46.66",
+"fixed","ai.montecarlo.MonteCarlo","basesWorkers8x8.xml","40","3","600.13","600.12","600.15",
+"fixed","ai.montecarlo.MonteCarlo","melee14x12Mixed18.xml","40","3","2815.96","2714.46","3019.58",

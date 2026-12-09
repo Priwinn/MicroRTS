@@ -1,0 +1,6 @@
+"Mode","AI","Map","Cycles","Repeats","MedianMs","MinMs","MaxMs","MedianRunsPerCycle"
+"time50","GNS.Droplet","basesWorkers8x8.xml","10","3","200.1","200.09","200.12",
+"time50","ai.competition.GRojoA3N.GuidedRojoA3N","basesWorkers8x8.xml","10","3","2000.62","2000.6","2000.71",
+"time50","ai.competition.IzanagiBot.Izanagi","basesWorkers8x8.xml","10","3","200.13","200.11","200.14",
+"time50","ai.JZ.MixedBot","basesWorkers8x8.xml","10","3","182.36","181.77","182.73",
+"time50","ai.competition.tiamat.Tiamat","basesWorkers8x8.xml","10","3","193.43","192.75","193.69",

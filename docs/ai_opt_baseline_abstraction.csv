@@ -1,0 +1,9 @@
+"Mode","AI","Map","Cycles","Repeats","MedianMs","MinMs","MaxMs","MedianRunsPerCycle"
+"fixed","ai.abstraction.WorkerRush","basesWorkers8x8.xml","40","3","0.16","0.15","0.17",
+"fixed","ai.abstraction.WorkerRush","melee14x12Mixed18.xml","40","3","0.69","0.68","0.7",
+"fixed","ai.abstraction.LightRush","basesWorkers8x8.xml","40","3","0.19","0.18","0.25",
+"fixed","ai.abstraction.LightRush","melee14x12Mixed18.xml","40","3","0.69","0.66","0.69",
+"fixed","ai.coac.CoacAI","basesWorkers8x8.xml","40","3","0.86","0.8","0.97",
+"fixed","ai.coac.CoacAI","melee14x12Mixed18.xml","40","3","3.49","3.29","3.5",
+"fixed","mayariBot.mayari","basesWorkers8x8.xml","40","3","0.42","0.39","0.43",
+"fixed","mayariBot.mayari","melee14x12Mixed18.xml","40","3","10.98","10.85","11.21",
