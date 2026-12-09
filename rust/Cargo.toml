@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/microrts", "crates/microrts-gym"]
+members = ["crates/microrts", "crates/microrts-gym", "crates/microrts-py"]
 resolver = "2"
 
 [profile.release]

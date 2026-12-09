@@ -31,7 +31,7 @@ separate `*Fixed` corrections. The faithful ports remain the default.
 
 ### Gym environment
 
-- [`ai/gym/GYM_RTS.md`](ai/gym/GYM_RTS.md) — fast Rust Gym-RTS environment (`rust/crates/microrts-gym`), observation/action/reward contract and benchmark.
+- [`ai/gym/GYM_RTS.md`](ai/gym/GYM_RTS.md) — fast Rust + Python Gym-RTS environment (`rust/crates/microrts-gym`, `python/`), observation/action/reward contract and benchmarks.
 
 ### Performance and evaluation
 

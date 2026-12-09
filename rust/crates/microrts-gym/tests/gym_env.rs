@@ -173,6 +173,24 @@ fn scripted_opponent_and_truncation() {
 }
 
 #[test]
+fn compact_gym_action_steps() {
+    let mut env = GymRtsEnv::new(env_config()).expect("env");
+    env.reset();
+    let cell = first_source_cell(&env);
+    let dim = env.action_dim();
+    let mask = env.action_mask();
+    let direction = (0..4)
+        .find(|direction| mask[cell * dim + 6 + direction] == 1)
+        .expect("at least one legal move");
+    let mut action = vec![0; env.height() * env.width() * 7];
+    action[cell * 7] = TYPE_MOVE;
+    action[cell * 7 + 1] = direction as i32;
+    let result = env.step_compact(&action).expect("step");
+    assert_eq!(result.info.invalid_actions, 0);
+    assert!(result.info.issued_actions >= 1);
+}
+
+#[test]
 fn produce_reward_is_accounted() {
     let mut env = GymRtsEnv::new(env_config()).expect("env");
     env.reset();

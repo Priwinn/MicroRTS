@@ -1,0 +1,16 @@
+[package]
+name = "microrts-py"
+version = "0.1.0"
+edition = "2021"
+description = "Python bindings for the Rust microRTS Gym environment and AI registry"
+license = "MIT"
+
+[lib]
+name = "microrts_py"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+microrts = { path = "../microrts" }
+microrts-gym = { path = "../microrts-gym" }
+pyo3 = { version = "0.24", features = ["extension-module"] }
+numpy = "0.24"

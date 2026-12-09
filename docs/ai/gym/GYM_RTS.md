@@ -33,6 +33,46 @@ if result.is_done() {
 For training loops, read `env.action_mask()` and `env.source_mask()` after
 every reset/step and set the action values to valid indices.
 
+## Python
+
+The Python package is `python/` and builds a native extension with maturin:
+
+```powershell
+python -m pip install maturin
+cd python
+python -m maturin build --release
+python -m pip install --force-reinstall --no-deps `
+  ../rust/target/wheels/microrts_gym-*.whl
+```
+
+```python
+import numpy as np
+from microrts_gym import MicroRTSEnv, Agent, run_match, list_agents
+
+env = MicroRTSEnv(
+    "maps/16x16/basesWorkers16x16.xml",
+    opponent="WorkerRush",
+    max_steps=2000,
+)
+obs, info = env.reset(seed=1)          # (h, w, 29)
+mask = env.action_mask()               # (h, w, 78)
+source = env.source_mask()             # (h, w)
+action = env.action_space.sample()     # MultiDiscrete(h*w*7)
+obs, reward, terminated, truncated, info = env.step(action)
+
+print(Agent("CoacAI").name)
+print(run_match("WorkerRush", "CoacAI", "maps/8x8/basesWorkers8x8.xml", 500))
+print(list_agents())
+```
+
+- `MicroRTSEnv` is a Gymnasium `Env`; `action_space` is the compact
+  `(h*w*7)` MultiDiscrete and `action_mask()` is the full 78-value per-cell
+  mask.
+- `MicroRTSVecEnv` batches independent envs sequentially.
+- `Agent(name)` exposes registry AIs; `run_match()` plays two agents;
+  `list_agents()` lists common names.
+- `python/examples/bench.py` measures Python-side step throughput.
+
 ## Observation
 
 Layout is `[y][x][channel]`, row-major, values are `u8` 0/1.
@@ -117,8 +157,12 @@ development machine (release, one env, mask/observation rebuilt every step):
 | 8x8 bases | Passive | ~2.0M | 0.50 µs |
 | 16x16 bases | Passive | ~465k | 2.15 µs |
 | 16x16 bases | WorkerRush | ~329k | 3.04 µs |
+| 16x16 bases (Python) | Passive | ~249k | 4.0 µs |
+| 16x16 bases (Python) | WorkerRush | ~219k | 4.6 µs |
 
-These numbers are the raw Rust step loop (no Python, rendering or logging).
+The Rust rows are the raw step loop (no Python, rendering or logging). The
+Python rows include the Gymnasium wrapper, NumPy observation conversion and
+the native call; `action_mask()` costs about 0.7 µs per call.
 
 ## Relation to MicroRTS-Py
 
@@ -126,7 +170,8 @@ These numbers are the raw Rust step loop (no Python, rendering or logging).
 - No JPype/JVM; state, masks and rewards are computed in Rust.
 - Ownership planes are relative to the agent, and the action mask is
   type-aware; action validation is exact rather than advisory.
-- No rendering, video recording, PettingZoo wrapper or Python bindings yet.
-  The vendored Python package remains the API reference for those.
+- No rendering, video recording or PettingZoo wrapper yet. The vendored
+  Python package remains the API reference for those; the new Python bindings
+  cover the Gymnasium env, `Agent`, `run_match` and the simple vector env.
 - Not bit-faithful: this is a separate RL-oriented environment, not part of the
   Java-exact equivalence matrix.

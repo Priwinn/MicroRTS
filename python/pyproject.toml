@@ -1,0 +1,18 @@
+[build-system]
+requires = ["maturin>=1.7,<2.0"]
+build-backend = "maturin"
+
+[project]
+name = "microrts-gym"
+version = "0.1.0"
+description = "Fast Rust-backed Gym-RTS environment for microRTS reinforcement learning"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+dependencies = ["numpy>=1.24", "gymnasium>=0.29"]
+
+[tool.maturin]
+manifest-path = "../rust/crates/microrts-py/Cargo.toml"
+python-source = "."
+module-name = "microrts_gym._native"
+features = ["pyo3/extension-module"]

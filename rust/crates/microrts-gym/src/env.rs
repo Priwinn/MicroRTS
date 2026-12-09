@@ -170,6 +170,37 @@ impl GymRtsEnv {
         self.apply_step(agent, opponent)
     }
 
+    /// Steps the environment with the compact Gym-RTS action:
+    /// `height * width * 7` values, one 7-component vector per cell
+    /// (`type, move, harvest, return, produce_dir, produce_type, attack`).
+    pub fn step_compact(&mut self, action: &[i32]) -> Result<StepResult> {
+        self.ensure_running()?;
+        if self.config.opponent == OpponentConfig::External {
+            return Err(Error::Invalid(
+                "opponent is External; use step_compact_both".to_string(),
+            ));
+        }
+        let agent = self.decode_compact(self.config.agent_player, action)?;
+        let opponent = Decoded {
+            action: self.opponent_action()?,
+            commands: Vec::new(),
+            invalid: 0,
+        };
+        self.apply_step(agent, opponent)
+    }
+
+    /// Compact two-player step, for self-play or external opponents.
+    pub fn step_compact_both(
+        &mut self,
+        agent_action: &[i32],
+        opponent_action: &[i32],
+    ) -> Result<StepResult> {
+        self.ensure_running()?;
+        let agent = self.decode_compact(self.config.agent_player, agent_action)?;
+        let opponent = self.decode_compact(1 - self.config.agent_player, opponent_action)?;
+        self.apply_step(agent, opponent)
+    }
+
     /// Steps both players with flat grid actions.
     pub fn step_grid_both(
         &mut self,
@@ -226,6 +257,9 @@ impl GymRtsEnv {
 
     fn opponent_action(&mut self) -> Result<PlayerAction> {
         let player = self.other_player();
+        if !self.gs.can_execute_any_action(player) {
+            return Ok(PlayerAction::new());
+        }
         let state = &self.gs;
         match self.opponent.as_mut() {
             Some(ai) => ai.get_action(player, state),
@@ -404,6 +438,101 @@ impl GymRtsEnv {
             commands.push((unit.slot, candidate));
         }
 
+        Ok(Decoded {
+            action: decoded,
+            commands,
+            invalid,
+        })
+    }
+
+    fn decode_compact(&self, player: i32, action: &[i32]) -> Result<Decoded> {
+        let cells = self.observation.height * self.observation.width;
+        if action.len() != cells * 7 {
+            return Err(Error::Invalid(format!(
+                "compact action has {} values, expected {}",
+                action.len(),
+                cells * 7
+            )));
+        }
+        let width = self.observation.width;
+        let pgs = self.gs.pgs();
+        let mut unit_at = vec![usize::MAX; cells];
+        for (index, unit) in pgs.units.iter().enumerate() {
+            if unit.player == player {
+                unit_at[unit.y as usize * width + unit.x as usize] = index;
+            }
+        }
+
+        let mut decoded = PlayerAction::new();
+        let mut commands = Vec::new();
+        let mut invalid = 0usize;
+        for cell in 0..cells {
+            let unit_index = unit_at[cell];
+            if unit_index == usize::MAX {
+                continue;
+            }
+            let unit = &pgs.units[unit_index];
+            if self.gs.get_action_assignment(unit).is_some() {
+                continue;
+            }
+            let values = &action[cell * 7..(cell + 1) * 7];
+            let action_type = values[0];
+            if action_type == TYPE_NONE {
+                continue;
+            }
+            let candidate = match action_type {
+                TYPE_MOVE | TYPE_HARVEST | TYPE_RETURN => {
+                    let parameter = values[action_type as usize];
+                    if !(0..4).contains(&parameter) {
+                        invalid += 1;
+                        continue;
+                    }
+                    UnitAction::with_parameter(action_type, parameter)
+                }
+                TYPE_PRODUCE => {
+                    let parameter = values[4];
+                    let type_id = values[5];
+                    if !(0..4).contains(&parameter)
+                        || type_id < 0
+                        || type_id as usize >= self.layout.dims[5]
+                    {
+                        invalid += 1;
+                        continue;
+                    }
+                    UnitAction::with_unit_type(TYPE_PRODUCE, parameter, type_id as usize)
+                }
+                TYPE_ATTACK_LOCATION => {
+                    let index = values[6];
+                    if index < 0 {
+                        invalid += 1;
+                        continue;
+                    }
+                    let Some((dx, dy)) = self.layout.attack_delta(index as usize) else {
+                        invalid += 1;
+                        continue;
+                    };
+                    UnitAction::attack_location(unit.x + dx, unit.y + dy)
+                }
+                _ => {
+                    invalid += 1;
+                    continue;
+                }
+            };
+            if !unit.can_execute_action(&candidate, pgs, self.gs.utt()) {
+                invalid += 1;
+                continue;
+            }
+            if self.config.partial_obs
+                && player == self.config.agent_player
+                && candidate.action_type == TYPE_ATTACK_LOCATION
+                && !self.gs.observable_in_po(player, candidate.x, candidate.y)
+            {
+                invalid += 1;
+                continue;
+            }
+            decoded.add_unit_action(unit.clone(), candidate.clone());
+            commands.push((unit.slot, candidate));
+        }
         Ok(Decoded {
             action: decoded,
             commands,
@@ -629,6 +758,39 @@ impl VecEnv {
             .zip(agent_actions)
             .zip(opponent_actions)
             .map(|((env, agent), opponent)| env.step_grid_both(agent, opponent))
+            .collect()
+    }
+
+    pub fn step_batch_compact(&mut self, actions: &[Vec<i32>]) -> Result<Vec<StepResult>> {
+        if actions.len() != self.envs.len() {
+            return Err(Error::Invalid(format!(
+                "got {} action batches for {} environments",
+                actions.len(),
+                self.envs.len()
+            )));
+        }
+        self.envs
+            .iter_mut()
+            .zip(actions)
+            .map(|(env, action)| env.step_compact(action))
+            .collect()
+    }
+
+    pub fn step_batch_compact_both(
+        &mut self,
+        agent_actions: &[Vec<i32>],
+        opponent_actions: &[Vec<i32>],
+    ) -> Result<Vec<StepResult>> {
+        if agent_actions.len() != self.envs.len() || opponent_actions.len() != self.envs.len() {
+            return Err(Error::Invalid(
+                "action batch count does not match environment count".to_string(),
+            ));
+        }
+        self.envs
+            .iter_mut()
+            .zip(agent_actions)
+            .zip(opponent_actions)
+            .map(|((env, agent), opponent)| env.step_compact_both(agent, opponent))
             .collect()
     }
 }
