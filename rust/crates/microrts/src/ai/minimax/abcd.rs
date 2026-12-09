@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 use crate::action::{PlayerAction, PlayerActionGenerator};
 use crate::ai::evaluation::{EvaluationFunction, VICTORY};
 use crate::ai::minimax::java_evaluation::SimpleSqrtEvaluationFunction3;
+use crate::ai::minimax::rt_minimax::shallow_clone;
 use crate::ai::minimax::worker_rush_playout::WorkerRushPlayout;
 use crate::ai::minimax::MiniMaxResult;
 use crate::ai::{
@@ -68,6 +69,12 @@ pub struct ABCD {
     pub max_playout_time: i32,
     pub evaluation: Arc<dyn EvaluationFunction>,
     pub default_none_duration: i32,
+    /// `true` when `playout_ai` is the built-in `WorkerRushPlayout`, whose
+    /// `get_action` always fills an action for every free unit of its player.
+    /// The playout loop can then issue and cycle in one step instead of
+    /// re-testing `is_complete` on the next iteration. Custom playout AIs keep
+    /// the literal Java loop shape.
+    playout_fills_actions: bool,
     // Statistics, reset per search in the same order as Java.
     pub n_leaves: i32,
     pub n_nodes: i32,
@@ -90,23 +97,27 @@ impl ABCD {
 
     /// Constructor matching the Java `UnitTypeTable` signature.
     pub fn with_utt(utt: &UnitTypeTable) -> Self {
-        Self::with_playout(
+        let mut ai = Self::with_playout(
             4,
             Box::new(WorkerRushPlayout::new(utt.clone())),
             100,
             Arc::new(SimpleSqrtEvaluationFunction3::new()),
-        )
+        );
+        ai.playout_fills_actions = true;
+        ai
     }
 
     /// Java defaults with an explicit depth/playout horizon, used by the
     /// equivalence harness to keep per-cycle cost bounded.
     pub fn with_limits(utt: &UnitTypeTable, max_depth: i32, max_playout_time: i32) -> Self {
-        Self::with_playout(
+        let mut ai = Self::with_playout(
             max_depth,
             Box::new(WorkerRushPlayout::new(utt.clone())),
             max_playout_time,
             Arc::new(SimpleSqrtEvaluationFunction3::new()),
-        )
+        );
+        ai.playout_fills_actions = true;
+        ai
     }
 
     pub fn with_playout(
@@ -121,6 +132,7 @@ impl ABCD {
             max_playout_time,
             evaluation,
             default_none_duration: 8,
+            playout_fills_actions: false,
             n_leaves: 0,
             n_nodes: 0,
             max_depth_so_far: 0,
@@ -137,17 +149,24 @@ impl ABCD {
         let time_out = gs2.get_time() + self.max_playout_time;
         let mut gameover = false;
         while !gameover && gs2.get_time() < time_out {
-            if gs2.is_complete() {
-                gameover = gs2.cycle()?;
-            } else {
+            if !gs2.is_complete() {
                 let mut pa1 = playout_ai1.get_action(0, &gs2)?;
                 gs2.issue(&mut pa1);
                 let mut pa2 = playout_ai2.get_action(1, &gs2)?;
                 gs2.issue(&mut pa2);
+                if !self.playout_fills_actions {
+                    // Literal Java loop shape for custom playout AIs: re-test
+                    // `is_complete` on the next iteration before cycling.
+                    continue;
+                }
             }
+            gameover = gs2.cycle()?;
         }
         let evaluation = self.evaluation.evaluate(maxplayer, minplayer, &gs2);
-        Ok(MiniMaxResult::new(None, evaluation, Some(gs2)))
+        // Java keeps `gs2` in the result, but ABCD never reads it back. Dropping
+        // it here releases the playout state immediately instead of carrying it
+        // through the recursion in `best`.
+        Ok(MiniMaxResult::new(None, evaluation, None))
     }
 
     /// Java's `ABCD(player, gs, depthLeft)` wrapper.
@@ -336,12 +355,14 @@ impl AI for ABCD {
     }
 
     fn clone_box(&self) -> Box<dyn AI> {
-        Box::new(Self::with_playout(
+        let mut ai = Self::with_playout(
             self.max_depth,
             self.playout_ai.clone(),
             self.max_playout_time,
             Arc::clone(&self.evaluation),
-        ))
+        );
+        ai.playout_fills_actions = self.playout_fills_actions;
+        Box::new(ai)
     }
 
     fn name(&self) -> &'static str {
@@ -399,6 +420,8 @@ pub struct IDABCD {
     pub max_playout_time: i32,
     pub evaluation: Arc<dyn EvaluationFunction>,
     pub perform_greedy_action_scan: bool,
+    /// See `ABCD::playout_fills_actions`.
+    playout_fills_actions: bool,
     pub max_consecutive_frames_searching_so_far: i32,
     pub gs_to_start_from: Option<GameState>,
     pub consecutive_frames_searching: i32,
@@ -430,14 +453,16 @@ impl IDABCD {
     }
 
     pub fn with_utt(utt: &UnitTypeTable) -> Self {
-        Self::with_playout(
+        let mut ai = Self::with_playout(
             100,
             -1,
             Box::new(WorkerRushPlayout::new(utt.clone())),
             100,
             Arc::new(SimpleSqrtEvaluationFunction3::new()),
             true,
-        )
+        );
+        ai.playout_fills_actions = true;
+        ai
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -473,6 +498,7 @@ impl IDABCD {
             max_playout_time,
             evaluation,
             perform_greedy_action_scan,
+            playout_fills_actions: false,
             max_consecutive_frames_searching_so_far: 0,
             gs_to_start_from: None,
             consecutive_frames_searching: 0,
@@ -507,22 +533,33 @@ impl IDABCD {
     }
 
     fn compute_during_one_game_frame_inner(&mut self) -> Result<()> {
+        // Search directly on the stored snapshot instead of deep-cloning it
+        // again, as Java does. Restore it even when the playout propagates an
+        // error so later `get_best_action_so_far` calls keep working.
+        let gs_to_start_from = self
+            .gs_to_start_from
+            .take()
+            .expect("startNewComputation must be called first");
+        let result = self.compute_during_one_game_frame_with_state(&gs_to_start_from);
+        self.gs_to_start_from = Some(gs_to_start_from);
+        result
+    }
+
+    fn compute_during_one_game_frame_with_state(
+        &mut self,
+        gs_to_start_from: &GameState,
+    ) -> Result<()> {
         let maxplayer = self.player_for_this_computation;
         let minplayer = 1 - self.player_for_this_computation;
         let mut depth = 1;
         let start_time = Instant::now();
         let cut_off_time = deadline(start_time, self.time_budget);
 
-        let gs_to_start_from = self
-            .gs_to_start_from
-            .clone()
-            .expect("startNewComputation must be called first");
-
         self.n_playouts = 0;
 
         if self.best_move.is_none() && self.perform_greedy_action_scan {
             self.best_move = self.greedy_action_scan(
-                &gs_to_start_from,
+                gs_to_start_from,
                 self.player_for_this_computation,
                 if self.time_budget > 0 {
                     Some(cut_off_time)
@@ -545,7 +582,7 @@ impl IDABCD {
             }
 
             let tmp = self.search_outside_stack(
-                &gs_to_start_from,
+                gs_to_start_from,
                 maxplayer,
                 minplayer,
                 depth,
@@ -668,7 +705,7 @@ impl IDABCD {
             stack.push_front(ABCDNode::new(
                 -1,
                 0,
-                initial_gs.clone(),
+                shallow_clone(initial_gs),
                 -VICTORY,
                 VICTORY,
                 0,
@@ -692,9 +729,22 @@ impl IDABCD {
 
             match current.node_type {
                 -1 => {
-                    let winner = current.gs.winner();
-                    let gameover = current.gs.gameover();
-                    if current.depth >= depth || winner != -1 || gameover {
+                    // Avoid both terminal-state scans at depth-limited leaves
+                    // (the common case): they cannot change the leaf decision.
+                    let at_depth_limit = current.depth >= depth;
+                    let winner = if at_depth_limit {
+                        -1
+                    } else {
+                        current.gs.winner()
+                    };
+                    let gameover = if at_depth_limit {
+                        current.gs.gameover()
+                    } else if winner != -1 {
+                        true
+                    } else {
+                        current.gs.gameover()
+                    };
+                    if at_depth_limit || winner != -1 || gameover {
                         if current.gs.get_time() - initial_gs.get_time() > self.time_depth {
                             self.time_depth = current.gs.get_time() - initial_gs.get_time();
                         }
@@ -703,22 +753,27 @@ impl IDABCD {
                         self.n_playouts += 1;
 
                         let mut gs2 = current.gs.clone();
-                        if !gs2.gameover() {
+                        if !gameover {
                             self.tree_is_complete = false;
                         }
                         let mut playout_ai1 = self.playout_ai.clone();
                         let mut playout_ai2 = self.playout_ai.clone();
+                        let fills_actions = self.playout_fills_actions;
                         let time_out = gs2.get_time() + self.max_playout_time;
                         let mut playout_gameover = false;
                         while !playout_gameover && gs2.get_time() < time_out {
-                            if gs2.is_complete() {
-                                playout_gameover = gs2.cycle()?;
-                            } else {
+                            if !gs2.is_complete() {
                                 let mut pa1 = playout_ai1.get_action(0, &gs2)?;
                                 gs2.issue(&mut pa1);
                                 let mut pa2 = playout_ai2.get_action(1, &gs2)?;
                                 gs2.issue(&mut pa2);
+                                if !fills_actions {
+                                    // Literal Java loop shape for custom
+                                    // playout AIs (see `ABCD::playout`).
+                                    continue;
+                                }
                             }
+                            playout_gameover = gs2.cycle()?;
                         }
                         let value = self.evaluation.evaluate(maxplayer, minplayer, &gs2);
                         self.last_result = Some((None, value));
@@ -775,39 +830,33 @@ impl IDABCD {
                             ));
                         }
                     } else {
-                        let (last_action, last_value) =
-                            self.last_result.clone().unwrap_or((None, 0.0));
+                        let last_value =
+                            self.last_result.as_ref().map_or(0.0, |(_, value)| *value);
                         let node = stack.front_mut().unwrap();
-                        if is_max {
+                        let improved = if is_max {
                             node.alpha = node.alpha.max(last_value);
-                            if node.best.is_none()
-                                || node
-                                    .best
-                                    .as_ref()
-                                    .is_some_and(|(_, best)| last_value > *best)
-                            {
-                                node.best = Some((last_action, last_value));
-                                if let Some(action) =
-                                    node.actions.as_ref().and_then(|a| a.get_last_action())
-                                {
-                                    node.best = Some((Some(action.clone()), last_value));
-                                }
-                            }
+                            node.best
+                                .as_ref()
+                                .is_none_or(|(_, best)| last_value > *best)
                         } else {
                             node.beta = node.beta.min(last_value);
-                            if node.best.is_none()
-                                || node
-                                    .best
+                            node.best
+                                .as_ref()
+                                .is_none_or(|(_, best)| last_value < *best)
+                        };
+                        if improved {
+                            let mut action = node
+                                .actions
+                                .as_ref()
+                                .and_then(|a| a.get_last_action())
+                                .cloned();
+                            if action.is_none() {
+                                action = self
+                                    .last_result
                                     .as_ref()
-                                    .is_some_and(|(_, best)| last_value < *best)
-                            {
-                                node.best = Some((last_action, last_value));
-                                if let Some(action) =
-                                    node.actions.as_ref().and_then(|a| a.get_last_action())
-                                {
-                                    node.best = Some((Some(action.clone()), last_value));
-                                }
+                                    .and_then(|(action, _)| action.clone());
                             }
+                            node.best = Some((action, last_value));
                         }
                         let pruned = node.beta <= node.alpha;
                         let mut next = node
@@ -830,7 +879,7 @@ impl IDABCD {
                             })
                         };
                         if pruned || child.is_none() {
-                            self.last_result = node.best.clone();
+                            self.last_result = node.best.take();
                             let generated = node
                                 .actions
                                 .as_ref()
@@ -935,7 +984,7 @@ impl AI for IDABCD {
 
     fn get_action(&mut self, player: i32, gs: &GameState) -> Result<PlayerAction> {
         if gs.can_execute_any_action(player) {
-            self.start_new_computation_inner(player, gs.clone());
+            self.start_new_computation_inner(player, shallow_clone(gs));
             self.compute_during_one_game_frame_inner()?;
             self.get_best_action_so_far_inner()
         } else {
@@ -944,14 +993,16 @@ impl AI for IDABCD {
     }
 
     fn clone_box(&self) -> Box<dyn AI> {
-        Box::new(Self::with_playout(
+        let mut ai = Self::with_playout(
             self.time_budget,
             self.iterations_budget,
             self.playout_ai.clone(),
             self.max_playout_time,
             Arc::clone(&self.evaluation),
             self.perform_greedy_action_scan,
-        ))
+        );
+        ai.playout_fills_actions = self.playout_fills_actions;
+        Box::new(ai)
     }
 
     fn name(&self) -> &'static str {
@@ -1027,14 +1078,16 @@ impl AIWithComputationBudget for IDABCD {
         self.iterations_budget = iterations;
     }
     fn clone_budgeted(&self) -> Box<dyn AIWithComputationBudget> {
-        Box::new(Self::with_playout(
+        let mut ai = Self::with_playout(
             self.time_budget,
             self.iterations_budget,
             self.playout_ai.clone(),
             self.max_playout_time,
             Arc::clone(&self.evaluation),
             self.perform_greedy_action_scan,
-        ))
+        );
+        ai.playout_fills_actions = self.playout_fills_actions;
+        Box::new(ai)
     }
 }
 
@@ -1050,13 +1103,15 @@ impl InterruptibleAI for IDABCD {
         self.get_best_action_so_far_inner()
     }
     fn clone_interruptible(&self) -> Box<dyn InterruptibleAI> {
-        Box::new(Self::with_playout(
+        let mut ai = Self::with_playout(
             self.time_budget,
             self.iterations_budget,
             self.playout_ai.clone(),
             self.max_playout_time,
             Arc::clone(&self.evaluation),
             self.perform_greedy_action_scan,
-        ))
+        );
+        ai.playout_fills_actions = self.playout_fills_actions;
+        Box::new(ai)
     }
 }

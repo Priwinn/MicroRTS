@@ -66,6 +66,22 @@ fn deadline(start: Instant, milliseconds: i32) -> Instant {
     }
 }
 
+/// Snapshot a game state without copying the physical game state.
+///
+/// Every mutation of `GameState::pgs` goes through `Arc::make_mut`, so a
+/// shared map becomes private again on the first write. The result is
+/// value-equivalent to `GameState::clone()` for all observers, but search
+/// roots and snapshots that are only read never pay for the deep copy.
+#[inline]
+pub(crate) fn shallow_clone(gs: &GameState) -> GameState {
+    let mut out = GameState::from_arcs(gs.pgs_arc(), gs.utt_arc());
+    out.time = gs.time;
+    out.unit_actions = gs.unit_actions.clone();
+    out.unit_cancellation_counter = gs.unit_cancellation_counter;
+    out.observer = gs.observer;
+    out
+}
+
 /// `RTMinimax`: recursive real-time alpha-beta with a game-time horizon.
 pub struct RTMinimax {
     /// Java's `LOOKAHEAD`, in game cycles ahead of the current time.
@@ -74,11 +90,6 @@ pub struct RTMinimax {
     pub evaluation: Arc<dyn EvaluationFunction>,
     pub max_branching_so_far: u64,
     pub max_leaves_so_far: u64,
-    // Java keeps these counters in static fields shared by all instances. They
-    // only feed statistics, so keeping them per instance is not observable in
-    // the action stream.
-    min_ct: i32,
-    max_ct: i32,
     n_leaves: u64,
 }
 
@@ -91,8 +102,6 @@ impl RTMinimax {
             evaluation: Arc::new(SimpleSqrtEvaluationFunction3::new()),
             max_branching_so_far: 0,
             max_leaves_so_far: 0,
-            min_ct: -1,
-            max_ct: -1,
             n_leaves: 0,
         }
     }
@@ -104,8 +113,6 @@ impl RTMinimax {
             evaluation,
             max_branching_so_far: 0,
             max_leaves_so_far: 0,
-            min_ct: -1,
-            max_ct: -1,
             n_leaves: 0,
         }
     }
@@ -153,13 +160,6 @@ impl RTMinimax {
         lookahead: i32,
     ) -> MiniMaxResult {
         if gs.get_time() >= lookahead || gs.winner() != -1 {
-            let ct = gs.get_next_change_time();
-            if self.min_ct == -1 || ct < self.min_ct {
-                self.min_ct = ct;
-            }
-            if self.max_ct == -1 || ct > self.max_ct {
-                self.max_ct = ct;
-            }
             self.n_leaves += 1;
             return MiniMaxResult::new(
                 None,
@@ -243,8 +243,6 @@ impl RTMinimax {
         if self.n_leaves > self.max_leaves_so_far {
             self.max_leaves_so_far = self.n_leaves;
         }
-        self.min_ct = -1;
-        self.max_ct = -1;
         self.n_leaves = 0;
         let lookahead = gs.get_time() + self.lookahead;
         self.real_time_minimax_ab(gs, player, 1 - player, -VICTORY, VICTORY, lookahead)
@@ -386,6 +384,7 @@ impl IDRTMinimax {
             need_a_result,
             false,
             0,
+            true,
         )
     }
 
@@ -404,7 +403,7 @@ impl IDRTMinimax {
         if !gs.can_execute_any_action(player) {
             return Ok(PlayerAction::new());
         }
-        self.start_new_computation_inner(player, gs.clone());
+        self.start_new_computation_inner(player, shallow_clone(gs));
         let action = self.stack_search(
             gs,
             player,
@@ -414,6 +413,7 @@ impl IDRTMinimax {
             true,
             false,
             0,
+            false,
         );
         self.stack = None;
         Ok(action.unwrap_or_default())
@@ -428,19 +428,27 @@ impl IDRTMinimax {
     }
 
     fn compute_during_one_game_frame_inner(&mut self) -> Result<()> {
+        // Take the stored snapshot instead of deep-cloning it a second time
+        // (Java searches `gs_to_start_from` directly). It is restored even if
+        // the search propagates an error.
+        let gs_to_start_from = self
+            .gs_to_start_from
+            .take()
+            .expect("start_new_computation must be called first");
+        let result = self.compute_during_one_game_frame_with_state(&gs_to_start_from);
+        self.gs_to_start_from = Some(gs_to_start_from);
+        result
+    }
+
+    fn compute_during_one_game_frame_with_state(&mut self, gs_to_start_from: &GameState) -> Result<()> {
         let maxplayer = self.player_for_this_computation;
         let minplayer = 1 - self.player_for_this_computation;
         let mut lookahead = 1;
         let start_time = Instant::now();
         let cutoff = deadline(start_time, self.time_budget);
 
-        let gs_to_start_from = self
-            .gs_to_start_from
-            .clone()
-            .expect("start_new_computation must be called first");
-
         if self.best_move.is_none() {
-            self.best_move = self.greedy_action_scan(&gs_to_start_from, maxplayer, cutoff);
+            self.best_move = self.greedy_action_scan(gs_to_start_from, maxplayer, cutoff);
         }
 
         if Instant::now() >= cutoff {
@@ -462,7 +470,7 @@ impl IDRTMinimax {
             }
 
             let tmp = self.stack_search(
-                &gs_to_start_from,
+                gs_to_start_from,
                 maxplayer,
                 minplayer,
                 gs_to_start_from.get_time() + lookahead,
@@ -470,6 +478,7 @@ impl IDRTMinimax {
                 false,
                 false,
                 0,
+                true,
             );
             if let Some(tmp) = tmp {
                 self.best_move = Some(tmp);
@@ -553,13 +562,14 @@ impl IDRTMinimax {
         need_a_result: bool,
         randomized: bool,
         repeats: i32,
+        track_change_time: bool,
     ) -> Option<PlayerAction> {
         if self.stack.is_none() {
             let mut stack = VecDeque::new();
             let root = if randomized {
-                RTMiniMaxRandomizedRootNode::new(initial_gs.clone())
+                RTMiniMaxRandomizedRootNode::new(shallow_clone(initial_gs))
             } else {
-                RTMiniMaxNode::new(0, initial_gs.clone(), -VICTORY, VICTORY)
+                RTMiniMaxNode::new(0, shallow_clone(initial_gs), -VICTORY, VICTORY)
             };
             stack.push_front(root);
             self.stack = Some(stack);
@@ -577,9 +587,18 @@ impl IDRTMinimax {
 
             match current.node_type {
                 -1 => {
-                    let winner = current.gs.winner();
-                    if current.gs.get_time() >= lookahead || winner != -1 {
-                        if winner == -1 {
+                    // `min_ct`/`max_ct` only feed the iterative-deepening
+                    // lookahead choice. Fixed-horizon searches never read
+                    // them, so a time-out leaf there can skip `winner()` and
+                    // its per-call allocation.
+                    let timed_out = current.gs.get_time() >= lookahead;
+                    let winner = if track_change_time || !timed_out {
+                        current.gs.winner()
+                    } else {
+                        -1
+                    };
+                    if timed_out || winner != -1 {
+                        if track_change_time && winner == -1 {
                             let ct = current.gs.get_next_change_time();
                             if self.min_ct == -1 || ct < self.min_ct {
                                 self.min_ct = ct;
@@ -691,7 +710,7 @@ impl IDRTMinimax {
                                 .expect("randomized root actions")
                                 .get_next_action(cutoff);
                             if next.is_none() {
-                                self.last_result = node.best.clone();
+                                self.last_result = node.best.take();
                                 let generated =
                                     node.actions
                                         .as_ref()
@@ -734,39 +753,33 @@ impl IDRTMinimax {
                             stack.push_front(RTMiniMaxNode::new(-1, gs2, child_alpha, child_beta));
                         }
                     } else {
-                        let (last_action, last_value) =
-                            self.last_result.clone().unwrap_or((None, 0.0));
+                        let last_value =
+                            self.last_result.as_ref().map_or(0.0, |(_, value)| *value);
                         let node = stack.front_mut().unwrap();
-                        if is_max {
+                        let improved = if is_max {
                             node.alpha = node.alpha.max(last_value);
-                            if node.best.is_none()
-                                || node
-                                    .best
-                                    .as_ref()
-                                    .is_some_and(|(_, best)| last_value > *best)
-                            {
-                                node.best = Some((last_action, last_value));
-                                if let Some(action) =
-                                    node.actions.as_ref().and_then(|a| a.get_last_action())
-                                {
-                                    node.best = Some((Some(action.clone()), last_value));
-                                }
-                            }
+                            node.best
+                                .as_ref()
+                                .is_none_or(|(_, best)| last_value > *best)
                         } else {
                             node.beta = node.beta.min(last_value);
-                            if node.best.is_none()
-                                || node
-                                    .best
+                            node.best
+                                .as_ref()
+                                .is_none_or(|(_, best)| last_value < *best)
+                        };
+                        if improved {
+                            let mut action = node
+                                .actions
+                                .as_ref()
+                                .and_then(|a| a.get_last_action())
+                                .cloned();
+                            if action.is_none() {
+                                action = self
+                                    .last_result
                                     .as_ref()
-                                    .is_some_and(|(_, best)| last_value < *best)
-                            {
-                                node.best = Some((last_action, last_value));
-                                if let Some(action) =
-                                    node.actions.as_ref().and_then(|a| a.get_last_action())
-                                {
-                                    node.best = Some((Some(action.clone()), last_value));
-                                }
+                                    .and_then(|(action, _)| action.clone());
                             }
+                            node.best = Some((action, last_value));
                         }
                         let pruned = node.beta <= node.alpha;
                         let mut next = node
@@ -783,7 +796,7 @@ impl IDRTMinimax {
                             })
                         };
                         if pruned || child.is_none() {
-                            self.last_result = node.best.clone();
+                            self.last_result = node.best.take();
                             let generated = node
                                 .actions
                                 .as_ref()
@@ -852,7 +865,7 @@ impl AI for IDRTMinimax {
 
     fn get_action(&mut self, player: i32, gs: &GameState) -> Result<PlayerAction> {
         if gs.can_execute_any_action(player) {
-            self.start_new_computation_inner(player, gs.clone());
+            self.start_new_computation_inner(player, shallow_clone(gs));
             self.compute_during_one_game_frame_inner()?;
             Ok(self.get_best_action_so_far_inner())
         } else {
@@ -992,6 +1005,7 @@ impl IDRTMinimaxRandomized {
             need_a_result,
             true,
             self.repeats,
+            true,
         )
     }
 }

@@ -7,6 +7,9 @@
 //! The surrounding abstraction layer and A* are shared; the worker/free-worker
 //! fallback below is the part that matters for long playouts.
 
+use std::rc::Rc;
+use std::sync::Arc;
+
 use crate::ai::abstraction::{AbstractAction, AbstractionLayerAI};
 use crate::ai::{ParameterSpecification, ParameterType, ParameterValue, AI};
 use crate::error::Result;
@@ -17,13 +20,20 @@ use crate::PlayerAction;
 
 pub struct WorkerRushPlayout {
     layer: AbstractionLayerAI,
-    utt: UnitTypeTable,
+    /// Java stores a plain `UnitTypeTable` reference and shares it between
+    /// clones. An `Arc` gives the same immutable sharing without copying the
+    /// type table (and its seven `UnitType` strings/Vecs) per leaf.
+    utt: Arc<UnitTypeTable>,
     worker_type: Option<UnitTypeId>,
     base_type: Option<UnitTypeId>,
 }
 
 impl WorkerRushPlayout {
     pub fn new(utt: UnitTypeTable) -> Self {
+        Self::from_arc(Arc::new(utt))
+    }
+
+    fn from_arc(utt: Arc<UnitTypeTable>) -> Self {
         let worker_type = utt.index_of_name("Worker");
         let base_type = utt.index_of_name("Base");
         Self {
@@ -78,14 +88,17 @@ impl WorkerRushPlayout {
         }
     }
 
-    fn closest_enemy(gs: &GameState, unit: &Unit, player: i32) -> Option<Unit> {
-        let mut closest: Option<Unit> = None;
+    /// Returns the closest enemy by manhattan distance. Ties keep the first
+    /// unit in `pgs.units` order, exactly like the value-returning version
+    /// this replaces; only the needless `Unit` copy is gone.
+    fn closest_enemy<'a>(gs: &'a GameState, unit: &Unit, player: i32) -> Option<&'a Unit> {
+        let mut closest: Option<&Unit> = None;
         let mut closest_distance = 0;
         for other in &gs.pgs().units {
             if other.player >= 0 && other.player != player {
                 let distance = (other.x - unit.x).abs() + (other.y - unit.y).abs();
                 if closest.is_none() || distance < closest_distance {
-                    closest = Some(other.clone());
+                    closest = Some(other);
                     closest_distance = distance;
                 }
             }
@@ -99,13 +112,13 @@ impl WorkerRushPlayout {
         }
     }
 
-    fn workers_behavior(&mut self, gs: &GameState, player: i32, workers: &[Unit]) {
+    fn workers_behavior(&mut self, gs: &GameState, player: i32, workers: &[&Unit]) {
         if workers.is_empty() {
             return;
         }
         let pgs = gs.pgs();
         let resources = gs.get_player(player).map(|p| p.resources).unwrap_or(0);
-        let mut free_workers: Vec<Unit> = workers.to_vec();
+        let mut free_workers: Vec<&Unit> = workers.to_vec();
         let mut reserved_positions: Vec<usize> = Vec::new();
 
         let nbases = pgs
@@ -121,7 +134,7 @@ impl WorkerRushPlayout {
                 let unit = free_workers.remove(0);
                 if let Some(base_type) = self.base_type {
                     self.layer.build_if_not_already_building(
-                        &unit,
+                        unit,
                         base_type,
                         unit.x,
                         unit.y,
@@ -139,14 +152,14 @@ impl WorkerRushPlayout {
         };
 
         if let Some(worker) = harvest_worker {
-            let mut closest_base: Option<Unit> = None;
-            let mut closest_resource: Option<Unit> = None;
+            let mut closest_base: Option<&Unit> = None;
+            let mut closest_resource: Option<&Unit> = None;
             let mut closest_distance = 0;
             for other in &pgs.units {
                 if self.type_is_resource(other) {
                     let distance = (other.x - worker.x).abs() + (other.y - worker.y).abs();
                     if closest_resource.is_none() || distance < closest_distance {
-                        closest_resource = Some(other.clone());
+                        closest_resource = Some(other);
                         closest_distance = distance;
                     }
                 }
@@ -156,7 +169,7 @@ impl WorkerRushPlayout {
                 if self.type_is_stockpile(other) && other.player == player {
                     let distance = (other.x - worker.x).abs() + (other.y - worker.y).abs();
                     if closest_base.is_none() || distance < closest_distance {
-                        closest_base = Some(other.clone());
+                        closest_base = Some(other);
                         closest_distance = distance;
                     }
                 }
@@ -164,17 +177,17 @@ impl WorkerRushPlayout {
 
             let mut harvest_worker_free = true;
             if worker.resources > 0 {
-                if let Some(base) = &closest_base {
+                if let Some(base) = closest_base {
                     let already = matches!(
                         self.layer.get_abstract_action(worker.slot),
                         Some(AbstractAction::Harvest { base: Some(slot), .. }) if *slot == base.slot
                     );
                     if !already {
-                        self.layer.harvest(&worker, None, Some(base.slot));
+                        self.layer.harvest(worker, None, Some(base.slot));
                     }
                     harvest_worker_free = false;
                 }
-            } else if let (Some(resource), Some(base)) = (&closest_resource, &closest_base) {
+            } else if let (Some(resource), Some(base)) = (closest_resource, closest_base) {
                 let already = matches!(
                     self.layer.get_abstract_action(worker.slot),
                     Some(AbstractAction::Harvest { target: Some(target), base: Some(base_slot), .. })
@@ -182,7 +195,7 @@ impl WorkerRushPlayout {
                 );
                 if !already {
                     self.layer
-                        .harvest(&worker, Some(resource.slot), Some(base.slot));
+                        .harvest(worker, Some(resource.slot), Some(base.slot));
                 }
                 harvest_worker_free = false;
             }
@@ -192,7 +205,7 @@ impl WorkerRushPlayout {
             }
         }
 
-        for unit in &free_workers {
+        for unit in free_workers {
             self.melee_behavior(gs, player, unit);
         }
     }
@@ -204,16 +217,18 @@ impl AI for WorkerRushPlayout {
     }
 
     fn reset_with_utt(&mut self, utt: &UnitTypeTable) {
-        self.utt = utt.clone();
+        self.utt = Arc::new(utt.clone());
         self.worker_type = utt.index_of_name("Worker");
         self.base_type = utt.index_of_name("Base");
         self.layer.reset();
     }
 
     fn get_action(&mut self, player: i32, gs: &GameState) -> Result<PlayerAction> {
-        let units = gs.pgs().units.clone();
+        // Iterate the live unit slice instead of copying every unit first. The
+        // loops below only read `gs`; `self` is mutated, so the borrows do not
+        // overlap. Filtering into `&Unit` entries also avoids copying workers.
         let resources = gs.get_player(player).map(|p| p.resources).unwrap_or(0);
-        for unit in &units {
+        for unit in &gs.pgs().units {
             if self.type_is(unit, self.base_type)
                 && unit.player == player
                 && gs.get_action_assignment(unit).is_none()
@@ -222,7 +237,7 @@ impl AI for WorkerRushPlayout {
             }
         }
 
-        for unit in &units {
+        for unit in &gs.pgs().units {
             if self.type_can_attack(unit)
                 && !self.type_can_harvest(unit)
                 && unit.player == player
@@ -232,10 +247,11 @@ impl AI for WorkerRushPlayout {
             }
         }
 
-        let workers: Vec<Unit> = units
+        let workers: Vec<&Unit> = gs
+            .pgs()
+            .units
             .iter()
             .filter(|u| u.player == player && self.type_can_harvest(u))
-            .cloned()
             .collect();
         self.workers_behavior(gs, player, &workers);
 
@@ -243,7 +259,20 @@ impl AI for WorkerRushPlayout {
     }
 
     fn clone_box(&self) -> Box<dyn AI> {
-        Box::new(Self::new(self.utt.clone()))
+        // Java's WorkerRush.clone() shares the same path-finding object and the
+        // same unit type table, and starts with an empty abstract-action map.
+        // Reproduce that exactly: sharing the A* scratch is safe because every
+        // run resets it, and it removes the per-leaf type-table copy plus the
+        // fresh pathfinder allocation from ABCD/IDABCD playouts.
+        Box::new(Self {
+            layer: AbstractionLayerAI {
+                actions: Vec::new(),
+                pf: Rc::clone(&self.layer.pf),
+            },
+            utt: Arc::clone(&self.utt),
+            worker_type: self.worker_type,
+            base_type: self.base_type,
+        })
     }
 
     fn name(&self) -> &'static str {
