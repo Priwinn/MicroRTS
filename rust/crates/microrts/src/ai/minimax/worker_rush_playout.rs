@@ -10,6 +10,7 @@
 use std::rc::Rc;
 use std::sync::Arc;
 
+use crate::action::{ResourceUsage, UnitAction};
 use crate::ai::abstraction::{AbstractAction, AbstractionLayerAI};
 use crate::ai::{ParameterSpecification, ParameterType, ParameterValue, AI};
 use crate::error::Result;
@@ -26,6 +27,14 @@ pub struct WorkerRushPlayout {
     utt: Arc<UnitTypeTable>,
     worker_type: Option<UnitTypeId>,
     base_type: Option<UnitTypeId>,
+    // Per-instance scratch reused across the (many) per-cycle get_action calls
+    // of one playout. Java allocates temporary lists here; reusing them keeps
+    // the policy allocation-light without changing the produced actions.
+    worker_indices: Vec<usize>,
+    free_worker_indices: Vec<usize>,
+    reserved_positions: Vec<usize>,
+    desires: Vec<(Unit, UnitAction)>,
+    usage: ResourceUsage,
 }
 
 impl WorkerRushPlayout {
@@ -41,6 +50,31 @@ impl WorkerRushPlayout {
             utt,
             worker_type,
             base_type,
+            worker_indices: Vec::new(),
+            free_worker_indices: Vec::new(),
+            reserved_positions: Vec::new(),
+            desires: Vec::new(),
+            usage: ResourceUsage::default(),
+        }
+    }
+
+    /// Cheap independent playout controller: shares the immutable unit type
+    /// table and the A* scratch (like Java's `WorkerRush.clone()`) and starts
+    /// with an empty abstract-action map and scratch buffers.
+    pub(crate) fn clone_playout(&self) -> Self {
+        Self {
+            layer: AbstractionLayerAI {
+                actions: Vec::new(),
+                pf: Rc::clone(&self.layer.pf),
+            },
+            utt: Arc::clone(&self.utt),
+            worker_type: self.worker_type,
+            base_type: self.base_type,
+            worker_indices: Vec::new(),
+            free_worker_indices: Vec::new(),
+            reserved_positions: Vec::new(),
+            desires: Vec::new(),
+            usage: ResourceUsage::default(),
         }
     }
 
@@ -112,14 +146,15 @@ impl WorkerRushPlayout {
         }
     }
 
-    fn workers_behavior(&mut self, gs: &GameState, player: i32, workers: &[&Unit]) {
+    fn workers_behavior(&mut self, gs: &GameState, player: i32, workers: &[usize]) {
         if workers.is_empty() {
             return;
         }
         let pgs = gs.pgs();
         let resources = gs.get_player(player).map(|p| p.resources).unwrap_or(0);
-        let mut free_workers: Vec<&Unit> = workers.to_vec();
-        let mut reserved_positions: Vec<usize> = Vec::new();
+        self.free_worker_indices.clear();
+        self.free_worker_indices.extend_from_slice(workers);
+        self.reserved_positions.clear();
 
         let nbases = pgs
             .units
@@ -127,31 +162,33 @@ impl WorkerRushPlayout {
             .filter(|u| u.player == player && self.type_is(u, self.base_type))
             .count();
 
-        if nbases == 0 && !free_workers.is_empty() {
+        if nbases == 0 && !self.free_worker_indices.is_empty() {
             let base_cost = self.cost(self.base_type);
             // `resourcesUsed` is always zero here: WorkerRush only builds a base.
             if resources >= base_cost {
-                let unit = free_workers.remove(0);
+                let unit_index = self.free_worker_indices.remove(0);
                 if let Some(base_type) = self.base_type {
+                    let unit = &pgs.units[unit_index];
                     self.layer.build_if_not_already_building(
                         unit,
                         base_type,
                         unit.x,
                         unit.y,
-                        &mut reserved_positions,
+                        &mut self.reserved_positions,
                         pgs,
                     );
                 }
             }
         }
 
-        let harvest_worker = if free_workers.is_empty() {
+        let harvest_index = if self.free_worker_indices.is_empty() {
             None
         } else {
-            Some(free_workers.remove(0))
+            Some(self.free_worker_indices.remove(0))
         };
 
-        if let Some(worker) = harvest_worker {
+        if let Some(worker_index) = harvest_index {
+            let worker = &pgs.units[worker_index];
             let mut closest_base: Option<&Unit> = None;
             let mut closest_resource: Option<&Unit> = None;
             let mut closest_distance = 0;
@@ -201,32 +238,90 @@ impl WorkerRushPlayout {
             }
 
             if harvest_worker_free {
-                free_workers.push(worker);
+                self.free_worker_indices.push(worker_index);
             }
         }
 
-        for unit in free_workers {
+        let mut index = 0;
+        while index < self.free_worker_indices.len() {
+            let unit_index = self.free_worker_indices[index];
+            let unit = &pgs.units[unit_index];
             self.melee_behavior(gs, player, unit);
+            index += 1;
         }
     }
-}
 
-impl AI for WorkerRushPlayout {
-    fn reset(&mut self) {
-        self.layer.reset();
+    /// Allocation-light equivalent of `AbstractionLayerAI::translate_actions`,
+    /// writing into a caller-owned `PlayerAction` so its vectors can be reused.
+    ///
+    /// The abstract-action bookkeeping (completion, removal order, execution and
+    /// resource usage accumulation) is identical; only the temporary
+    /// `ResourceUsage`/desire vectors are reused and per-command resource usage
+    /// is computed as an `ActionReservation` instead of allocating a
+    /// `ResourceUsage` twice per command. The base resource usage is rebuilt
+    /// in-place with the same assignment order as `GameState::get_resource_usage`.
+    fn translate_actions_into(&mut self, player: i32, gs: &GameState, out: &mut PlayerAction) {
+        let pgs = gs.pgs();
+        self.usage.positions_used.clear();
+        self.usage.resources_used = [0; 2];
+        self.desires.clear();
+
+        let mut index = 0;
+        while index < self.layer.actions.len() {
+            let slot = self.layer.actions[index].0;
+            let Some(unit) = pgs.get_unit_by_slot(slot).cloned() else {
+                self.layer.actions.remove(index);
+                continue;
+            };
+            if self.layer.actions[index].1.completed(gs) {
+                self.layer.actions.remove(index);
+                continue;
+            }
+            if gs.get_action_assignment(&unit).is_none() {
+                if let Some(action) = self.layer.actions[index].1.execute(gs, &mut self.usage) {
+                    let reservation = action.reservation(&unit, pgs, gs.utt());
+                    self.usage.merge_reservation(&reservation);
+                    self.desires.push((unit, action));
+                }
+            }
+            index += 1;
+        }
+
+        out.r.positions_used.clear();
+        out.r.resources_used = [0; 2];
+        for assignment in &gs.unit_actions {
+            let Some(unit) = pgs.get_unit_by_slot(assignment.slot) else {
+                continue;
+            };
+            let reservation = assignment.action.reservation(unit, pgs, gs.utt());
+            out.r.merge_reservation(&reservation);
+        }
+        for (unit, action) in self.desires.drain(..) {
+            let reservation = action.reservation(&unit, pgs, gs.utt());
+            if out
+                .resource_usage()
+                .consistent_with_reservation(&reservation, pgs)
+            {
+                out.add_unit_action(unit, action);
+                out.r.merge_reservation(&reservation);
+            }
+        }
+        out.fill_with_nones(gs, player, 10);
     }
 
-    fn reset_with_utt(&mut self, utt: &UnitTypeTable) {
-        self.utt = Arc::new(utt.clone());
-        self.worker_type = utt.index_of_name("Worker");
-        self.base_type = utt.index_of_name("Base");
-        self.layer.reset();
-    }
+    /// Same actions as `AI::get_action`, but fills `out` and reuses its
+    /// allocations. Used by the built-in ABCD/IDABCD playout loop, which
+    /// issues (and then recycles) one `PlayerAction` per player per cycle.
+    pub(crate) fn get_action_into(
+        &mut self,
+        player: i32,
+        gs: &GameState,
+        out: &mut PlayerAction,
+    ) -> Result<()> {
+        out.actions.clear();
+        out.r.positions_used.clear();
+        out.r.resources_used = [0; 2];
 
-    fn get_action(&mut self, player: i32, gs: &GameState) -> Result<PlayerAction> {
-        // Iterate the live unit slice instead of copying every unit first. The
-        // loops below only read `gs`; `self` is mutated, so the borrows do not
-        // overlap. Filtering into `&Unit` entries also avoids copying workers.
         let resources = gs.get_player(player).map(|p| p.resources).unwrap_or(0);
         for unit in &gs.pgs().units {
             if self.type_is(unit, self.base_type)
@@ -247,32 +342,41 @@ impl AI for WorkerRushPlayout {
             }
         }
 
-        let workers: Vec<&Unit> = gs
-            .pgs()
-            .units
-            .iter()
-            .filter(|u| u.player == player && self.type_can_harvest(u))
-            .collect();
+        self.worker_indices.clear();
+        for (unit_index, unit) in gs.pgs().units.iter().enumerate() {
+            if unit.player == player && self.type_can_harvest(unit) {
+                self.worker_indices.push(unit_index);
+            }
+        }
+        let workers = std::mem::take(&mut self.worker_indices);
         self.workers_behavior(gs, player, &workers);
+        self.worker_indices = workers;
 
-        Ok(self.layer.translate_actions(player, gs))
+        self.translate_actions_into(player, gs, out);
+        Ok(())
+    }
+}
+
+impl AI for WorkerRushPlayout {
+    fn reset(&mut self) {
+        self.layer.reset();
+    }
+
+    fn reset_with_utt(&mut self, utt: &UnitTypeTable) {
+        self.utt = Arc::new(utt.clone());
+        self.worker_type = utt.index_of_name("Worker");
+        self.base_type = utt.index_of_name("Base");
+        self.layer.reset();
+    }
+
+    fn get_action(&mut self, player: i32, gs: &GameState) -> Result<PlayerAction> {
+        let mut action = PlayerAction::new();
+        self.get_action_into(player, gs, &mut action)?;
+        Ok(action)
     }
 
     fn clone_box(&self) -> Box<dyn AI> {
-        // Java's WorkerRush.clone() shares the same path-finding object and the
-        // same unit type table, and starts with an empty abstract-action map.
-        // Reproduce that exactly: sharing the A* scratch is safe because every
-        // run resets it, and it removes the per-leaf type-table copy plus the
-        // fresh pathfinder allocation from ABCD/IDABCD playouts.
-        Box::new(Self {
-            layer: AbstractionLayerAI {
-                actions: Vec::new(),
-                pf: Rc::clone(&self.layer.pf),
-            },
-            utt: Arc::clone(&self.utt),
-            worker_type: self.worker_type,
-            base_type: self.base_type,
-        })
+        Box::new(self.clone_playout())
     }
 
     fn name(&self) -> &'static str {

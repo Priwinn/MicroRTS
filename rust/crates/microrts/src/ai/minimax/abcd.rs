@@ -75,6 +75,10 @@ pub struct ABCD {
     /// re-testing `is_complete` on the next iteration. Custom playout AIs keep
     /// the literal Java loop shape.
     playout_fills_actions: bool,
+    /// Reused destination for the leaf playout state: `Clone::clone_from`
+    /// keeps the unit/player/assignment allocations instead of rebuilding them
+    /// for every playout.
+    playout_state: Option<GameState>,
     // Statistics, reset per search in the same order as Java.
     pub n_leaves: i32,
     pub n_nodes: i32,
@@ -133,6 +137,7 @@ impl ABCD {
             evaluation,
             default_none_duration: 8,
             playout_fills_actions: false,
+            playout_state: None,
             n_leaves: 0,
             n_nodes: 0,
             max_depth_so_far: 0,
@@ -142,8 +147,19 @@ impl ABCD {
         }
     }
 
-    fn playout(&self, gs: &GameState, maxplayer: i32, minplayer: i32) -> Result<MiniMaxResult> {
-        let mut gs2 = gs.clone();
+    fn playout(
+        &mut self,
+        gs: &GameState,
+        maxplayer: i32,
+        minplayer: i32,
+    ) -> Result<MiniMaxResult> {
+        let mut gs2 = match self.playout_state.take() {
+            Some(mut scratch) => {
+                scratch.clone_from(gs);
+                scratch
+            }
+            None => gs.clone(),
+        };
         let mut playout_ai1 = self.playout_ai.clone();
         let mut playout_ai2 = self.playout_ai.clone();
         let time_out = gs2.get_time() + self.max_playout_time;
@@ -163,9 +179,10 @@ impl ABCD {
             gameover = gs2.cycle()?;
         }
         let evaluation = self.evaluation.evaluate(maxplayer, minplayer, &gs2);
-        // Java keeps `gs2` in the result, but ABCD never reads it back. Dropping
-        // it here releases the playout state immediately instead of carrying it
-        // through the recursion in `best`.
+        self.playout_state = Some(gs2);
+        // Java keeps `gs2` in the result, but ABCD never reads it back. The
+        // scratch state above owns it now, so no state is carried through the
+        // recursion in `best`.
         Ok(MiniMaxResult::new(None, evaluation, None))
     }
 
@@ -422,6 +439,8 @@ pub struct IDABCD {
     pub perform_greedy_action_scan: bool,
     /// See `ABCD::playout_fills_actions`.
     playout_fills_actions: bool,
+    /// See `ABCD::playout_state`.
+    playout_state: Option<GameState>,
     pub max_consecutive_frames_searching_so_far: i32,
     pub gs_to_start_from: Option<GameState>,
     pub consecutive_frames_searching: i32,
@@ -499,6 +518,7 @@ impl IDABCD {
             evaluation,
             perform_greedy_action_scan,
             playout_fills_actions: false,
+            playout_state: None,
             max_consecutive_frames_searching_so_far: 0,
             gs_to_start_from: None,
             consecutive_frames_searching: 0,
@@ -668,19 +688,23 @@ impl IDABCD {
         let mut generator = PlayerActionGenerator::new(gs, player, 10)?;
         loop {
             let next = generator.get_next_action(cutoff);
-            if let Some(pa) = &next {
-                let mut pa_clone = pa.clone();
-                let gs2 = gs.clone_issue(&mut pa_clone);
+            let no_more = next.is_none();
+            // `clone_issue` mutates the action on move conflicts; the previous
+            // code cloned the candidate first and stored that same mutated
+            // action, so issuing the owned action directly is equivalent and
+            // avoids one joint-action allocation per root candidate.
+            if let Some(mut pa) = next {
+                let gs2 = gs.clone_issue(&mut pa);
                 let score = self.evaluation.evaluate(player, 1 - player, &gs2);
                 if best.is_none() || score > best_score {
-                    best = Some(pa_clone);
+                    best = Some(pa);
                     best_score = score;
                 }
             }
             if cutoff.is_some_and(|cutoff| Instant::now() > cutoff) {
                 return Ok(best);
             }
-            if next.is_none() {
+            if no_more {
                 return Ok(best);
             }
         }
@@ -752,7 +776,13 @@ impl IDABCD {
                         self.n_nodes += 1;
                         self.n_playouts += 1;
 
-                        let mut gs2 = current.gs.clone();
+                        let mut gs2 = match self.playout_state.take() {
+                            Some(mut scratch) => {
+                                scratch.clone_from(&current.gs);
+                                scratch
+                            }
+                            None => current.gs.clone(),
+                        };
                         if !gameover {
                             self.tree_is_complete = false;
                         }
@@ -776,6 +806,7 @@ impl IDABCD {
                             playout_gameover = gs2.cycle()?;
                         }
                         let value = self.evaluation.evaluate(maxplayer, minplayer, &gs2);
+                        self.playout_state = Some(gs2);
                         self.last_result = Some((None, value));
                         stack.pop_front();
                     } else {

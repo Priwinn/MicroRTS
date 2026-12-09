@@ -131,19 +131,22 @@ impl RTMinimax {
             .expect("greedyActionScan requires a player with executable actions");
         loop {
             let next = generator.get_next_action(Some(cutoff));
-            if let Some(pa) = &next {
-                let mut pa_clone = pa.clone();
-                let gs2 = gs.clone_issue(&mut pa_clone);
+            let no_more = next.is_none();
+            // The previous code cloned the candidate and stored that same
+            // clone after `clone_issue` mutated it; issuing the owned action
+            // directly is equivalent and saves one joint-action allocation.
+            if let Some(mut pa) = next {
+                let gs2 = gs.clone_issue(&mut pa);
                 let score = self.evaluation.evaluate(player, 1 - player, &gs2);
                 if best.is_none() || score > best_score {
-                    best = Some(pa_clone);
+                    best = Some(pa);
                     best_score = score;
                 }
             }
             if Instant::now() > cutoff {
                 return best;
             }
-            if next.is_none() {
+            if no_more {
                 return best;
             }
         }
@@ -531,19 +534,22 @@ impl IDRTMinimax {
             .expect("greedyActionScan requires a player with executable actions");
         loop {
             let next = generator.get_next_action(Some(cutoff));
-            if let Some(pa) = &next {
-                let mut pa_clone = pa.clone();
-                let gs2 = gs.clone_issue(&mut pa_clone);
+            let no_more = next.is_none();
+            // The previous code cloned the candidate and stored that same
+            // clone after `clone_issue` mutated it; issuing the owned action
+            // directly is equivalent and saves one joint-action allocation.
+            if let Some(mut pa) = next {
+                let gs2 = gs.clone_issue(&mut pa);
                 let score = self.evaluation.evaluate(player, 1 - player, &gs2);
                 if best.is_none() || score > best_score {
-                    best = Some(pa_clone);
+                    best = Some(pa);
                     best_score = score;
                 }
             }
             if Instant::now() > cutoff {
                 return best;
             }
-            if next.is_none() {
+            if no_more {
                 return best;
             }
         }
