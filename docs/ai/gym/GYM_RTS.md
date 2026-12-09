@@ -204,6 +204,45 @@ Feature differences at this point:
 - Rust package: Gymnasium API, native masks/observations, `MicroRTSVecEnv`,
   `Agent`/`run_match`/`list_agents`; no rendering or PettingZoo wrapper yet.
 
+## Training throughput (PPO)
+
+The env-step gain does not translate linearly into training throughput because
+the CPU policy forward/backward dominates. Both runs use the same small CNN
+(two 3x3 conv layers, 32 channels, seven per-cell policy heads plus a value
+head), PPO with 2 epochs, gamma 0.99, lambda 0.95, clip 0.2 and entropy 0.01,
+on CPU PyTorch with 4 threads.
+
+### Single environment
+
+Rollout 128 steps, minibatch 32, 8 updates (1024 steps total):
+
+| Backend | Steps/s | Total | Rollout | Update |
+| --- | ---: | ---: | ---: | ---: |
+| Rust | **273.9** | 3.739 s | 2.454 s | 1.285 s |
+| Java (JPype) | 201.6 | 5.080 s | 3.548 s | 1.531 s |
+| Speedup | **1.36x** | 1.36x | 1.45x | 1.19x |
+
+### Vectorized, 8 environments
+
+32-step rollouts, minibatch 128, 8 updates (2048 steps total):
+
+| Backend | Steps/s | Total | Rollout | Update |
+| --- | ---: | ---: | ---: | ---: |
+| Rust | **470.9** | 4.349 s | 2.091 s | 2.258 s |
+| Java (JPype) | 405.8 | 5.047 s | 2.800 s | 2.246 s |
+| Speedup | **1.16x** | 1.16x | 1.34x | ~1.00x |
+
+With vectorization the learner is ~50% of the loop, so the env-only 37x
+advantage shrinks to **1.16x end-to-end**. The rollout portion is 1.34x faster;
+the PPO update is identical. A larger network or GPU training would shift the
+balance further toward the learner; a smaller network or many parallel CPU
+workers would expose more of the Rust env advantage.
+
+Caveats: Python 3.13 + torch 2.15 (Rust) vs Python 3.10 + torch 2.14 (Java),
+CPU only, one process. The Java numbers include JPype/JVM overhead while the
+Rust numbers include PyO3/NumPy conversion. The PPO network is a small local
+benchmark, not the full MicroRTS-Py gridnet architecture.
+
 ## Relation to MicroRTS-Py
 
 - Same 29-plane full observation concept and per-cell multi-discrete action.
