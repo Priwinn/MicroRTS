@@ -1,0 +1,11 @@
+[package]
+name = "microrts-gym"
+version = "0.1.0"
+edition = "2021"
+description = "Fast Gymnasium-style environment for microRTS reinforcement learning"
+license = "MIT"
+
+[dependencies]
+microrts = { path = "../microrts" }
+
+[dev-dependencies]

@@ -29,6 +29,10 @@ separate `*Fixed` corrections. The faithful ports remain the default.
 - [`ai/correctness/FIXED_ABSTRACTION_VARIANTS.md`](ai/correctness/FIXED_ABSTRACTION_VARIANTS.md) — abstraction/cRush/Coac/mayari audit detail.
 - [`ai/correctness/ML_QUIRK_CORRECTIONS.md`](ai/correctness/ML_QUIRK_CORRECTIONS.md) — Bayesian ML model corrections.
 
+### Gym environment
+
+- [`ai/gym/GYM_RTS.md`](ai/gym/GYM_RTS.md) — fast Rust Gym-RTS environment (`rust/crates/microrts-gym`), observation/action/reward contract and benchmark.
+
 ### Performance and evaluation
 
 Measured controller performance, corrected-variant comparisons, and head-to-head

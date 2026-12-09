@@ -21,6 +21,8 @@ Useful entry points:
 - `microrts::ai::abstraction` — rush, defense and economy strategies.
 - `microrts::ai::{evaluation, reward, minimax, mcts, portfolio, montecarlo,
   stochastic, machinelearning}` — AI algorithms ported from Java.
+- `microrts-gym` (`crates/microrts-gym`) — fast Gymnasium-style RL environment;
+  see `docs/ai/gym/GYM_RTS.md`.
 - `docs/migration/AI_PORT_PLAN.md` / `docs/migration/AI_PORT_STATUS.md` — staged AI migration plan
   and current coverage.
 - `examples/sim_dump.rs` — deterministic simulation dump used by differential tests.

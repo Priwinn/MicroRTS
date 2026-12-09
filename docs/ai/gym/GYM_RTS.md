@@ -1,0 +1,132 @@
+# Rust Gym-RTS environment
+
+`rust/crates/microrts-gym` is a fast, Gymnasium-style environment around the
+Rust microRTS engine. It targets the Gym-RTS observation/action/reward shapes
+but is **not** a bit-faithful port of the Python/Java wrapper: the priority is
+correct, masked RL stepping with minimal per-step overhead.
+
+Vendored Python reference: `third_party/MicroRTS-Py` (upstream commit
+`91ae6f54`). The Rust crate does not use JPype or Java.
+
+## Quick start
+
+```rust
+use microrts_gym::{EnvConfig, GymRtsEnv};
+
+let config = EnvConfig {
+    map_path: "maps/8x8/basesWorkers8x8.xml".into(),
+    max_steps: 2000,
+    ..EnvConfig::default()
+};
+let mut env = GymRtsEnv::new(config)?;
+let obs = env.reset();
+assert_eq!(obs.shape(), (8, 8, 29));
+
+let mut action = vec![0; env.height() * env.width() * env.action_dim()];
+let result = env.step_grid(&action)?;
+if result.is_done() {
+    env.reset();
+}
+# Ok::<(), microrts::Error>(())
+```
+
+For training loops, read `env.action_mask()` and `env.source_mask()` after
+every reset/step and set the action values to valid indices.
+
+## Observation
+
+Layout is `[y][x][channel]`, row-major, values are `u8` 0/1.
+
+| Channels | Meaning |
+| --- | --- |
+| 0–4 | hit points: 0, 1, 2, 3, ≥4 |
+| 5–9 | carried resources: 0, 1, 2, 3, ≥4 |
+| 10–12 | owner: none, own (relative to the agent), opponent |
+| 13–20 | type: none, Resource, Base, Barracks, Worker, Light, Heavy, Ranged |
+| 21–26 | current action: none, move, harvest, return, produce, attack |
+| 27–28 | terrain: free, wall |
+| 29–30 | partial only: visible to agent, visible to opponent |
+
+Unit types and terrain channels follow the `UnitTypeTable`; the ranges above
+are for UTT version 1/2 (7 unit types). `ObservationLayout::new(type_count,
+partial)` computes the offsets for other tables.
+
+## Action
+
+The flat action is `height * width * action_dim`, where `action_dim` is the sum
+of:
+
+| Component | Count | Values |
+| --- | ---: | --- |
+| action type | 6 | 0 noop, 1 move, 2 harvest, 3 return, 4 produce, 5 attack |
+| move direction | 4 | 0 up, 1 right, 2 down, 3 left |
+| harvest direction | 4 | same |
+| return direction | 4 | same |
+| produce direction | 4 | same |
+| produce type | n | unit-type id (`Base`=1, `Barracks`=2, `Worker`=3, …) |
+| attack target | (2r+1)² | relative `(dx,dy)` grid; 49 for max range 3 |
+
+For UTT v1 the dimensions are `[6, 4, 4, 4, 4, 7, 49]` = **78 values per
+cell**. Component offsets are `0, 6, 10, 14, 18, 22, 29`.
+
+- `action_mask()` has one `u8` per component. A source cell is active when
+  `source_mask()[cell] == 1`.
+- `step_grid()` validates each selected action against the unit's legal action
+  list. Invalid selections are skipped and counted in
+  `StepResult::info.invalid_actions`.
+- For native RL policies, `step_units()` accepts `(slot, UnitAction)` pairs
+  directly, avoiding the grid encode/decode overhead.
+
+## Rewards
+
+Default weights match the usual Gym-RTS setup:
+`[win/loss=10, resource=1, worker=1, building=0.2, attack=1, combat=4]`.
+
+`RewardComponents` exposes the unweighted terms; `StepResult::reward` is the
+weighted sum. Win/loss is applied only on game end. Harvest/return, production
+and attacks are counted from the agent's submitted actions. `terminated` is the
+engine game-over flag; `truncated` is the `max_steps` limit.
+
+## Opponents and self-play
+
+```rust
+use microrts_gym::{EnvConfig, GymRtsEnv, OpponentConfig};
+
+let mut env = GymRtsEnv::new(EnvConfig {
+    map_path: "maps/16x16/basesWorkers16x16.xml".into(),
+    opponent: OpponentConfig::Scripted("ai.abstraction.WorkerRush".into()),
+    ..EnvConfig::default()
+})?;
+```
+
+- `OpponentConfig::Passive` issues no actions.
+- `OpponentConfig::Scripted(name)` resolves any registry AI (`CoacAI`,
+  `mayariBot.mayari`, MCTS, etc.).
+- `OpponentConfig::External` requires `step_grid_both()` / `step_units_both()`
+  so a self-play policy can supply both sides.
+- `VecEnv` batches independent environments sequentially; use one `VecEnv` per
+  worker thread for parallel training.
+
+## Performance
+
+Measured with `cargo run --release -p microrts-gym --example gym_bench` on the
+development machine (release, one env, mask/observation rebuilt every step):
+
+| Map | Opponent | Steps/s | Avg step |
+| --- | --- | ---: | ---: |
+| 8x8 bases | Passive | ~2.0M | 0.50 µs |
+| 16x16 bases | Passive | ~465k | 2.15 µs |
+| 16x16 bases | WorkerRush | ~329k | 3.04 µs |
+
+These numbers are the raw Rust step loop (no Python, rendering or logging).
+
+## Relation to MicroRTS-Py
+
+- Same 29-plane full observation concept and per-cell multi-discrete action.
+- No JPype/JVM; state, masks and rewards are computed in Rust.
+- Ownership planes are relative to the agent, and the action mask is
+  type-aware; action validation is exact rather than advisory.
+- No rendering, video recording, PettingZoo wrapper or Python bindings yet.
+  The vendored Python package remains the API reference for those.
+- Not bit-faithful: this is a separate RL-oriented environment, not part of the
+  Java-exact equivalence matrix.
