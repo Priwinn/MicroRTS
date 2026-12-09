@@ -45,11 +45,11 @@ impl Symbol {
     }
 
     pub fn get(&self) -> &str {
-        &*self.0
+        self.0.as_ref()
     }
 
     pub fn as_str(&self) -> &str {
-        &*self.0
+        self.0.as_ref()
     }
 
     pub fn set(&mut self, name: impl Into<String>) {
@@ -81,7 +81,7 @@ impl fmt::Display for Symbol {
 
 impl AsRef<str> for Symbol {
     fn as_ref(&self) -> &str {
-        &*self.0
+        self.0.as_ref()
     }
 }
 
