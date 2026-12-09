@@ -95,7 +95,9 @@ impl GnsAbstractAction {
             // GNS.Harvest only tests the resource target, even when returning.
             // The fixed action instead checks the return base while the worker
             // is carrying resources, so a dead base ends the stale pointer.
-            GnsAbstractAction::Harvest { unit, target, base, .. } => {
+            GnsAbstractAction::Harvest {
+                unit, target, base, ..
+            } => {
                 if fixes.harvest_stale_base {
                     let carrying = pgs
                         .get_unit_by_slot(*unit)
@@ -427,11 +429,7 @@ impl GnsAbstractionLayer {
         Self::from_boxed_with_fixes(pf, seed, DropletFixes::NONE)
     }
 
-    pub fn from_boxed_with_fixes(
-        pf: Box<dyn PathFinder>,
-        seed: i64,
-        fixes: DropletFixes,
-    ) -> Self {
+    pub fn from_boxed_with_fixes(pf: Box<dyn PathFinder>, seed: i64, fixes: DropletFixes) -> Self {
         Self {
             actions: Vec::new(),
             pf: std::rc::Rc::new(std::cell::RefCell::new(pf)),
@@ -547,8 +545,7 @@ impl GnsAbstractionLayer {
                     &mut self.actions[index].1,
                     GnsAbstractAction::Idle { unit: slot },
                 );
-                let executed =
-                    action.execute_with_fixes(gs, &mut usage, &mut self.rng, self.fixes);
+                let executed = action.execute_with_fixes(gs, &mut usage, &mut self.rng, self.fixes);
                 self.actions[index].1 = action;
                 if let Some(action) = executed {
                     usage.merge(&action.resource_usage(&unit, gs.pgs(), gs.utt()));
@@ -704,6 +701,7 @@ fn scan_offsets(l: i32, positive_first: bool) -> Vec<i32> {
     offsets
 }
 
+#[allow(clippy::too_many_arguments)]
 fn first_free_in_row(
     free: &[Vec<bool>],
     width: i32,
@@ -730,6 +728,7 @@ fn first_free_in_row(
     None
 }
 
+#[allow(clippy::too_many_arguments)]
 fn first_free_in_column(
     free: &[Vec<bool>],
     width: i32,

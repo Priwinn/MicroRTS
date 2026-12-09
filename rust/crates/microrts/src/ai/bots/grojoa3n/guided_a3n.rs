@@ -47,7 +47,7 @@ use super::generator::SharedScripts;
 
 fn make_scripts(utt: &UnitTypeTable, seed: i64, fixes: GrojoFixes) -> SharedScripts {
     Rc::new(RefCell::new(vec![
-        Box::new(Rojo::with_seed_and_fixes(utt, seed, fixes)) as Box<dyn AI>
+        Box::new(Rojo::with_seed_and_fixes(utt, seed, fixes)) as Box<dyn AI>,
     ]))
 }
 
@@ -164,11 +164,7 @@ impl GuidedA3NW {
         Self::with_utt_seed_and_fixes(utt, seed, GrojoFixes::NONE)
     }
 
-    pub fn with_utt_seed_and_fixes(
-        utt: &UnitTypeTable,
-        seed: i64,
-        fixes: GrojoFixes,
-    ) -> Self {
+    pub fn with_utt_seed_and_fixes(utt: &UnitTypeTable, seed: i64, fixes: GrojoFixes) -> Self {
         let mut ai = Self::with_parameters(
             100,
             -1,
@@ -398,7 +394,7 @@ impl GuidedA3NW {
             let stale_tree = self
                 .gs_to_start_from
                 .as_ref()
-                .map_or(true, |start| start.get_time() != gs2.get_time());
+                .is_none_or(|start| start.get_time() != gs2.get_time());
             if self.fixes.search_interruption_new_tree {
                 // The idle-frame simulation advanced to a new decision. Reusing
                 // the old root would search a tree attached to an older state.
@@ -723,8 +719,7 @@ impl AI for GuidedRojoA3N {
             let mut cloned = GuidedRojoA3N::with_seed_and_fixes(&self.utt, self.seed, self.fixes);
             cloned.time_budget = self.time_budget;
             cloned.iterations_budget = self.iterations_budget;
-            if let (Some(target), Some(source)) = (cloned.base_ai.as_mut(), self.base_ai.as_ref())
-            {
+            if let (Some(target), Some(source)) = (cloned.base_ai.as_mut(), self.base_ai.as_ref()) {
                 *target = source.clone_internal();
             }
             return Box::new(cloned);

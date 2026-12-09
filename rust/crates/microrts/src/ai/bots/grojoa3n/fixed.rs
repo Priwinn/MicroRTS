@@ -258,7 +258,8 @@ impl AI for RojoFixed {
     fn clone_box(&self) -> Box<dyn AI> {
         // Rojo's Java clone keeps the script configuration; do the same rather
         // than dropping the correction set.
-        let cloned = Rojo::with_seed_and_fixes(self.inner.utt(), self.inner.seed(), self.inner.fixes());
+        let cloned =
+            Rojo::with_seed_and_fixes(self.inner.utt(), self.inner.seed(), self.inner.fixes());
         Box::new(RojoFixed { inner: cloned })
     }
 

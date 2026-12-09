@@ -130,9 +130,7 @@ impl Rojo {
             ROJO_SCRIPTS[choice]
         };
         self.base_ai = Some(ChromosomeAI::from_grammar_with_fixes(
-            &self.utt,
-            script,
-            self.fixes,
+            &self.utt, script, self.fixes,
         )?);
         Ok(())
     }

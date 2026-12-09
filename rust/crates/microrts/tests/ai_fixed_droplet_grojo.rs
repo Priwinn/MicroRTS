@@ -12,14 +12,12 @@ use std::sync::Arc;
 use microrts::action::{
     ResourceUsage, UnitAction, DIRECTION_UP, TYPE_HARVEST, TYPE_MOVE, TYPE_PRODUCE,
 };
-use microrts::ai::bots::droplet::abstraction::{GnsAbstractAction, GnsAbstractionLayer};
+use microrts::ai::bots::droplet::abstraction::GnsAbstractionLayer;
 use microrts::ai::bots::droplet::{
-    guide_index, DropletFixes, DropletFixed, EconomyLightRush, GuidedGreedyNaiveMCTS,
+    guide_index, DropletFixed, DropletFixes, EconomyLightRush, GuidedGreedyNaiveMCTS,
 };
 use microrts::ai::bots::grojoa3n::scripts::ChromosomeAI;
-use microrts::ai::bots::grojoa3n::{
-    GrojoFixes, GuidedA3NW, GuidedA3NWFixed, GuidedRojoA3NFixed,
-};
+use microrts::ai::bots::grojoa3n::{GrojoFixes, GuidedA3NW, GuidedA3NWFixed, GuidedRojoA3NFixed};
 use microrts::ai::evaluation::SimpleSqrtEvaluationFunction;
 use microrts::ai::{make_ai_with_utt, PassiveAI, RandomBiasedAI, AI};
 use microrts::pathfinding::{AStarPathFinder, PathFinder};
@@ -32,7 +30,11 @@ fn repo_root() -> std::path::PathBuf {
 }
 
 fn map_path(name: &str) -> String {
-    repo_root().join("maps").join(name).to_string_lossy().to_string()
+    repo_root()
+        .join("maps")
+        .join(name)
+        .to_string_lossy()
+        .to_string()
 }
 
 fn utt() -> UnitTypeTable {
@@ -45,7 +47,14 @@ fn state(name: &str) -> GameState {
     GameState::new(pgs, utt)
 }
 
-fn add_unit(pgs: &mut PhysicalGameState, utt: &UnitTypeTable, player: i32, name: &str, x: i32, y: i32) {
+fn add_unit(
+    pgs: &mut PhysicalGameState,
+    utt: &UnitTypeTable,
+    player: i32,
+    name: &str,
+    x: i32,
+    y: i32,
+) {
     let type_id = utt.index_of_name(name).unwrap();
     let unit = Unit::new(player, type_id, utt.unit_types[type_id].hp, x, y, 0);
     pgs.add_unit(unit).unwrap();
@@ -77,8 +86,7 @@ fn count_action_type(action: &PlayerAction, action_type: i32) -> usize {
 fn fixed_gns_building_scan_uses_stock_negative_first_order() {
     let pgs = PhysicalGameState::new(5, 5);
     let faithful = GnsAbstractionLayer::new(AStarPathFinder::default(), 0);
-    let fixed =
-        GnsAbstractionLayer::with_fixes(AStarPathFinder::default(), 0, DropletFixes::ALL);
+    let fixed = GnsAbstractionLayer::with_fixes(AStarPathFinder::default(), 0, DropletFixes::ALL);
     // l=1, up row, x offsets: faithful 0, +1, -1 -> (2,1); fixed -1..=1 ->
     // (1,1).
     assert_eq!(faithful.find_building_position(&[], 2, 2, &pgs), 7);
@@ -282,24 +290,24 @@ impl AI for CountingGuide {
     }
 }
 
-fn marker_search(
-    fixes: DropletFixes,
-    seed: i64,
-) -> (GuidedGreedyNaiveMCTS, [Rc<Cell<usize>>; 3]) {
+fn marker_search(fixes: DropletFixes, seed: i64) -> (GuidedGreedyNaiveMCTS, [Rc<Cell<usize>>; 3]) {
     let marker_out = Rc::new(Cell::new(usize::MAX));
-    let mut resets = [
+    let resets: [Rc<Cell<usize>>; 3] = [
         Rc::new(Cell::new(0)),
         Rc::new(Cell::new(0)),
         Rc::new(Cell::new(0)),
     ];
-    let mut scripts: Vec<Box<dyn AI>> = Vec::new();
-    for marker in 0..3 {
-        scripts.push(Box::new(CountingGuide {
-            marker,
-            marker_out: Rc::clone(&marker_out),
-            reset_count: Rc::clone(&resets[marker]),
-        }));
-    }
+    let scripts: Vec<Box<dyn AI>> = resets
+        .iter()
+        .enumerate()
+        .map(|(marker, reset_count)| {
+            Box::new(CountingGuide {
+                marker,
+                marker_out: Rc::clone(&marker_out),
+                reset_count: Rc::clone(reset_count),
+            }) as Box<dyn AI>
+        })
+        .collect();
     let mut search = GuidedGreedyNaiveMCTS::with_short_parameters(
         -1,
         2,
@@ -374,16 +382,15 @@ fn build_state() -> (UnitTypeTable, GameState) {
 #[test]
 fn fixed_build_counts_the_produced_type_not_the_source_type() {
     let (utt, gs) = build_state();
-    let grammar = "train(Worker,1,Up) build(Base,2,Up)";
+    // The fixture already has one Worker, so train quantity 2 queues a second
+    // Worker produce from the Base. Faithful then counts that produce's source
+    // Base as a built Base and skips the Base build; fixed counts the produced
+    // Worker and proceeds.
+    let grammar = "train(Worker,2,Up) build(Base,2,Up)";
     let mut faithful = ChromosomeAI::from_grammar(&utt, grammar).unwrap();
     let faithful_action = faithful.get_action(0, &gs).unwrap();
-    let mut fixed =
-        ChromosomeAI::from_grammar_with_fixes(&utt, grammar, GrojoFixes::ALL).unwrap();
+    let mut fixed = ChromosomeAI::from_grammar_with_fixes(&utt, grammar, GrojoFixes::ALL).unwrap();
     let fixed_action = fixed.get_action(0, &gs).unwrap();
-
-    // The first command queued a Worker produce on the Base. Faithful counts
-    // that source Base as a built Base and skips the build; fixed counts the
-    // produced Worker and proceeds.
     assert!(!has_produce(&faithful_action, &utt, "Base"));
     assert!(has_produce(&fixed_action, &utt, "Base"));
 }
@@ -402,8 +409,7 @@ fn fixed_build_charges_the_target_structure_cost() {
 
     let mut faithful = ChromosomeAI::from_grammar(&utt, grammar).unwrap();
     let faithful_action = faithful.get_action(0, &gs).unwrap();
-    let mut fixed =
-        ChromosomeAI::from_grammar_with_fixes(&utt, grammar, GrojoFixes::ALL).unwrap();
+    let mut fixed = ChromosomeAI::from_grammar_with_fixes(&utt, grammar, GrojoFixes::ALL).unwrap();
     let fixed_action = fixed.get_action(0, &gs).unwrap();
 
     // Barracks costs 5, Base costs 10. With 7 resources faithful allows the
@@ -432,8 +438,7 @@ fn fixed_health_behaviour_uses_current_hit_points() {
 
     let mut faithful = ChromosomeAI::from_grammar(&utt, grammar).unwrap();
     let faithful_action = faithful.get_action(0, &gs).unwrap();
-    let mut fixed =
-        ChromosomeAI::from_grammar_with_fixes(&utt, grammar, GrojoFixes::ALL).unwrap();
+    let mut fixed = ChromosomeAI::from_grammar_with_fixes(&utt, grammar, GrojoFixes::ALL).unwrap();
     let fixed_action = fixed.get_action(0, &gs).unwrap();
 
     let light_id = utt.index_of_name("Light").unwrap();
@@ -515,9 +520,7 @@ fn fixed_search_interruption_starts_a_tree_on_the_new_state() {
         .pgs()
         .units
         .iter()
-        .find(|unit| {
-            unit.player == 1 && unit.type_id == utt.index_of_name("Base").unwrap()
-        })
+        .find(|unit| unit.player == 1 && unit.type_id == utt.index_of_name("Base").unwrap())
         .unwrap()
         .clone();
     let mut p1_action = PlayerAction::new();
@@ -547,38 +550,38 @@ fn fixed_search_interruption_starts_a_tree_on_the_new_state() {
     let mut action = faithful.get_action(0, &gs).unwrap();
     gs.issue_safe(&mut action).unwrap();
 
+    // The Worker produce completes at the Worker's produce time in this
+    // fixture, not the Base's produce time.
+    let next_decision = gs.get_next_change_time();
+    assert!(next_decision > gs.get_time());
+
     gs.cycle().unwrap();
     assert!(fixed.get_action(0, &gs).unwrap().is_empty());
     assert!(faithful.get_action(0, &gs).unwrap().is_empty());
     assert_eq!(
         fixed.get_game_state_to_start_from().unwrap().get_time(),
-        250
+        next_decision
     );
     assert_eq!(
-        faithful
-            .get_game_state_to_start_from()
-            .unwrap()
-            .get_time(),
-        250
+        faithful.get_game_state_to_start_from().unwrap().get_time(),
+        next_decision
     );
 
     // Skip several actual game frames. The tree root is now stale for both
     // controllers; only the fixed one starts a new tree when the game resumes.
-    while gs.get_time() < 260 {
+    let resume_time = next_decision + 10;
+    while gs.get_time() < resume_time {
         gs.cycle().unwrap();
     }
     let _ = fixed.get_action(0, &gs).unwrap();
     let _ = faithful.get_action(0, &gs).unwrap();
     assert_eq!(
         fixed.get_game_state_to_start_from().unwrap().get_time(),
-        260
+        resume_time
     );
     assert_eq!(
-        faithful
-            .get_game_state_to_start_from()
-            .unwrap()
-            .get_time(),
-        250
+        faithful.get_game_state_to_start_from().unwrap().get_time(),
+        next_decision
     );
 }
 
@@ -593,20 +596,13 @@ fn fixed_variants_are_registered_by_short_and_scoped_names() {
         ("DropletFixed", "DropletFixed"),
         ("ai.fixed.droplet.DropletFixed", "DropletFixed"),
         ("GuidedRojoA3NFixed", "GuidedRojoA3NFixed"),
-        (
-            "ai.fixed.grojoa3n.GuidedRojoA3NFixed",
-            "GuidedRojoA3NFixed",
-        ),
+        ("ai.fixed.grojoa3n.GuidedRojoA3NFixed", "GuidedRojoA3NFixed"),
         ("GuidedA3NWFixed", "GuidedA3NWFixed"),
-        (
-            "ai.fixed.grojoa3n.GuidedA3NWFixed",
-            "GuidedA3NWFixed",
-        ),
+        ("ai.fixed.grojoa3n.GuidedA3NWFixed", "GuidedA3NWFixed"),
         ("RojoFixed", "RojoFixed"),
         ("ai.fixed.grojoa3n.RojoFixed", "RojoFixed"),
     ] {
-        let ai = make_ai_with_utt(name, 7, &utt)
-            .unwrap_or_else(|error| panic!("{name}: {error}"));
+        let ai = make_ai_with_utt(name, 7, &utt).unwrap_or_else(|error| panic!("{name}: {error}"));
         assert_eq!(ai.name(), expected, "registry name {name}");
         assert_eq!(ai.clone_box().name(), expected, "clone {name}");
     }

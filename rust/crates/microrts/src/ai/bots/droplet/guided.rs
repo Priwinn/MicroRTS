@@ -473,12 +473,7 @@ fn select_leaf_using_local_mabs(
 /// `node_type` is `0` for a max-player node and `1` for a min-player node.
 /// Exposed so the acting-player correction can be tested without running a
 /// search.
-pub fn guide_index(
-    gs: &GameState,
-    maxplayer: i32,
-    node_type: i32,
-    fixes: DropletFixes,
-) -> usize {
+pub fn guide_index(gs: &GameState, maxplayer: i32, node_type: i32, fixes: DropletFixes) -> usize {
     let (width, height) = {
         let pgs = gs.pgs();
         (pgs.width(), pgs.height())
