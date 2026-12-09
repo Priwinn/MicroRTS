@@ -2,6 +2,8 @@
 
 use microrts::ai::ahtn::AHTNAI;
 use microrts::ai::bots::droplet::Droplet;
+use microrts::ai::bots::grojoa3n::GuidedRojoA3N;
+use microrts::ai::bots::izanagi::Izanagi;
 use microrts::ai::mcts::{
     BS1_NaiveMCTS, BS2_NaiveMCTS, BS3_NaiveMCTS, DownsamplingUCT, InformedNaiveMCTS, NaiveMCTS,
     TwoPhaseNaiveMCTS, TwoPhaseNaiveMCTSPerNode, UCTFirstPlayUrgency, UCTUnitActions, MLPSMCTS,
@@ -243,7 +245,45 @@ fn make_time_limited_ai(
     }
 }
 
+/// Benchmark-only fixed-work construction for bots that expose iteration
+/// budgets. Used by `AI_BOT_ITERATIONS`; default bot behavior is unchanged.
+fn make_fixed_bot_ai(
+    name: &str,
+    seed: i64,
+    utt: &UnitTypeTable,
+    iterations: i32,
+) -> Option<microrts::Result<Box<dyn AI>>> {
+    match name {
+        "GNS.Droplet" => Some(Ok(Box::new(Droplet::with_search_budget(
+            utt.clone(),
+            -1,
+            iterations,
+            seed,
+        )))),
+        "ai.competition.GRojoA3N.GuidedRojoA3N" => {
+            let mut ai = GuidedRojoA3N::with_seed(utt, seed);
+            ai.set_time_budget(-1);
+            ai.set_iterations_budget(iterations);
+            Some(Ok(Box::new(ai)))
+        }
+        "ai.competition.IzanagiBot.Izanagi" => Some(Ok(Box::new(Izanagi::with_search_iterations(
+            utt.clone(),
+            iterations,
+            seed,
+        )))),
+        _ => None,
+    }
+}
+
 fn make_dump_ai(name: &str, seed: i64, utt: &UnitTypeTable) -> microrts::Result<Box<dyn AI>> {
+    if let Some(iterations) = std::env::var("AI_BOT_ITERATIONS")
+        .ok()
+        .and_then(|value| value.parse::<i32>().ok())
+    {
+        if let Some(result) = make_fixed_bot_ai(name, seed, utt, iterations) {
+            return result;
+        }
+    }
     if let Some(ms) = std::env::var("AI_TIME_BUDGET_MS")
         .ok()
         .and_then(|value| value.parse::<i32>().ok())

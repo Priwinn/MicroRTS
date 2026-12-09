@@ -1,0 +1,4 @@
+"Mode","AI","Map","Cycles","Repeats","MedianMs","MinMs","MaxMs","MedianRunsPerCycle"
+"fixed","GNS.Droplet","basesWorkers8x8.xml","5","2","51.11","50.85","51.38",
+"fixed","ai.competition.GRojoA3N.GuidedRojoA3N","basesWorkers8x8.xml","5","2","146.43","144.95","147.9",
+"fixed","ai.competition.IzanagiBot.Izanagi","basesWorkers8x8.xml","5","2","24.11","23.98","24.24",

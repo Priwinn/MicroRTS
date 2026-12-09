@@ -5,6 +5,9 @@
 .DESCRIPTION
   Runs one `ai_dump` binary repeatedly with the same fixed or 50 ms settings as
   `ai_benchmark.ps1`, and reports the median total AI time and MCTS runs/cycle.
+  `-BotIterations N` forces fixed inner-search work for the bots that expose an
+  iteration hook (Droplet, GuidedRojoA3N, Izanagi) instead of their wall-clock
+  budgets.
   This script does not build anything: the caller builds the worktree binary
   first, then passes its path via -Binary. Keeping builds and runs serialized is
   intentional so optimization measurements are not polluted by parallel load.
@@ -27,6 +30,7 @@ param(
     [int]$Repeats = 3,
     [int]$TimeoutSec = 300,
     [int]$AhtnPlayoutLookahead = -1,
+    [int]$BotIterations = -1,
     [string]$OutFile = ""
 )
 
@@ -53,6 +57,7 @@ $previous = @{
     AI_TIME_BUDGET_MS = $env:AI_TIME_BUDGET_MS
     AI_AHTN_ITERATIONS = $env:AI_AHTN_ITERATIONS
     AI_AHTN_PLAYOUT_LOOKAHEAD = $env:AI_AHTN_PLAYOUT_LOOKAHEAD
+    AI_BOT_ITERATIONS = $env:AI_BOT_ITERATIONS
     AI_PUPPET_ITERATIONS = $env:AI_PUPPET_ITERATIONS
     AI_PUPPET_PLAN_PLAYOUTS = $env:AI_PUPPET_PLAN_PLAYOUTS
     AI_MINIMAX_LOOKAHEAD = $env:AI_MINIMAX_LOOKAHEAD
@@ -124,6 +129,11 @@ try {
         $env:AI_AHTN_PLAYOUT_LOOKAHEAD = "$AhtnPlayoutLookahead"
     } else {
         Remove-Item Env:\AI_AHTN_PLAYOUT_LOOKAHEAD -ErrorAction SilentlyContinue
+    }
+    if ($BotIterations -ge 0) {
+        $env:AI_BOT_ITERATIONS = "$BotIterations"
+    } else {
+        Remove-Item Env:\AI_BOT_ITERATIONS -ErrorAction SilentlyContinue
     }
 
     if ($Mode -eq "fixed") {

@@ -49,9 +49,9 @@ pre-optimization tables later in this report. Raw data:
 
 | Controller family | 8x8 | Melee |
 | --- | ---: | ---: |
-| Abstraction rushes/defenses/PO (20) | 24–42x | 27–34x |
+| Abstraction rushes/defenses/PO (20) | 24â€“42x | 27â€“34x |
 | `PGSAI` | 37.8x | 8.4x |
-| `RTMinimax` | 80–129x | not tractable |
+| `RTMinimax` | 80â€“129x | not tractable |
 | `IDRTMinimax` | 18.6x | not tractable |
 | `ABCD` | 26.0x | not tractable |
 | `IDABCD` | 9.9x | 2.7x |
@@ -74,7 +74,7 @@ pre-optimization tables later in this report. Raw data:
 | `BS3_NaiveMCTS` | 4.06x | 5.56x |
 | `MLPSMCTS` | 3.10x | 3.20x |
 
-### Budget-bound controllers and randomized bots
+### Budget-bound controllers and stochastic bots
 
 | Controller | 8x8 | Melee |
 | --- | ---: | ---: |
@@ -181,7 +181,7 @@ Observations:
   Java uses plain mutable object references and iterates live lists. At this
   small fixed budget those costs exceed the playout savings. AHTN is faster at a
   wall-clock budget (see below), where it can complete its search sooner. Other
-  fixed-budget regressions are covered in the melee and randomized-bot sections.
+  fixed-budget regressions are covered in the melee and stochastic-bot sections.
 
 ### Melee (`melee14x12Mixed18`)
 
@@ -255,7 +255,7 @@ sides are capped) but **how much search each side completes in the budget**.
 MCTS controllers report this as `runs per cycle` through
 `statisticsString()`; the harness parses it from both drivers.
 
-A full randomized game diverges quickly between Java and Rust because the Java
+A full stochastic game diverges quickly between Java and Rust because the Java
 MCTS classes use unseedable `Random` instances. Comparing averages over a whole
 diverged game would compare different positions. The fair iteration comparison
 is therefore the **first cycle**, before divergence, where both sides search the
@@ -316,30 +316,42 @@ search early, so the roughly **2x** time reduction reflects genuinely faster
 search. Puppet, IDABCD and MonteCarlo use the cap as intended, and their equal
 wall times show the budget is being saturated on both sides.
 
-### Randomized `lib/bots` controllers
+### Stochastic `lib/bots` controllers
 
-The five randomized competition bots did not report a parseable top-level
-runs/cycle counter in these runs (`statisticsString()` was null or lacked the
-metric), so their 50 ms runs cannot be compared by completed iterations. The
-table reports total AI time over 10 cycles on 8x8, seed `12345`, with one warmup.
-These controllers search only on some cycles, so the average includes cheap
-cycles; wall time is not a direct throughput measurement.
+These bots were previously called "randomized" because their Java reference
+implementations use unseeded `Random` instances inside MCTS/CMAB/SSS search.
+Their action streams are therefore not deterministic across runs; the Rust
+ports use explicit seeds so seeded runs are reproducible. They are also
+time-budgeted: most hard-code a 100 ms inner search, so a 50 ms wall-clock
+comparison mostly measures the cap rather than throughput.
+
+Final 50 ms wall time (10 cycles, 8x8, seed `12345`):
 
 | Bot | Java (ms) | Rust (ms) | Ratio |
 | --- | ---: | ---: | ---: |
-| `GNS.Droplet` | 107.0 | 200.1 | 0.53x |
-| `ai.competition.GRojoA3N.GuidedRojoA3N` | 2040.7 | 2000.6 | 1.02x |
-| `ai.competition.IzanagiBot.Izanagi` | 215.5 | 200.1 | 1.08x |
-| `ai.JZ.MixedBot` | 207.2 | 182.0 | 1.14x |
-| `ai.competition.tiamat.Tiamat` | 200.9 | 193.3 | 1.04x |
+| `GNS.Droplet` | 106.0 | 100.1 | 1.06x |
+| `ai.competition.GRojoA3N.GuidedRojoA3N` | 2014.8 | 2000.6 | 1.01x |
+| `ai.competition.IzanagiBot.Izanagi` | 210.8 | 200.1 | 1.05x |
+| `ai.JZ.MixedBot` | 196.7 | 181.5 | 1.08x |
+| `ai.competition.tiamat.Tiamat` | 191.9 | 192.6 | 1.00x |
 
-`Droplet` is the outlier at **0.53x**: Rust reports 200 ms for the same 10
-cycles versus 107 ms in Java. Because neither driver exposes the inner MCTS
-counter, this could be extra search work, first-action setup, or per-cycle
-wrapper overhead; it is recorded as a regression to investigate rather than a
-proven throughput loss. The other four bots are within 15% of Java, consistent
-with both sides being budget-bound. Raw data:
-[`ai_benchmark_time50_bots.csv`](ai_benchmark_time50_bots.csv).
+Droplet's original 0.53x was a benchmark-driver budget bug: Rust was receiving
+100 ms instead of the Java-aligned 50 ms. The final matrix above uses the fixed
+driver.
+
+To measure actual optimization gain, the three bots with an iteration hook were
+run at equal inner search work (500 iterations per decision, 8x8, 5 cycles,
+2 repeats, same seed). The fixed-work games ended with the same FINAL result:
+
+| Bot | Pre-optimization Rust | Current Rust | Delta |
+| --- | ---: | ---: | ---: |
+| `GNS.Droplet` | 51.11 ms | 36.26 ms | **-29.1%** |
+| `ai.competition.GRojoA3N.GuidedRojoA3N` | 146.43 ms | 99.06 ms | **-32.4%** |
+| `ai.competition.IzanagiBot.Izanagi` | 24.11 ms | 16.66 ms | **-30.9%** |
+
+`MixedBot` and `Tiamat` hard-code 100 ms inner SSS/PGS budgets and do not expose
+an iteration budget, so their wall time remains ~1.0x. A fixed-work measurement
+would require adding an iteration limit to those loops.
 
 ## Optimization pass (post-port)
 
@@ -349,32 +361,31 @@ same-binary A/B medians, not the final Java-vs-Rust matrix:
 
 | Area | Before | After | Delta |
 | --- | ---: | ---: | ---: |
-| AHTN fixed 8x8 (100 playouts) | 569.9 ms | 271.6 ms | **−52%** |
-| AHTN planner-only 8x8 | 551.3 ms | 229.7 ms | **−58%** |
-| AHTN fixed melee | 6761 ms | 4989 ms | **−26%** |
-| Puppet 1000 leaves 8x8 | 557.7 ms | 378.8 ms | **−32%** |
-| Puppet 1000 leaves melee | 7916 ms | 4943 ms | **−38%** |
-| PGSAI fixed 8x8 | 0.44 ms | 0.22 ms | **−50%** |
-| PGSAI fixed melee | 45.6 ms | 28.6 ms | **−37%** |
-| mayari melee | 11.06 ms | 3.13 ms | **−72%** |
-| Coac melee | 3.39 ms | 3.21 ms | −5% |
-| Droplet 50 ms | 200.1 ms | 100.1 ms | **−50%** |
-| Minimax ABCD 8x8 | 1.84 ms | 1.46 ms | **−21%** |
-| Minimax IDABCD 8x8 | 16.67 ms | 13.42 ms | **−20%** |
+| AHTN fixed 8x8 (100 playouts) | 569.9 ms | 271.6 ms | **-52%** |
+| AHTN planner-only 8x8 | 551.3 ms | 229.7 ms | **-58%** |
+| AHTN fixed melee | 6761 ms | 4989 ms | **-26%** |
+| Puppet 1000 leaves 8x8 | 557.7 ms | 378.8 ms | **-32%** |
+| Puppet 1000 leaves melee | 7916 ms | 4943 ms | **-38%** |
+| PGSAI fixed 8x8 | 0.44 ms | 0.22 ms | **-50%** |
+| PGSAI fixed melee | 45.6 ms | 28.6 ms | **-37%** |
+| mayari melee | 11.06 ms | 3.13 ms | **-72%** |
+| Coac melee | 3.39 ms | 3.21 ms | -5% |
+| Droplet 50 ms | 200.1 ms | 100.1 ms | **-50%** |
+| Minimax ABCD 8x8 | 1.84 ms | 1.46 ms | **-21%** |
+| Minimax IDABCD 8x8 | 16.67 ms | 13.42 ms | **-20%** |
 
 The environment/core pass also cut engine `step` by **41%**, full matches by
-**35–36%**, and partial observation by **67%**. That translated into large AI
-gains on melee: Puppet −52%, AHTN −38%, IDABCD −58%, PGSAI −80%, mayari −33%.
-At 50 ms, first-cycle MCTS runs/cycle improved by **18–35% on 8x8** and
-**111–121% on melee**.
+**35-36%**, and partial observation by **67%**. That translated into large AI
+gains on melee: Puppet **-52%**, AHTN **-38%**, IDABCD **-58%**, PGSAI **-80%**,
+mayari **-33%**. At 50 ms, first-cycle MCTS runs/cycle improved by **18-35% on
+8x8** and **111-121% on melee**.
 
-Puppet batch 2 was rejected after measuring flat/slightly negative. Droplet’s
-2x gap was a benchmark-driver budget-propagation bug (Rust received 100 ms
-instead of the Java-aligned 50 ms), not a search regression. The remaining
-budget-saturated bots (`GRojoA3N`, `Izanagi`, `MixedBot`, `Tiamat`) stay at
-their hard-coded 100 ms budgets on both sides, so their wall time is unchanged.
-
-
+Puppet batch 2 was rejected after measuring flat/slightly negative. Droplet's
+2x gap was a benchmark-driver budget-propagation bug, not a search regression.
+The remaining budget-saturated bots (`GRojoA3N`, `Izanagi`, `MixedBot`,
+`Tiamat`) stay at their hard-coded 100 ms budgets on both sides, so their wall
+time is unchanged; the fixed-work table above isolates the real Rust gains for
+the three that expose iteration controls.
 
 ## Caveats
 
@@ -389,10 +400,9 @@ their hard-coded 100 ms budgets on both sides, so their wall time is unchanged.
 - The 8x8 abstraction totals are around 0.1 ms in Rust. Windows timer precision
   and process scheduling dominate at that scale; use these as
   order-of-magnitude figures.
-- AHTN's fixed-budget result (0.91x) is a real regression at that setting and
-  is reported as such. It does not affect the exactness results in
-  `AI_PORT_STATUS.md`. The same applies to `IDABCD` and `PuppetNoPlan` on the
-  larger melee map.
+- The pre-optimization AHTN fixed-budget result (0.91x) was a real regression
+  at that setting; after the optimization pass AHTN is 2.13x on 8x8 and 2.35x
+  on melee. See the optimization section above.
 - `RTMinimax`, `IDRTMinimax` and `ABCD` are measured only on 8x8. Their
   joint-action search does not terminate on the 36-unit melee map at the fixed
   settings (see the melee section); this is a tractability limit of those
@@ -422,7 +432,7 @@ From the repository root:
 # 50 ms per-cycle, full-game match (wall-time and budget behavior).
 ./rust/scripts/ai_benchmark.ps1 -Mode time50 -Cycles 20 -Warmup 1
 
-# 50 ms per-cycle for the randomized lib/bots controllers.
+# 50 ms per-cycle for the stochastic lib/bots controllers.
 ./rust/scripts/ai_benchmark.ps1 -Mode time50 -Maps @('maps/8x8/basesWorkers8x8.xml') `
     -Ai @('GNS.Droplet', 'ai.competition.GRojoA3N.GuidedRojoA3N',
           'ai.competition.IzanagiBot.Izanagi', 'ai.JZ.MixedBot',

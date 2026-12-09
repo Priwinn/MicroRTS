@@ -68,6 +68,9 @@ pub struct Izanagi {
     seed: i64,
     time_budget: i32,
     iterations_budget: i32,
+    /// Rust-only fixed-work hook for benchmarks. `-1` preserves Java's
+    /// hard-coded inner budgets.
+    search_iterations: i32,
 }
 
 impl Izanagi {
@@ -91,7 +94,16 @@ impl Izanagi {
             seed,
             time_budget: 100,
             iterations_budget: 200,
+            search_iterations: -1,
         }
+    }
+
+    /// Rust-only benchmark constructor: force the 8x8 CMAB branch to use a
+    /// fixed iteration budget instead of Java's 100 ms wall-clock budget.
+    pub fn with_search_iterations(utt: UnitTypeTable, iterations: i32, seed: i64) -> Self {
+        let mut ai = Self::with_seed(utt, seed);
+        ai.search_iterations = iterations;
+        ai
     }
 
     pub fn seed(&self) -> i64 {
@@ -146,7 +158,7 @@ impl Izanagi {
             let scripts = self.decode_scripts("48;0;")?;
             self.base_ai = Some(Box::new(CmabAssymetricMCTS::java_asymmetric(
                 100,
-                -1,
+                self.search_iterations,
                 100,
                 1,
                 0.3,
@@ -187,7 +199,7 @@ impl Izanagi {
                 let scripts = self.decode_scripts("1;270;")?;
                 self.base_ai = Some(Box::new(CmabAssymetricMCTS::java_asymmetric(
                     100,
-                    -1,
+                    self.search_iterations,
                     100,
                     1,
                     0.3,
@@ -251,7 +263,7 @@ impl Izanagi {
             let scripts = self.decode_scripts("217;257;")?;
             self.base_ai = Some(Box::new(CmabAssymetricMCTS::java_asymmetric(
                 100,
-                -1,
+                self.search_iterations,
                 50,
                 2,
                 0.3,
@@ -293,7 +305,9 @@ impl Izanagi {
 
     fn fresh_clone(&self) -> Self {
         // Java `clone()` constructs a new Izanagi(utt), i.e. default budgets.
-        Self::with_seed(self.utt.clone(), self.seed)
+        let mut clone = Self::with_seed(self.utt.clone(), self.seed);
+        clone.search_iterations = self.search_iterations;
+        clone
     }
 }
 
