@@ -233,15 +233,36 @@ Rollout 128 steps, minibatch 32, 8 updates (1024 steps total):
 | Speedup | **1.16x** | 1.16x | 1.34x | ~1.00x |
 
 With vectorization the learner is ~50% of the loop, so the env-only 37x
-advantage shrinks to **1.16x end-to-end**. The rollout portion is 1.34x faster;
-the PPO update is identical. A larger network or GPU training would shift the
-balance further toward the learner; a smaller network or many parallel CPU
-workers would expose more of the Rust env advantage.
+advantage shrinks to **1.16x end-to-end** on CPU. The rollout portion is 1.34x
+faster; the PPO update is identical. A larger network or GPU training would
+shift the balance further toward the learner; a smaller network or many
+parallel CPU workers would expose more of the Rust env advantage.
 
-Caveats: Python 3.13 + torch 2.15 (Rust) vs Python 3.10 + torch 2.14 (Java),
-CPU only, one process. The Java numbers include JPype/JVM overhead while the
-Rust numbers include PyO3/NumPy conversion. The PPO network is a small local
-benchmark, not the full MicroRTS-Py gridnet architecture.
+### GPU, 32 environments
+
+RTX 3080 12 GB, CUDA 12.8, torch 2.11.0+cu128 in both environments. 64-step
+rollouts, minibatch 512, 8 updates (16,384 steps). CUDA synchronization is
+included in every timing.
+
+| Backend | Steps/s | Total | Rollout | Update | Init |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Rust | **2,835** | 5.780 s | 4.611 s | 1.169 s | 0.045 s |
+| Java (JPype) | 1,695 | 9.669 s | 8.412 s | 1.256 s | 0.934 s |
+| Speedup | **1.67x** | 1.67x | 1.82x | 1.07x | 20.8x |
+
+The GPU update is ~2x faster than the CPU update, and the whole loop is
+~6x faster for Rust and ~4.2x for Java compared with the 8-env CPU loop. The
+backend difference is now clearer in rollout collection (1.82x), but the
+policy forward and host↔device transfers still dominate: the Java env accounts
+for roughly 3.8 s of its 9.7 s loop. Pinned-memory/async transfers and a larger
+network would change the split, but the env-only 37x still does not translate
+into a 37x training speedup.
+
+Caveats: the CPU runs use Python 3.13 + torch 2.15 (Rust) and Python 3.10 +
+torch 2.14 (Java); the GPU runs use torch 2.11.0+cu128 in both. One process,
+one GPU. The Java numbers include JPype/JVM overhead while the Rust numbers
+include PyO3/NumPy conversion. The PPO network is a small local benchmark, not
+the full MicroRTS-Py gridnet architecture.
 
 ## Relation to MicroRTS-Py
 
