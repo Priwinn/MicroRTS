@@ -24,8 +24,9 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use crate::action::{
-    PlayerAction, ResourceUsage, UnitAction, DIRECTION_DOWN, DIRECTION_LEFT, DIRECTION_RIGHT,
-    DIRECTION_UP, TYPE_HARVEST, TYPE_PRODUCE, TYPE_RETURN,
+    PlayerAction, ResourceUsage, UnitAction, DIRECTION_DOWN, DIRECTION_LEFT, DIRECTION_OFFSET_X,
+    DIRECTION_OFFSET_Y, DIRECTION_RIGHT, DIRECTION_UP, TYPE_HARVEST, TYPE_MOVE, TYPE_PRODUCE,
+    TYPE_RETURN,
 };
 use crate::pathfinding::PathFinder;
 use crate::state::GameState;
@@ -65,6 +66,78 @@ impl UnitMemory {
 
     pub fn is_alive(&self, gs: &GameState) -> bool {
         gs.pgs().get_unit_by_slot(self.slot).is_some()
+    }
+}
+
+/// Java `GameState.isUnitActionAllowed` with a precomputed base resource usage.
+///
+/// `base` must equal `gs.get_resource_usage()`. A controller can compute that
+/// once per decision because the game state is immutable while it decides; the
+/// stock `GameState::is_unit_action_allowed` rescans every unit and rebuilds a
+/// `ResourceUsage` for each of its assignments on every call.
+pub fn is_action_allowed_with(
+    gs: &GameState,
+    unit: &Unit,
+    action: &UnitAction,
+    base: &ResourceUsage,
+) -> bool {
+    let pgs = gs.pgs();
+    let width = pgs.width();
+    match action.action_type {
+        TYPE_MOVE => {
+            let x2 = unit.x + DIRECTION_OFFSET_X[action.parameter as usize];
+            let y2 = unit.y + DIRECTION_OFFSET_Y[action.parameter as usize];
+            if x2 < 0
+                || y2 < 0
+                || x2 >= width
+                || y2 >= pgs.height()
+                || pgs.get_terrain(x2, y2) == crate::pgs::TERRAIN_WALL
+                || pgs.get_unit_at(x2, y2).is_some()
+            {
+                return false;
+            }
+            // `UnitAction.resourceUsage` for a move: the destination cell.
+            !base.positions_used.contains(&((x2 + y2 * width) as usize))
+        }
+        TYPE_PRODUCE => {
+            let type_id = action
+                .unit_type
+                .expect("produce action without unit type");
+            let cost = gs.utt().unit_types[type_id].cost;
+            let mut pos = unit.x + unit.y * width;
+            match action.parameter {
+                DIRECTION_UP => pos -= width,
+                DIRECTION_RIGHT => pos += 1,
+                DIRECTION_DOWN => pos += width,
+                DIRECTION_LEFT => pos -= 1,
+                _ => {}
+            }
+            if base.positions_used.contains(&(pos.max(0) as usize)) {
+                return false;
+            }
+            // `ResourceUsage::consistent_with` skips zero resource entries.
+            if cost == 0 {
+                return true;
+            }
+            let player = unit.player as usize;
+            let total = base.resources_used[player] + cost;
+            let available = pgs.players.get(player).map(|p| p.resources).unwrap_or(0);
+            !(total > 0 && total > available)
+        }
+        _ => true,
+    }
+}
+
+/// `is_unit_action_allowed`, using the cached base usage when available.
+fn allowed(
+    gs: &GameState,
+    unit: &Unit,
+    action: &UnitAction,
+    base: Option<&ResourceUsage>,
+) -> bool {
+    match base {
+        Some(base) => is_action_allowed_with(gs, unit, action, base),
+        None => gs.is_unit_action_allowed(unit, action),
     }
 }
 
@@ -165,6 +238,20 @@ impl AbstractAction {
     }
 
     pub fn execute(&mut self, gs: &GameState, ru: &mut ResourceUsage) -> Option<UnitAction> {
+        self.execute_with(gs, ru, None)
+    }
+
+    /// `execute` with an optional precomputed `gs.get_resource_usage()`.
+    ///
+    /// Passing `Some` preserves behavior exactly while avoiding a full unit
+    /// scan (with one allocation per assigned unit) for each action-validity
+    /// check.
+    pub fn execute_with(
+        &mut self,
+        gs: &GameState,
+        ru: &mut ResourceUsage,
+        base: Option<&ResourceUsage>,
+    ) -> Option<UnitAction> {
         match self {
             AbstractAction::Move { unit, x, y, pf } => {
                 let unit = gs.pgs().get_unit_by_slot(*unit)?.clone();
@@ -172,7 +259,7 @@ impl AbstractAction {
                 let action = pf
                     .borrow_mut()
                     .find_path(&unit, target as usize, gs, Some(ru))?;
-                gs.is_unit_action_allowed(&unit, &action).then_some(action)
+                allowed(gs, &unit, &action, base).then_some(action)
             }
             AbstractAction::Train {
                 unit,
@@ -204,7 +291,7 @@ impl AbstractAction {
                     return None;
                 }
                 let action = UnitAction::with_unit_type(TYPE_PRODUCE, best_direction, *type_id);
-                gs.is_unit_action_allowed(&unit, &action).then_some(action)
+                allowed(gs, &unit, &action, base).then_some(action)
             }
             AbstractAction::Build {
                 unit,
@@ -221,7 +308,7 @@ impl AbstractAction {
                     gs,
                     Some(ru),
                 ) {
-                    return gs.is_unit_action_allowed(&unit, &action).then_some(action);
+                    return allowed(gs, &unit, &action, base).then_some(action);
                 }
                 let direction = if *x == unit.x && *y == unit.y - 1 {
                     Some(DIRECTION_UP)
@@ -235,12 +322,12 @@ impl AbstractAction {
                     None
                 }?;
                 let action = UnitAction::with_unit_type(TYPE_PRODUCE, direction, *type_id);
-                gs.is_unit_action_allowed(&unit, &action).then_some(action)
+                allowed(gs, &unit, &action, base).then_some(action)
             }
             AbstractAction::Harvest {
                 unit,
                 target,
-                base,
+                base: harvest_base,
                 pf,
             } => {
                 let unit = gs.pgs().get_unit_by_slot(*unit)?.clone();
@@ -248,7 +335,7 @@ impl AbstractAction {
                     let target = target.and_then(|slot| gs.pgs().get_unit_by_slot(slot))?;
                     (target, TYPE_HARVEST)
                 } else {
-                    let target = base.and_then(|slot| gs.pgs().get_unit_by_slot(slot))?;
+                    let target = harvest_base.and_then(|slot| gs.pgs().get_unit_by_slot(slot))?;
                     (target, TYPE_RETURN)
                 };
                 let target_position = target.x + target.y * gs.pgs().width();
@@ -258,7 +345,7 @@ impl AbstractAction {
                     gs,
                     Some(ru),
                 ) {
-                    return gs.is_unit_action_allowed(&unit, &action).then_some(action);
+                    return allowed(gs, &unit, &action, base).then_some(action);
                 }
                 let direction = if target.x == unit.x && target.y == unit.y - 1 {
                     Some(DIRECTION_UP)
@@ -272,7 +359,7 @@ impl AbstractAction {
                     None
                 }?;
                 let action = UnitAction::with_parameter(direction_type, direction);
-                gs.is_unit_action_allowed(&unit, &action).then_some(action)
+                allowed(gs, &unit, &action, base).then_some(action)
             }
             AbstractAction::Attack { unit, target, pf } => {
                 let unit = gs.pgs().get_unit_by_slot(*unit)?.clone();
@@ -291,7 +378,7 @@ impl AbstractAction {
                     gs,
                     Some(ru),
                 )?;
-                gs.is_unit_action_allowed(&unit, &action).then_some(action)
+                allowed(gs, &unit, &action, base).then_some(action)
             }
             AbstractAction::Idle { unit } => {
                 let unit = gs.pgs().get_unit_by_slot(*unit)?.clone();
@@ -311,8 +398,8 @@ impl AbstractAction {
                 }
                 None
             }
-            AbstractAction::CRangedTactic(action) => action.execute(gs, ru),
-            AbstractAction::CRangedAttack(action) => action.execute(gs, ru),
+            AbstractAction::CRangedTactic(action) => action.execute_with(gs, ru, base),
+            AbstractAction::CRangedAttack(action) => action.execute_with(gs, ru, base),
         }
     }
 }
@@ -455,12 +542,16 @@ impl AbstractionLayerAI {
 
     pub fn translate_actions(&mut self, player: i32, gs: &GameState) -> PlayerAction {
         let pgs = gs.pgs();
-        let mut desires: Vec<(Unit, UnitAction)> = Vec::new();
+        // `gs` is immutable while the controller decides, so the resource usage
+        // of already-issued unit actions can be computed once and reused for
+        // every action-validity check instead of once per check.
+        let base_usage = gs.get_resource_usage();
+        let mut desires: Vec<(Unit, UnitAction, ResourceUsage)> = Vec::new();
         let mut usage = ResourceUsage::default();
         let mut index = 0;
         while index < self.actions.len() {
             let slot = self.actions[index].0;
-            let Some(unit) = pgs.get_unit_by_slot(slot).cloned() else {
+            let Some(unit) = pgs.get_unit_by_slot(slot) else {
                 self.actions.remove(index);
                 continue;
             };
@@ -468,19 +559,22 @@ impl AbstractionLayerAI {
                 self.actions.remove(index);
                 continue;
             }
-            if gs.get_action_assignment(&unit).is_none() {
-                if let Some(action) = self.actions[index].1.execute(gs, &mut usage) {
-                    usage.merge(&action.resource_usage(&unit, pgs, gs.utt()));
-                    desires.push((unit, action));
+            if gs.get_action_assignment(unit).is_none() {
+                if let Some(action) = self.actions[index]
+                    .1
+                    .execute_with(gs, &mut usage, Some(&base_usage))
+                {
+                    let resource_usage = action.resource_usage(unit, pgs, gs.utt());
+                    usage.merge(&resource_usage);
+                    desires.push((unit.clone(), action, resource_usage));
                 }
             }
             index += 1;
         }
 
         let mut player_action = PlayerAction::new();
-        player_action.set_resource_usage(gs.get_resource_usage());
-        for (unit, action) in desires {
-            let resource_usage = action.resource_usage(&unit, pgs, gs.utt());
+        player_action.set_resource_usage(base_usage);
+        for (unit, action, resource_usage) in desires {
             if player_action.consistent_with(&resource_usage, pgs) {
                 player_action.add_unit_action(unit, action);
                 player_action.r.merge(&resource_usage);

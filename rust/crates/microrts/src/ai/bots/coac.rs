@@ -47,7 +47,9 @@ use crate::action::{
     PlayerAction, ResourceUsage, UnitAction, DIRECTION_DOWN, DIRECTION_LEFT, DIRECTION_RIGHT,
     DIRECTION_UP, TYPE_ATTACK_LOCATION, TYPE_MOVE, TYPE_PRODUCE,
 };
-use crate::ai::abstraction::{shared_path_finder, AbstractAction, SharedPathFinder, UnitMemory};
+use crate::ai::abstraction::{
+    is_action_allowed_with, shared_path_finder, AbstractAction, SharedPathFinder, UnitMemory,
+};
 use crate::ai::AI;
 use crate::error::Result;
 use crate::pathfinding::AStarPathFinder;
@@ -116,9 +118,14 @@ impl CoacAction {
         }
     }
 
-    fn execute(&mut self, gs: &GameState, ru: &mut ResourceUsage) -> Option<UnitAction> {
+    fn execute(
+        &mut self,
+        gs: &GameState,
+        ru: &mut ResourceUsage,
+        base_usage: &ResourceUsage,
+    ) -> Option<UnitAction> {
         match self {
-            CoacAction::Standard(action) => action.execute(gs, ru),
+            CoacAction::Standard(action) => action.execute_with(gs, ru, Some(base_usage)),
             CoacAction::TrainDirection {
                 unit,
                 type_id,
@@ -128,7 +135,7 @@ impl CoacAction {
                 *completed = true;
                 let unit = gs.pgs().get_unit_by_slot(*unit)?.clone();
                 let action = UnitAction::with_unit_type(TYPE_PRODUCE, *direction, *type_id);
-                if gs.is_unit_action_allowed(&unit, &action) {
+                if is_action_allowed_with(gs, &unit, &action, base_usage) {
                     Some(action)
                 } else {
                     // Java prints a warning and returns NONE(1).
@@ -150,7 +157,7 @@ impl CoacAction {
                     gs,
                     Some(ru),
                 ) {
-                    return if gs.is_unit_action_allowed(&unit, &action) {
+                    return if is_action_allowed_with(gs, &unit, &action, base_usage) {
                         Some(action)
                     } else {
                         Some(UnitAction::none(1))
@@ -170,7 +177,7 @@ impl CoacAction {
                 if let Some(action) =
                     direction.map(|d| UnitAction::with_unit_type(TYPE_PRODUCE, d, *type_id))
                 {
-                    if gs.is_unit_action_allowed(&unit, &action) {
+                    if is_action_allowed_with(gs, &unit, &action, base_usage) {
                         return Some(action);
                     }
                 }
@@ -193,7 +200,7 @@ impl CoacAction {
                         gs,
                         Some(ru),
                     ) {
-                        return gs.is_unit_action_allowed(&unit, &action).then_some(action);
+                        return is_action_allowed_with(gs, &unit, &action, base_usage).then_some(action);
                     }
                     return harvest_or_return_direction(&unit, target)
                         .map(|direction| UnitAction::with_parameter(2, direction));
@@ -206,7 +213,7 @@ impl CoacAction {
                     gs,
                     Some(ru),
                 ) {
-                    return gs.is_unit_action_allowed(&unit, &action).then_some(action);
+                    return is_action_allowed_with(gs, &unit, &action, base_usage).then_some(action);
                 }
                 harvest_or_return_direction(&unit, base)
                     .map(|direction| UnitAction::with_parameter(3, direction))
@@ -229,7 +236,7 @@ impl CoacAction {
                     gs,
                     Some(ru),
                 ) {
-                    if gs.is_unit_action_allowed(&unit, &action) {
+                    if is_action_allowed_with(gs, &unit, &action, base_usage) {
                         return Some(action);
                     }
                 }
@@ -241,7 +248,7 @@ impl CoacAction {
                 let m = random.next_int(4);
                 for offset in 0..4 {
                     let action = UnitAction::with_parameter(TYPE_MOVE, (m + offset) % 4);
-                    if gs.is_unit_action_allowed(&unit, &action) {
+                    if is_action_allowed_with(gs, &unit, &action, base_usage) {
                         return Some(action);
                     }
                 }
@@ -318,6 +325,11 @@ pub struct CoacAI {
     attack_with_combat: bool,
     max_cycles: i32,
     was_separated: bool,
+
+    /// Reused candidate buffers for `compute_combat_action`.
+    scratch_in_range: Vec<u64>,
+    scratch_attackable: Vec<u64>,
+    scratch_my_units: Vec<u64>,
 }
 
 impl CoacAI {
@@ -360,6 +372,9 @@ impl CoacAI {
             attack_with_combat: false,
             max_cycles: 12000,
             was_separated: false,
+            scratch_in_range: Vec::new(),
+            scratch_attackable: Vec::new(),
+            scratch_my_units: Vec::new(),
         };
         ai.resolve_unit_types();
         ai
@@ -646,32 +661,32 @@ impl CoacAI {
             return;
         }
 
-        let enemies_in_range: Vec<u64> = self
-            .alive_enemies
-            .iter()
-            .copied()
-            .filter(|enemy_id| {
-                gs.get_unit(*enemy_id)
-                    .is_some_and(|enemy| enemy_is_in_range_attack(gs, &unit, enemy))
-            })
-            .collect();
-        let attackable: Vec<u64> = enemies_in_range
-            .iter()
-            .copied()
-            .filter(|enemy_id| !self.will_be_move_before_attack(gs, &unit, *enemy_id))
-            .collect();
+        self.scratch_in_range.clear();
+        for &enemy_id in &self.alive_enemies {
+            if let Some(enemy) = gs.get_unit(enemy_id) {
+                if enemy_is_in_range_attack(gs, &unit, enemy) {
+                    self.scratch_in_range.push(enemy_id);
+                }
+            }
+        }
+        self.scratch_attackable.clear();
+        for &enemy_id in &self.scratch_in_range {
+            if !self.will_be_move_before_attack(gs, &unit, enemy_id) {
+                self.scratch_attackable.push(enemy_id);
+            }
+        }
 
-        if !attackable.is_empty() {
-            if let Some(target) = self.best_to_attack(gs, &unit, &attackable) {
+        if !self.scratch_attackable.is_empty() {
+            if let Some(target) = self.best_to_attack(gs, &unit, &self.scratch_attackable) {
                 self.attack_and_register_damage(gs, &unit, target);
                 return;
             }
         }
 
-        if !enemies_in_range.is_empty() {
+        if !self.scratch_in_range.is_empty() {
             if attack_range(gs, &unit) > 1 {
                 if let Some(moving_enemy) =
-                    self.closest_unit_after_move(gs, &unit, &enemies_in_range)
+                    self.closest_unit_after_move(gs, &unit, &self.scratch_in_range)
                 {
                     let enemy = gs.get_unit(moving_enemy).unwrap();
                     let enemy_next = next_pos(gs, enemy);
@@ -705,11 +720,14 @@ impl CoacAI {
             return;
         }
 
-        let mut my_units = Vec::new();
-        my_units.extend_from_slice(&self.my_combat_units);
-        my_units.extend_from_slice(&self.my_combat_units_busy);
-        my_units.extend_from_slice(self.my_workers_combat.as_ref().unwrap());
-        if my_units.is_empty() {
+        self.scratch_my_units.clear();
+        self.scratch_my_units
+            .extend_from_slice(&self.my_combat_units);
+        self.scratch_my_units
+            .extend_from_slice(&self.my_combat_units_busy);
+        self.scratch_my_units
+            .extend_from_slice(self.my_workers_combat.as_ref().unwrap());
+        if self.scratch_my_units.is_empty() {
             if gs.get_time() > self.max_cycles / 2 {
                 self.chase_to_attack(gs, &unit, closest_enemy);
             } else {
@@ -718,7 +736,7 @@ impl CoacAI {
             return;
         }
 
-        let centroid = centroid(gs, &my_units);
+        let centroid = centroid(gs, &self.scratch_my_units);
         if gs.get_time() > self.max_cycles / 2 || distance_unit_position(&unit, centroid) <= 3 {
             self.chase_to_attack(gs, &unit, closest_enemy);
         } else {
@@ -1279,13 +1297,17 @@ impl CoacAI {
 
     fn translate_actions_wait1(&mut self, player: i32, gs: &GameState) -> PlayerAction {
         let pgs = gs.pgs();
-        let mut desires: Vec<(Unit, UnitAction)> = Vec::new();
+        // The state is immutable during the decision, so the resource usage of
+        // already-issued actions is computed once and reused for every
+        // action-validity check.
+        let base_usage = gs.get_resource_usage();
+        let mut desires: Vec<(Unit, UnitAction, ResourceUsage)> = Vec::new();
         let mut usage = ResourceUsage::default();
 
         let mut index = 0;
         while index < self.actions.len() {
             let unit_id = self.actions[index].0;
-            let Some(unit) = gs.get_unit(unit_id).cloned() else {
+            let Some(unit) = gs.get_unit(unit_id) else {
                 self.actions.remove(index);
                 continue;
             };
@@ -1293,20 +1315,20 @@ impl CoacAI {
                 self.actions.remove(index);
                 continue;
             }
-            if gs.get_action_assignment(&unit).is_none() {
-                let action = self.actions[index].1.execute(gs, &mut usage);
+            if gs.get_action_assignment(unit).is_none() {
+                let action = self.actions[index].1.execute(gs, &mut usage, &base_usage);
                 if let Some(action) = action {
-                    usage.merge(&action.resource_usage(&unit, pgs, gs.utt()));
-                    desires.push((unit, action));
+                    let resource_usage = action.resource_usage(unit, pgs, gs.utt());
+                    usage.merge(&resource_usage);
+                    desires.push((unit.clone(), action, resource_usage));
                 }
             }
             index += 1;
         }
 
         let mut player_action = PlayerAction::new();
-        player_action.set_resource_usage(gs.get_resource_usage());
-        for (unit, action) in desires {
-            let resource_usage = action.resource_usage(&unit, pgs, gs.utt());
+        player_action.set_resource_usage(base_usage);
+        for (unit, action, resource_usage) in desires {
             if player_action.consistent_with(&resource_usage, pgs) {
                 player_action.add_unit_action(unit, action);
                 player_action.r.merge(&resource_usage);

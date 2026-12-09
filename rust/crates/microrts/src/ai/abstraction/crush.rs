@@ -84,6 +84,19 @@ fn path_to_range(
         .find_path_to_position_in_range_raw(unit, target_position, range, gs, Some(&*ru))
 }
 
+/// `GameState::is_unit_action_allowed` with an optional cached base usage.
+fn allowed(
+    gs: &GameState,
+    unit: &Unit,
+    action: &UnitAction,
+    base: Option<&ResourceUsage>,
+) -> bool {
+    match base {
+        Some(base) => crate::ai::abstraction::is_action_allowed_with(gs, unit, action, base),
+        None => gs.is_unit_action_allowed(unit, action),
+    }
+}
+
 fn path_to_position(
     pf: &SharedPathFinder,
     unit: &Unit,
@@ -127,6 +140,7 @@ fn square_move(
     enemy_base: &Unit,
     gs: &GameState,
     ru: &mut ResourceUsage,
+    base: Option<&ResourceUsage>,
 ) -> Option<UnitAction> {
     let pgs = gs.pgs();
     let at_up = pgs.get_unit_at(ally.x, ally.y - 1).cloned();
@@ -156,7 +170,7 @@ fn square_move(
             None
         };
         if let Some(action) = mv {
-            if gs.is_unit_action_allowed(unit, &action) {
+            if allowed(gs, unit, &action, base) {
                 return Some(action);
             }
         }
@@ -179,7 +193,7 @@ fn square_move(
             None
         };
         if let Some(action) = mv {
-            if gs.is_unit_action_allowed(unit, &action) {
+            if allowed(gs, unit, &action, base) {
                 return Some(action);
             }
         }
@@ -195,6 +209,16 @@ impl CRangedTacticAction {
     // The returns mirror Java's control flow one-for-one.
     #[allow(clippy::needless_return)]
     pub fn execute(&mut self, gs: &GameState, ru: &mut ResourceUsage) -> Option<UnitAction> {
+        self.execute_with(gs, ru, None)
+    }
+
+    #[allow(clippy::needless_return)]
+    pub fn execute_with(
+        &mut self,
+        gs: &GameState,
+        ru: &mut ResourceUsage,
+        base: Option<&ResourceUsage>,
+    ) -> Option<UnitAction> {
         let pgs = gs.pgs();
         let unit = pgs.get_unit_by_slot(self.unit)?.clone();
 
@@ -294,7 +318,7 @@ impl CRangedTacticAction {
             }
 
             if let Some(action) = mv {
-                if gs.is_unit_action_allowed(&unit, &action) {
+                if allowed(gs, &unit, &action, base) {
                     return Some(action);
                 }
             }
@@ -320,7 +344,7 @@ impl CRangedTacticAction {
                 );
             }
             if let Some(action) = mv {
-                if gs.is_unit_action_allowed(&unit, &action) {
+                if allowed(gs, &unit, &action, base) {
                     return Some(action);
                 }
             }
@@ -334,7 +358,7 @@ impl CRangedTacticAction {
             {
                 let mv = path_to_range(&self.pf, &unit, home.x, home.y, attack_range, gs, ru);
                 if let Some(action) = mv {
-                    if gs.is_unit_action_allowed(&unit, &action) {
+                    if allowed(gs, &unit, &action, base) {
                         return Some(action);
                     }
                 }
@@ -344,7 +368,7 @@ impl CRangedTacticAction {
             } else {
                 let mv = path_to_range(&self.pf, &unit, target.x, target.y, attack_range, gs, ru);
                 if let Some(action) = mv {
-                    if gs.is_unit_action_allowed(&unit, &action) {
+                    if allowed(gs, &unit, &action, base) {
                         return Some(action);
                     }
                 }
@@ -404,7 +428,7 @@ impl CRangedTacticAction {
                     }
                 }
             }
-            return square_move(&self.pf, &unit, &ally, &enemy_base, gs, ru);
+            return square_move(&self.pf, &unit, &ally, &enemy_base, gs, ru, base);
         }
     }
 }
@@ -431,6 +455,16 @@ impl RangedAttackAction {
     // The returns mirror Java's control flow one-for-one.
     #[allow(clippy::needless_return)]
     pub fn execute(&mut self, gs: &GameState, ru: &mut ResourceUsage) -> Option<UnitAction> {
+        self.execute_with(gs, ru, None)
+    }
+
+    #[allow(clippy::needless_return)]
+    pub fn execute_with(
+        &mut self,
+        gs: &GameState,
+        ru: &mut ResourceUsage,
+        base: Option<&ResourceUsage>,
+    ) -> Option<UnitAction> {
         let unit = gs.pgs().get_unit_by_slot(self.unit)?.clone();
         let target = self.target.resolve(gs).clone();
         let racks = self.racks.as_ref().map(|r| r.resolve(gs).clone());
@@ -454,7 +488,7 @@ impl RangedAttackAction {
             let racks = racks.as_ref().expect("rd > 2 implies racks");
             let mv = path_to_range(&self.pf, &unit, racks.x, racks.y, attack_range, gs, ru);
             if let Some(action) = mv {
-                if gs.is_unit_action_allowed(&unit, &action) {
+                if allowed(gs, &unit, &action, base) {
                     return Some(action);
                 }
             }
@@ -464,7 +498,7 @@ impl RangedAttackAction {
         } else {
             let mv = path_to_range(&self.pf, &unit, target.x, target.y, attack_range, gs, ru);
             if let Some(action) = mv {
-                if gs.is_unit_action_allowed(&unit, &action) {
+                if allowed(gs, &unit, &action, base) {
                     return Some(action);
                 }
             }

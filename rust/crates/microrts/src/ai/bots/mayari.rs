@@ -44,6 +44,7 @@ use crate::action::{
     ResourceUsage, UnitAction, DIRECTION_DOWN, DIRECTION_LEFT, DIRECTION_RIGHT, DIRECTION_UP,
     TYPE_ATTACK_LOCATION, TYPE_HARVEST, TYPE_MOVE, TYPE_PRODUCE, TYPE_RETURN,
 };
+use crate::ai::abstraction::is_action_allowed_with;
 use crate::ai::{ParameterSpecification, AI};
 use crate::error::Result;
 use crate::pathfinding::{AStarPathFinder, PathFinder};
@@ -150,6 +151,18 @@ impl Mayari {
             new_dmgs: HashMap::new(),
             start_cycle_milli: None,
             latest_ts_milli: None,
+            base_usage: ResourceUsage::default(),
+            scratch_usage: ResourceUsage::default(),
+            proximity: Vec::new(),
+            blocked: Vec::new(),
+            occupied: Vec::new(),
+            frontier: Vec::new(),
+            next_frontier: Vec::new(),
+            scores: Vec::new(),
+            used: Vec::new(),
+            enemy_positions: Vec::new(),
+            enemy_base_positions: Vec::new(),
+            resource_positions: Vec::new(),
         }
     }
 }
@@ -223,6 +236,23 @@ struct Turn<'a> {
     new_dmgs: HashMap<u64, i32>,
     start_cycle_milli: Option<Instant>,
     latest_ts_milli: Option<Instant>,
+    /// `gs.get_resource_usage()` for this (immutable) decision, computed once.
+    base_usage: ResourceUsage,
+    /// Reusable buffer for `full_resource_use`.
+    scratch_usage: ResourceUsage,
+    /// Reusable flood-fill scratch for `find_path`.
+    proximity: Vec<i32>,
+    blocked: Vec<bool>,
+    occupied: Vec<bool>,
+    frontier: Vec<Pos>,
+    next_frontier: Vec<Pos>,
+    /// Reusable combat candidate scratch.
+    scores: Vec<i32>,
+    used: Vec<bool>,
+    /// Enemies/allied unit positions, computed once per decision.
+    enemy_positions: Vec<Pos>,
+    enemy_base_positions: Vec<Pos>,
+    resource_positions: Vec<Pos>,
 }
 
 impl Turn<'_> {
@@ -445,6 +475,11 @@ impl Turn<'_> {
         self.gs.get_action_assignment(unit).is_some()
     }
 
+    /// `GameState::is_unit_action_allowed` against the cached base usage.
+    fn allowed(&self, unit: &Unit, action: &UnitAction) -> bool {
+        is_action_allowed_with(self.gs, unit, action, &self.base_usage)
+    }
+
     fn dying(&self, unit: &Unit) -> bool {
         unit.hitpoints <= *self.new_dmgs.get(&unit.slot).unwrap_or(&0)
     }
@@ -479,7 +514,10 @@ impl Turn<'_> {
         if self.locations_taken.contains(&raster) {
             return false;
         }
-        if self.gs.pgs().get_unit_at(pos.x, pos.y).is_some() {
+        // Unit occupancy is constant during a decision; `occupied` is built
+        // once in `init` instead of rescanning the unit list per query.
+        let index = raster as usize;
+        if index < self.occupied.len() && self.occupied[index] {
             return false;
         }
         if self.gs.pgs().get_terrain(pos.x, pos.y) == TERRAIN_WALL {
@@ -498,10 +536,23 @@ impl Turn<'_> {
     // Resource usage and pathfinding
     // ------------------------------------------------------------------
 
-    fn full_resource_use(&self) -> ResourceUsage {
-        let mut resource_usage = self.gs.get_resource_usage();
-        resource_usage.merge(self.pa.resource_usage());
-
+    /// Rebuild `scratch_usage` = Java's `fullResourceUse()`.
+    ///
+    /// Java constructs a throw-away `Unit` for every locked position on every
+    /// call, advancing the JVM-global unit-ID counter; the `next_unit_id()`
+    /// call per locked position keeps the Rust counter in sync. The base
+    /// resource usage is cached because the state cannot change during a turn.
+    fn refresh_resource_usage(&mut self) {
+        let ru = &mut self.scratch_usage;
+        ru.positions_used.clear();
+        ru.positions_used
+            .extend_from_slice(&self.base_usage.positions_used);
+        ru.positions_used
+            .extend_from_slice(&self.pa.r.positions_used);
+        ru.resources_used = self.base_usage.resources_used;
+        for i in 0..2 {
+            ru.resources_used[i] += self.pa.r.resources_used[i];
+        }
         for &position in &self.locations_taken {
             // Java creates `new Unit(0, Worker, x, y)` here. That constructor
             // advances `Unit.next_ID`; keep the global counter in sync.
@@ -509,86 +560,110 @@ impl Turn<'_> {
             // `UnitAction(TYPE_MOVE, NoDirection).resourceUsage` reports the
             // unit's own raster position regardless of the direction.
             if position >= 0 {
-                resource_usage.positions_used.push(position as usize);
+                ru.positions_used.push(position as usize);
             }
         }
-        resource_usage
     }
 
-    fn is_blocked(&self, unit: &Unit, p: Pos) -> bool {
-        if self.out_of_bound(p) || self.gs.pgs().get_terrain(p.x, p.y) != TERRAIN_NONE {
-            return true;
-        }
-        if !self.pos_free(p.x, p.y, NO_DIRECTION) {
-            return true;
-        }
-        let Some(other) = self.gs.pgs().get_unit_at(p.x, p.y) else {
-            return false;
+    /// `mayari`'s custom flood fill.
+    ///
+    /// Same expansion order and scoring as the original, but the blocked-cell
+    /// grid is built once per call and the proximity/frontier buffers are
+    /// reused. The original scanned the unit list for every visited cell and
+    /// heap-allocated a neighbour vector per expansion.
+    fn find_path(&mut self, unit: &Unit, dst: Pos, max_dist: i32) -> Option<UnitAction> {
+        let (width, height) = {
+            let pgs = self.gs.pgs();
+            (pgs.width(), pgs.height())
         };
-        if self.type_of(other).is_resource {
-            return true;
-        }
-        if !self.is_enemy_unit(other) {
-            return true;
-        }
-        if unit.type_id == self.worker_type && other.type_id != self.worker_type {
-            return true;
-        }
-        false
-    }
-
-    fn find_path(&self, unit: &Unit, dst: Pos, max_dist: i32) -> Option<UnitAction> {
-        let pgs = self.gs.pgs();
-        let width = pgs.width();
-        let height = pgs.height();
-        let index = |p: Pos| (p.x * height + p.y) as usize;
-
-        let mut proximity = vec![i32::MAX; (width * height) as usize];
         if dst.x < 0 || dst.y < 0 || dst.x >= width || dst.y >= height {
             return None;
         }
-        proximity[index(dst)] = 0;
+        let cell_count = (width * height) as usize;
+        let index = |p: Pos| (p.x + p.y * width) as usize;
 
-        let mut dist = 1;
-        let mut mark_next = self.all_pos_dist(dst, 1);
-        while !mark_next.is_empty() && dist <= max_dist {
-            let mut queue: Vec<Pos> = Vec::new();
-            for &p in &mark_next {
-                if self.is_blocked(unit, p) || proximity[index(p)] != i32::MAX {
+        // Java's `isBlocked` rejects out-of-bounds cells, non-`TERRAIN_NONE`
+        // terrain, locked positions and every occupied cell. The unit-type
+        // tests that follow its `posFree` check are unreachable, because
+        // `posFree` already rejects occupied cells, so they are omitted here.
+        self.blocked.clear();
+        self.blocked.resize(cell_count, false);
+        {
+            let terrain = self.gs.pgs().terrain();
+            for index in 0..cell_count {
+                self.blocked[index] = terrain[index] != TERRAIN_NONE || self.occupied[index];
+            }
+        }
+        for &position in &self.locations_taken {
+            if position >= 0 && (position as usize) < cell_count {
+                self.blocked[position as usize] = true;
+            }
+        }
+
+        self.proximity.clear();
+        self.proximity.resize(cell_count, i32::MAX);
+        self.proximity[index(dst)] = 0;
+
+        // Java `allPosDist(p, 1)`: left, down, up, right.
+        let neighbours = |p: Pos| {
+            [
+                Pos::new(p.x - 1, p.y),
+                Pos::new(p.x, p.y + 1),
+                Pos::new(p.x, p.y - 1),
+                Pos::new(p.x + 1, p.y),
+            ]
+        };
+
+        self.frontier.clear();
+        self.frontier.extend(neighbours(dst));
+        let mut dist = 1i32;
+        while !self.frontier.is_empty() && dist <= max_dist {
+            self.next_frontier.clear();
+            for i in 0..self.frontier.len() {
+                let p = self.frontier[i];
+                if p.x < 0 || p.y < 0 || p.x >= width || p.y >= height {
                     continue;
                 }
-                proximity[index(p)] = dist;
-                for n in self.all_pos_dist(p, 1) {
-                    if self.is_blocked(unit, n)
-                        || proximity[index(n)] != i32::MAX
-                        || queue.iter().any(|q| q.x == n.x && q.y == n.y)
-                    {
+                let pi = index(p);
+                if self.blocked[pi] || self.proximity[pi] != i32::MAX {
+                    continue;
+                }
+                self.proximity[pi] = dist;
+                for n in neighbours(p) {
+                    if n.x < 0 || n.y < 0 || n.x >= width || n.y >= height {
                         continue;
                     }
-                    queue.push(n);
+                    let ni = index(n);
+                    if self.blocked[ni] || self.proximity[ni] != i32::MAX {
+                        continue;
+                    }
+                    if self.next_frontier.iter().any(|q| q.x == n.x && q.y == n.y) {
+                        continue;
+                    }
+                    self.next_frontier.push(n);
                 }
             }
-            if proximity[index(self.to_pos(unit))] != i32::MAX {
+            if self.proximity[index(self.to_pos(unit))] != i32::MAX {
                 break;
             }
             dist += 1;
-            mark_next = queue;
+            std::mem::swap(&mut self.frontier, &mut self.next_frontier);
         }
 
-        let moves = self.all_pos_dist(self.to_pos(unit), 1);
+        let unit_pos = self.to_pos(unit);
         let mut best_fit = i32::MIN;
         let mut best_pos: Option<Pos> = None;
-        for p in moves {
-            if self.out_of_bound(p) || pgs.get_terrain(p.x, p.y) == TERRAIN_WALL {
+        for p in neighbours(unit_pos) {
+            if self.out_of_bound(p) || self.gs.pgs().get_terrain(p.x, p.y) == TERRAIN_WALL {
                 continue;
             }
-            if proximity[index(p)] == i32::MAX {
+            if self.proximity[index(p)] == i32::MAX {
                 continue;
             }
-            if pgs.get_unit_at(p.x, p.y).is_some() {
+            if self.occupied[index(p)] {
                 continue;
             }
-            let fit = -1000 * proximity[index(p)] - (self.square_dist(p, dst) as i32);
+            let fit = -1000 * self.proximity[index(p)] - (self.square_dist(p, dst) as i32);
             if fit > best_fit {
                 best_fit = fit;
                 best_pos = Some(p);
@@ -596,7 +671,7 @@ impl Turn<'_> {
         }
 
         let best_pos = best_pos?;
-        let direction = self.to_dir(self.to_pos(unit), best_pos);
+        let direction = self.to_dir(unit_pos, best_pos);
         Some(UnitAction::with_parameter(TYPE_MOVE, direction))
     }
 
@@ -606,12 +681,12 @@ impl Turn<'_> {
         let y = dst / width;
         let dst_pos = Pos::new(x, y);
 
-        let resource_usage = self.full_resource_use();
+        self.refresh_resource_usage();
         let astar_move = self.astar.find_path_to_adjacent_position(
             src,
             dst as usize,
             self.gs,
-            Some(&resource_usage),
+            Some(&self.scratch_usage),
         );
         let astar_move = astar_move?;
         if self.time_remaining(false) <= 35 {
@@ -629,19 +704,22 @@ impl Turn<'_> {
         Some(astar_move)
     }
 
-    fn is_separated(&mut self, base: &Unit, units: &[Unit]) -> bool {
+    fn is_separated(&mut self, base: &Unit) -> bool {
         let width = self.gs.pgs().width();
-        let units = units.to_vec();
-        for unit in &units {
-            let raster = unit.x + unit.y * width;
-            let resource_usage = self.full_resource_use();
+        let count = self.enemies.len();
+        for index in 0..count {
+            let raster = {
+                let unit = &self.enemies[index];
+                unit.x + unit.y * width
+            };
+            self.refresh_resource_usage();
             if self
                 .astar
                 .find_path_to_adjacent_position(
                     base,
                     raster as usize,
                     self.gs,
-                    Some(&resource_usage),
+                    Some(&self.scratch_usage),
                 )
                 .is_some()
             {
@@ -660,7 +738,7 @@ impl Turn<'_> {
         let Some(move_action) = self.find_path_adjacent(unit, position) else {
             return false;
         };
-        if !self.gs.is_unit_action_allowed(unit, &move_action) {
+        if !self.allowed(unit, &move_action) {
             return false;
         }
         let future_position = self.future_pos_xy(unit.x, unit.y, move_action.parameter);
@@ -697,7 +775,7 @@ impl Turn<'_> {
             }
             let action = UnitAction::with_parameter(TYPE_MOVE, direction);
             // Java quirk: validates the move for `b`, not `a`.
-            if self.gs.is_unit_action_allowed(b, &action) {
+            if self.allowed(b, &action) {
                 self.pa.add_unit_action(a.clone(), action);
                 self.lock_pos(new_pos.x, new_pos.y, NO_DIRECTION);
                 return true;
@@ -717,7 +795,7 @@ impl Turn<'_> {
                 continue;
             }
             let action = UnitAction::with_parameter(TYPE_MOVE, direction);
-            if self.gs.is_unit_action_allowed(a, &action) {
+            if self.allowed(a, &action) {
                 self.pa.add_unit_action(a.clone(), action);
                 self.lock_pos(new_pos.x, new_pos.y, NO_DIRECTION);
                 return true;
@@ -738,7 +816,7 @@ impl Turn<'_> {
             return false;
         }
         let action = UnitAction::with_unit_type(TYPE_PRODUCE, direction, type_id);
-        if !self.gs.is_unit_action_allowed(unit, &action) {
+        if !self.allowed(unit, &action) {
             return false;
         }
         self.pa.add_unit_action(unit.clone(), action);
@@ -771,7 +849,7 @@ impl Turn<'_> {
         }
         let direction = self.to_dir(self.to_pos(worker), self.to_pos(resource));
         let action = UnitAction::with_parameter(TYPE_HARVEST, direction);
-        if !self.gs.is_unit_action_allowed(worker, &action) {
+        if !self.allowed(worker, &action) {
             return false;
         }
         self.pa.add_unit_action(worker.clone(), action);
@@ -787,7 +865,7 @@ impl Turn<'_> {
         }
         let direction = self.to_dir(self.to_pos(worker), self.to_pos(base));
         let action = UnitAction::with_parameter(TYPE_RETURN, direction);
-        if !self.gs.is_unit_action_allowed(worker, &action) {
+        if !self.allowed(worker, &action) {
             return false;
         }
         self.pa.add_unit_action(worker.clone(), action);
@@ -796,7 +874,7 @@ impl Turn<'_> {
 
     fn attack_now(&mut self, attacker: &Unit, enemy: &Unit) -> bool {
         let action = UnitAction::attack_location(enemy.x, enemy.y);
-        if !self.gs.is_unit_action_allowed(attacker, &action) {
+        if !self.allowed(attacker, &action) {
             return false;
         }
         self.pa.add_unit_action(attacker.clone(), action);
@@ -816,6 +894,9 @@ impl Turn<'_> {
     // ------------------------------------------------------------------
 
     fn init(&mut self) {
+        // The game state cannot change while the controller decides, so the
+        // resource usage of already-issued actions is computed once here.
+        self.base_usage = self.gs.get_resource_usage();
         let units = self.gs.pgs().units.clone();
         for unit in &units {
             let type_id = unit.type_id;
@@ -866,7 +947,8 @@ impl Turn<'_> {
             }
         }
 
-        for unit in self.all.clone() {
+        for index in 0..self.all.len() {
+            let unit = self.all[index].clone();
             let Some(assignment) = self.gs.get_action_assignment(&unit) else {
                 continue;
             };
@@ -894,7 +976,8 @@ impl Turn<'_> {
             }
         }
 
-        for unit in self.all.clone() {
+        for index in 0..self.all.len() {
+            let unit = self.all[index].clone();
             let Some(assignment) = self.gs.get_action_assignment(&unit) else {
                 continue;
             };
@@ -917,6 +1000,27 @@ impl Turn<'_> {
         }
         self.mem_harvesters
             .retain(|id| self.gs.pgs().get_unit(*id).is_some());
+
+        self.enemy_positions.clear();
+        self.enemy_positions
+            .extend(self.enemies.iter().map(|u| Pos::new(u.x, u.y)));
+        self.enemy_base_positions.clear();
+        self.enemy_base_positions
+            .extend(self.enemy_bases.iter().map(|u| Pos::new(u.x, u.y)));
+        self.resource_positions.clear();
+        self.resource_positions
+            .extend(self.resources.iter().map(|u| Pos::new(u.x, u.y)));
+
+        // Unit occupancy is constant during the decision.
+        let (width, height) = {
+            let pgs = self.gs.pgs();
+            (pgs.width(), pgs.height())
+        };
+        self.occupied.clear();
+        self.occupied.resize((width * height) as usize, false);
+        for unit in &self.gs.pgs().units {
+            self.occupied[(unit.x + unit.y * width) as usize] = true;
+        }
 
         self.init_time_limit();
     }
@@ -984,21 +1088,23 @@ impl Turn<'_> {
     }
 
     fn go_combat(&mut self, units: &[Unit], time_to_save: i64) {
-        let units = units.to_vec();
-        for unit in &units {
+        for unit in units {
             if self.busy(unit) || !self.type_of(unit).can_attack {
                 continue;
             }
 
-            let candidates = self.enemies.clone();
-            let scores: Vec<i32> = candidates
-                .iter()
-                .map(|enemy| self.combat_score(unit, enemy))
-                .collect();
-            let mut order: Vec<usize> = (0..candidates.len()).collect();
-            // Java's comparator is `comparing(e -> -scores[indexOf(e)])` and
-            // Collections.sort is stable, i.e. descending score, first wins ties.
-            order.sort_by(|&a, &b| scores[b].cmp(&scores[a]));
+            self.scores.clear();
+            for index in 0..self.enemies.len() {
+                let score = self.combat_score(unit, &self.enemies[index]);
+                self.scores.push(score);
+            }
+            // Java sorts the indices by descending score with a stable sort,
+            // so the k-th candidate tried is the k-th maximum with ties in list
+            // order. Selecting the maximum repeatedly is equivalent and avoids
+            // the sort plus index list on the common first-candidate hit.
+            self.used.clear();
+            self.used.resize(self.enemies.len(), false);
+            let mut remaining = self.enemies.len();
 
             let mut counter = 0usize;
             let cut_off = if self.enemies_combat.len() > 24 {
@@ -1008,21 +1114,35 @@ impl Turn<'_> {
             };
             let time_remaining = self.time_remaining(true);
 
-            while counter < order.len() && counter < cut_off && time_remaining > time_to_save {
-                let enemy = candidates[order[counter]].clone();
+            while remaining > 0 && counter < cut_off && time_remaining > time_to_save {
+                let mut best_index = usize::MAX;
+                let mut best_score = i32::MIN;
+                for index in 0..self.enemies.len() {
+                    if self.used[index] {
+                        continue;
+                    }
+                    let score = self.scores[index];
+                    if best_index == usize::MAX || score > best_score {
+                        best_score = score;
+                        best_index = index;
+                    }
+                }
+                self.used[best_index] = true;
+                remaining -= 1;
+                let enemy = self.enemies[best_index].clone();
                 let target = self.future_pos_unit(&enemy);
                 if self.move_towards(unit, target) {
                     break;
                 }
                 counter += 1;
             }
-            if counter < candidates.len() {
+            if counter < self.enemies.len() {
                 continue;
             }
             if unit.type_id != self.ranged_type {
                 continue;
             }
-            let Some(enemy) = candidates.first().cloned() else {
+            let Some(enemy) = self.enemies.first().cloned() else {
                 continue;
             };
             if self.over_powering() {
@@ -1104,24 +1224,41 @@ impl Turn<'_> {
     }
 
     fn attack_nearby_unit(&mut self, unit: &Unit) {
-        let mut candidates = self.enemies.clone();
         let cut_off = if self.enemies_combat.len() > 24 {
             12
         } else {
             24
         };
+        // Java repeatedly removes the maximum-scoring candidate (first on
+        // ties) from a copy of the enemy list. Selecting the maximum among the
+        // not-yet-tried entries in list order is equivalent and clone-free.
+        self.used.clear();
+        self.used.resize(self.enemies.len(), false);
+        let mut remaining = self.enemies.len();
+
         let mut counter = 0usize;
-        while !candidates.is_empty() && counter < cut_off {
-            let mut best_index = 0usize;
+        while remaining > 0 && counter < cut_off {
+            let mut best_index = usize::MAX;
             let mut best_score = i32::MIN;
-            for (index, candidate) in candidates.iter().enumerate() {
+            for (index, candidate) in self.enemies.iter().enumerate() {
+                if self.used[index] {
+                    continue;
+                }
                 let score = self.combat_nearby_score(unit, candidate);
-                if score > best_score {
+                if best_index == usize::MAX || score > best_score {
                     best_score = score;
                     best_index = index;
                 }
             }
-            let candidate = candidates.remove(best_index);
+            if best_index == usize::MAX {
+                best_index = match self.used.iter().position(|used| !*used) {
+                    Some(index) => index,
+                    None => break,
+                };
+            }
+            self.used[best_index] = true;
+            remaining -= 1;
+            let candidate = self.enemies[best_index].clone();
             if self.attack_nearby_pair(unit, &candidate) {
                 break;
             }
@@ -1130,18 +1267,17 @@ impl Turn<'_> {
     }
 
     fn attack_nearby_all(&mut self) {
-        let units = self.ally_units.clone();
-        for unit in &units {
-            if self.busy(unit) || !self.type_of(unit).can_attack {
+        for index in 0..self.ally_units.len() {
+            let unit = self.ally_units[index].clone();
+            if self.busy(&unit) || !self.type_of(&unit).can_attack {
                 continue;
             }
-            self.attack_nearby_unit(unit);
+            self.attack_nearby_unit(&unit);
         }
     }
 
     fn free_blocks(&mut self, units: &[Unit]) {
-        let units = units.to_vec();
-        for unit in &units {
+        for unit in units {
             if self.busy(unit) {
                 continue;
             }
@@ -1330,8 +1466,7 @@ impl Turn<'_> {
         if self.gs.pgs().width() > 16 {
             return 2;
         }
-        let enemies = self.enemies.clone();
-        if self.is_separated(base, &enemies) || self.gs.get_time() > 1000 {
+        if self.is_separated(base) || self.gs.get_time() > 1000 {
             return 2;
         }
         let divisor = self.enemy_bases.len().max(1) as i32;
@@ -1375,14 +1510,13 @@ impl Turn<'_> {
     }
 
     fn produce_combat(&mut self, barracks: &Unit, type_id: UnitTypeId) -> bool {
-        let enemy_positions = self.to_positions(&self.enemies);
         let mut directions_left = self.dirs.clone();
         while !directions_left.is_empty() {
             let mut best_score = -i32::MAX;
             let mut best_direction = -i32::MAX;
             for &direction in &directions_left {
                 let position = self.future_pos_xy(barracks.x, barracks.y, direction);
-                let score = -self.min_distance(position, &enemy_positions);
+                let score = -self.min_distance(position, &self.enemy_positions);
                 if score > best_score {
                     best_score = score;
                     best_direction = direction;
@@ -1413,15 +1547,13 @@ impl Turn<'_> {
         }
 
         let mut total_enemy_resources = self.enemy_resources;
-        let enemy_base_positions = self.to_positions(&self.enemy_bases);
-        let resource_positions = self.to_positions(&self.resources);
         for worker in &self.enemy_workers {
             let position = self.to_pos(worker);
-            let base_distance = self.min_distance(position, &enemy_base_positions);
+            let base_distance = self.min_distance(position, &self.enemy_base_positions);
             let resource_distance = if worker.resources > 0 {
                 0
             } else {
-                self.min_distance(position, &resource_positions)
+                self.min_distance(position, &self.resource_positions)
             };
             // Java int arithmetic; two Integer.MAX_VALUE values wrap to -2.
             if base_distance.wrapping_add(resource_distance) < self.gs.pgs().width() / 2 {
@@ -1438,10 +1570,7 @@ impl Turn<'_> {
                 continue;
             }
 
-            let enemies = self.enemies.clone();
-            if self.is_separated(barrack, &enemies)
-                && self.produce_combat(barrack, self.ranged_type)
-            {
+            if self.is_separated(barrack) && self.produce_combat(barrack, self.ranged_type) {
                 continue;
             }
 
@@ -1591,8 +1720,7 @@ impl Turn<'_> {
         let Some(base) = self.closest(dst, &self.bases) else {
             return i32::MIN;
         };
-        let enemies = self.enemies.clone();
-        if self.is_separated(&base, &enemies) {
+        if self.is_separated(&base) {
             return -((self.build_block_penalty(dst, true) as i32) * 10);
         }
 
@@ -1609,13 +1737,12 @@ impl Turn<'_> {
         // Java uses `stream().max(comparingInt(...))`, whose reduction keeps
         // the first maximum. Recompute both keys per comparison to match the
         // Java call order (harmless here, but it keeps the port literal).
-        let workers = self.workers.clone();
-        let mut worker = workers[0].clone();
-        for candidate in &workers[1..] {
+        let mut worker = self.workers[0].clone();
+        for index in 1..self.workers.len() {
             let current_score = self.build_barrack_worker_score(dst, &worker);
-            let candidate_score = self.build_barrack_worker_score(dst, candidate);
+            let candidate_score = self.build_barrack_worker_score(dst, &self.workers[index]);
             if current_score < candidate_score {
-                worker = candidate.clone();
+                worker = self.workers[index].clone();
             }
         }
         let worker_score = self.build_barrack_worker_score(dst, &worker);
@@ -1688,13 +1815,12 @@ impl Turn<'_> {
                 break;
             }
 
-            let workers = self.workers.clone();
-            let mut worker = workers[0].clone();
-            for candidate in &workers[1..] {
+            let mut worker = self.workers[0].clone();
+            for index in 1..self.workers.len() {
                 let selected_score = self.build_barrack_worker_score(selected, &worker);
-                let candidate_score = self.build_barrack_worker_score(selected, candidate);
+                let candidate_score = self.build_barrack_worker_score(selected, &self.workers[index]);
                 if selected_score < candidate_score {
-                    worker = candidate.clone();
+                    worker = self.workers[index].clone();
                 }
             }
             if self.build_barrack_worker_score(selected, &worker) == i32::MIN {
