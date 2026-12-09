@@ -7,6 +7,16 @@ Reference: Java `master` (`72f2fd9`)
 The AI port is intentionally staged. This page records what is implemented,
 what is tested, and what remains. Commit hashes are on the branch.
 
+## Corrected variants (`*Fixed`)
+
+The faithful controllers remain the default. Documented Java bugs are
+corrected only in separate `*Fixed` registry entries (`AHTNAIFixed`,
+`UCTFixed`, `PuppetNoPlanFixed`, `CoacAIFixed`, ...), registered as
+`ai.fixed.<family>.<Name>Fixed`. Corrected variants intentionally produce
+different action streams and are excluded from the Java-exact equivalence
+matrix. Classification, corrected behavior, and per-family flags:
+`docs/JAVA_QUIRK_CORRECTIONS.md`.
+
 ## Step 1: AI core contract — complete
 
 Commit `4b4f9f2`.
