@@ -348,9 +348,9 @@ pub fn make_ai_with_utt(name: &str, seed: i64, utt: &UnitTypeTable) -> Result<Bo
     use crate::ai::bots::Droplet;
     use crate::ai::mcts::{
         BS1_NaiveMCTS, BS1_NaiveMCTSFixed, BS2_NaiveMCTS, BS2_NaiveMCTSFixed, BS3_NaiveMCTS,
-        BS3_NaiveMCTSFixed, DownsamplingUCT, InformedNaiveMCTS, MLPSMCTS, MLPSMCTSFixed, NaiveMCTS,
+        BS3_NaiveMCTSFixed, DownsamplingUCT, InformedNaiveMCTS, MLPSMCTSFixed, NaiveMCTS,
         TwoPhaseNaiveMCTS, TwoPhaseNaiveMCTSPerNode, UCTFirstPlayUrgency, UCTFixed, UCTUnitActions,
-        UCTUnitActionsFixed, UCT,
+        UCTUnitActionsFixed, MLPSMCTS, UCT,
     };
     use crate::ai::minimax::{IDRTMinimax, IDRTMinimaxRandomized, RTMinimax, ABCD, IDABCD};
     use crate::ai::montecarlo::lsi::LSI;
@@ -468,21 +468,21 @@ pub fn make_ai_with_utt(name: &str, seed: i64, utt: &UnitTypeTable) -> Result<Bo
         "UCTFixed" | "ai.fixed.mcts.UCTFixed" => {
             Ok(Box::new(UCTFixed::java_default_with_seed(seed)))
         }
-        "UCTUnitActionsFixed" | "ai.fixed.mcts.UCTUnitActionsFixed" => Ok(Box::new(
-            UCTUnitActionsFixed::java_default_with_seed(seed),
-        )),
-        "BS1_NaiveMCTSFixed" | "ai.fixed.mcts.BS1_NaiveMCTSFixed" => Ok(Box::new(
-            BS1_NaiveMCTSFixed::java_default_with_seed(seed),
-        )),
-        "BS2_NaiveMCTSFixed" | "ai.fixed.mcts.BS2_NaiveMCTSFixed" => Ok(Box::new(
-            BS2_NaiveMCTSFixed::java_default_with_seed(seed),
-        )),
-        "BS3_NaiveMCTSFixed" | "ai.fixed.mcts.BS3_NaiveMCTSFixed" => Ok(Box::new(
-            BS3_NaiveMCTSFixed::java_default_with_seed(seed),
-        )),
-        "MLPSMCTSFixed" | "ai.fixed.mcts.MLPSMCTSFixed" => Ok(Box::new(
-            MLPSMCTSFixed::java_default_with_seed(seed),
-        )),
+        "UCTUnitActionsFixed" | "ai.fixed.mcts.UCTUnitActionsFixed" => {
+            Ok(Box::new(UCTUnitActionsFixed::java_default_with_seed(seed)))
+        }
+        "BS1_NaiveMCTSFixed" | "ai.fixed.mcts.BS1_NaiveMCTSFixed" => {
+            Ok(Box::new(BS1_NaiveMCTSFixed::java_default_with_seed(seed)))
+        }
+        "BS2_NaiveMCTSFixed" | "ai.fixed.mcts.BS2_NaiveMCTSFixed" => {
+            Ok(Box::new(BS2_NaiveMCTSFixed::java_default_with_seed(seed)))
+        }
+        "BS3_NaiveMCTSFixed" | "ai.fixed.mcts.BS3_NaiveMCTSFixed" => {
+            Ok(Box::new(BS3_NaiveMCTSFixed::java_default_with_seed(seed)))
+        }
+        "MLPSMCTSFixed" | "ai.fixed.mcts.MLPSMCTSFixed" => {
+            Ok(Box::new(MLPSMCTSFixed::java_default_with_seed(seed)))
+        }
         "AHTNAI" | "ai.ahtn.AHTNAI" => Ok(Box::new(AHTNAI::new(utt.clone())?)),
         "AHTNAIFixed" | "ai.fixed.ahtn.AHTNAIFixed" => {
             Ok(Box::new(AHTNAIFixed::new(utt.clone())?))
