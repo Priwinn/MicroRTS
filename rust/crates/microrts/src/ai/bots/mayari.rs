@@ -79,10 +79,21 @@ pub struct Mayari {
     heavy_type: UnitTypeId,
     ranged_type: UnitTypeId,
     light_type: Option<UnitTypeId>,
+    /// `true` for `MayariFixed`: corrected move validation, build-direction
+    /// occupancy check, over-power threshold and planned attack damage.
+    fixed: bool,
 }
 
 impl Mayari {
     pub fn new(utt: UnitTypeTable) -> Self {
+        Self::with_fixed(utt, false)
+    }
+
+    pub fn new_fixed(utt: UnitTypeTable) -> Self {
+        Self::with_fixed(utt, true)
+    }
+
+    fn with_fixed(utt: UnitTypeTable, fixed: bool) -> Self {
         let worker_type = utt.index_of_name("Worker").unwrap_or(0);
         let base_type = utt.index_of_name("Base").unwrap_or(0);
         let barracks_type = utt.index_of_name("Barracks").unwrap_or(0);
@@ -99,6 +110,7 @@ impl Mayari {
             heavy_type,
             ranged_type,
             light_type,
+            fixed,
         }
     }
 
@@ -114,6 +126,7 @@ impl Mayari {
             heavy_type: self.heavy_type,
             ranged_type: self.ranged_type,
             light_type: self.light_type,
+            fixed: self.fixed,
             player,
             enemy_player: if player == 0 { 1 } else { 0 },
             player_resources: 0,
@@ -181,7 +194,7 @@ impl AI for Mayari {
     fn clone_box(&self) -> Box<dyn AI> {
         // Java's clone() returns `new mayari(_utt)`: no harvester memory and a
         // fresh A* instance.
-        Box::new(Mayari::new(self.utt.clone()))
+        Box::new(Mayari::with_fixed(self.utt.clone(), self.fixed))
     }
 
     fn name(&self) -> &'static str {
@@ -204,6 +217,7 @@ struct Turn<'a> {
     heavy_type: UnitTypeId,
     ranged_type: UnitTypeId,
     light_type: Option<UnitTypeId>,
+    fixed: bool,
     player: i32,
     enemy_player: i32,
     player_resources: i32,
@@ -253,6 +267,58 @@ struct Turn<'a> {
     enemy_positions: Vec<Pos>,
     enemy_base_positions: Vec<Pos>,
     resource_positions: Vec<Pos>,
+}
+
+/// Corrected `mayari` variant (`MayariFixed`).
+///
+/// Corrected clear bugs:
+///
+/// - `tryMoveAway` validates the move for the unit that moves (`a`), not the
+///   pursuer (`b`);
+/// - `bestBuildWorkerDir` checks the candidate cell once instead of applying
+///   the direction a second time;
+/// - `overPowering` uses the intended `power > 1.2 * enemyPower` threshold
+///   instead of truncating `1.2` to `1` before multiplying;
+/// - planned attacks book their max damage (like attacks already in flight)
+///   instead of the attacker's max hit points.
+///
+/// Strategy quirks (first-maximum ties, the `soonInAttackRange` distance
+/// convention, duplicate build candidates and the fixed-seed shuffle fallback)
+/// are retained.
+pub struct MayariFixed {
+    inner: Mayari,
+}
+
+impl MayariFixed {
+    pub fn new(utt: UnitTypeTable) -> Self {
+        Self {
+            inner: Mayari::new_fixed(utt),
+        }
+    }
+}
+
+impl AI for MayariFixed {
+    fn reset(&mut self) {
+        self.inner.reset();
+    }
+
+    fn get_action(&mut self, player: i32, gs: &GameState) -> Result<PlayerAction> {
+        self.inner.get_action(player, gs)
+    }
+
+    fn clone_box(&self) -> Box<dyn AI> {
+        Box::new(Self {
+            inner: Mayari::with_fixed(self.inner.utt.clone(), true),
+        })
+    }
+
+    fn name(&self) -> &'static str {
+        "MayariFixed"
+    }
+
+    fn get_parameters(&self) -> Vec<ParameterSpecification> {
+        self.inner.get_parameters()
+    }
 }
 
 impl Turn<'_> {
@@ -774,8 +840,14 @@ impl Turn<'_> {
                 continue;
             }
             let action = UnitAction::with_parameter(TYPE_MOVE, direction);
-            // Java quirk: validates the move for `b`, not `a`.
-            if self.allowed(b, &action) {
+            // Java quirk: validates the move for `b`, not `a`. The fixed
+            // variant validates the unit that actually moves.
+            let valid = if self.fixed {
+                self.allowed(a, &action)
+            } else {
+                self.allowed(b, &action)
+            };
+            if valid {
                 self.pa.add_unit_action(a.clone(), action);
                 self.lock_pos(new_pos.x, new_pos.y, NO_DIRECTION);
                 return true;
@@ -878,8 +950,14 @@ impl Turn<'_> {
             return false;
         }
         self.pa.add_unit_action(attacker.clone(), action);
-        // Java adds max *hit points*, not max damage, for newly planned attacks.
-        let damage = self.max_hit_points(attacker);
+        // Java adds max *hit points*, not max damage, for newly planned
+        // attacks. The fixed variant uses the same max-damage estimate as
+        // `init` does for attacks already in flight.
+        let damage = if self.fixed {
+            self.max_damage(attacker)
+        } else {
+            self.max_hit_points(attacker)
+        };
         *self.new_dmgs.entry(enemy.slot).or_insert(0) += damage;
         true
     }
@@ -1062,9 +1140,15 @@ impl Turn<'_> {
         for unit in &self.enemies_combat {
             enemy_power += self.max_damage(unit);
         }
-        // Java: `(power - (int) 1.2*ePower) > 0`, i.e. the cast applies to 1.2.
-        let factor = 1.2_f64 as i32;
-        power - factor * enemy_power > 0
+        if self.fixed {
+            // Intended threshold: `power > 1.2 * enemyPower`.
+            (power as f64) - 1.2 * (enemy_power as f64) > 0.0
+        } else {
+            // Java: `(power - (int) 1.2*ePower) > 0`, i.e. the cast applies to
+            // 1.2, reducing the threshold to `power > enemyPower`.
+            let factor = 1.2_f64 as i32;
+            power - factor * enemy_power > 0
+        }
     }
 
     fn combat_score(&self, unit: &Unit, enemy: &Unit) -> i32 {
@@ -1437,9 +1521,17 @@ impl Turn<'_> {
             {
                 continue;
             }
-            // Java quirk: applies `direction` a second time.
-            if !self.pos_free(neighbour.x, neighbour.y, direction) {
-                continue;
+            if self.fixed {
+                // The candidate cell was already checked above; only its
+                // reservation state remains.
+                if !self.pos_free(neighbour.x, neighbour.y, NO_DIRECTION) {
+                    continue;
+                }
+            } else {
+                // Java quirk: applies `direction` a second time.
+                if !self.pos_free(neighbour.x, neighbour.y, direction) {
+                    continue;
+                }
             }
             let Some(enemy) = self.closest(self.to_pos(base), &self.enemies) else {
                 continue;
@@ -1841,5 +1933,156 @@ impl Turn<'_> {
             }
             counter += 1;
         }
+    }
+}
+
+#[cfg(test)]
+mod fixed_tests {
+    use super::*;
+    use crate::pgs::PhysicalGameState;
+    use crate::units::Player;
+
+    fn table() -> UnitTypeTable {
+        UnitTypeTable::new(1, 1)
+    }
+
+    fn state_with(pgs: PhysicalGameState, utt: &UnitTypeTable) -> GameState {
+        GameState::new(pgs, utt.clone())
+    }
+
+    #[test]
+    fn fixed_try_move_away_validates_the_moving_unit() {
+        let utt = table();
+        let worker = utt.index_of_name("Worker").unwrap();
+        let mut pgs = PhysicalGameState::new(8, 8);
+        pgs.add_player(Player::new(0, 0)).unwrap();
+        pgs.add_player(Player::new(1, 0)).unwrap();
+        pgs.set_terrain(1, 0, TERRAIN_WALL);
+        pgs.set_terrain(1, 2, TERRAIN_WALL);
+        let a = Unit::new(0, worker, 1, 1, 1, 0);
+        let b = Unit::new(1, worker, 1, 2, 1, 0);
+        pgs.add_unit(a.clone()).unwrap();
+        pgs.add_unit(b.clone()).unwrap();
+        let gs = state_with(pgs, &utt);
+        let a = gs.get_units().iter().find(|u| u.id == a.id).unwrap().clone();
+        let b = gs.get_units().iter().find(|u| u.id == b.id).unwrap().clone();
+
+        let run = |fixed: bool| {
+            let mut ai = Mayari::with_fixed(utt.clone(), fixed);
+            let mut turn = ai.start_turn(0, &gs);
+            turn.init();
+            let moved = turn.try_move_away(&a, &b);
+            let action = turn.pa.get_action(&a).cloned();
+            (moved, action)
+        };
+
+        let (faithful_moved, _) = run(false);
+        assert!(
+            !faithful_moved,
+            "Java validates LEFT for the pursuer at (2,1), where (1,1) is occupied"
+        );
+        let (fixed_moved, fixed_action) = run(true);
+        assert!(fixed_moved);
+        let fixed_action = fixed_action.expect("fixed variant moves");
+        assert_eq!(fixed_action.action_type, TYPE_MOVE);
+        assert_eq!(fixed_action.parameter, DIRECTION_LEFT);
+    }
+
+    #[test]
+    fn fixed_best_build_worker_dir_checks_the_candidate_cell_once() {
+        let utt = table();
+        let base = utt.index_of_name("Base").unwrap();
+        let resource = utt.index_of_name("Resource").unwrap();
+        let mut pgs = PhysicalGameState::new(8, 8);
+        pgs.add_player(Player::new(0, 0)).unwrap();
+        pgs.add_player(Player::new(1, 0)).unwrap();
+        pgs.set_terrain(3, 1, TERRAIN_WALL);
+        pgs.add_unit(Unit::new(0, base, 10, 3, 3, 0)).unwrap();
+        pgs.add_unit(Unit::new(-1, resource, 1, 3, 0, 20))
+            .unwrap();
+        pgs.add_unit(Unit::new(1, base, 10, 7, 7, 0)).unwrap();
+        let gs = state_with(pgs, &utt);
+        let base = gs
+            .get_units()
+            .iter()
+            .find(|u| u.player == 0 && u.type_id == base)
+            .unwrap()
+            .clone();
+
+        let run = |fixed: bool| {
+            let mut ai = Mayari::with_fixed(utt.clone(), fixed);
+            let mut turn = ai.start_turn(0, &gs);
+            turn.init();
+            turn.best_build_worker_dir(&base)
+        };
+
+        assert_ne!(
+            run(false),
+            DIRECTION_UP,
+            "Java checks the cell two steps up, which is a wall"
+        );
+        assert_eq!(
+            run(true),
+            DIRECTION_UP,
+            "the candidate cell one step up is free"
+        );
+    }
+
+    #[test]
+    fn fixed_over_powering_uses_the_12x_threshold() {
+        let utt = table();
+        let heavy = utt.index_of_name("Heavy").unwrap();
+        let light = utt.index_of_name("Light").unwrap();
+        let ranged = utt.index_of_name("Ranged").unwrap();
+        let mut pgs = PhysicalGameState::new(8, 8);
+        pgs.add_player(Player::new(0, 0)).unwrap();
+        pgs.add_player(Player::new(1, 0)).unwrap();
+        pgs.add_unit(Unit::new(0, heavy, 4, 1, 1, 0)).unwrap();
+        pgs.add_unit(Unit::new(0, light, 4, 2, 1, 0)).unwrap();
+        pgs.add_unit(Unit::new(1, heavy, 4, 6, 6, 0)).unwrap();
+        pgs.add_unit(Unit::new(1, ranged, 1, 7, 6, 0)).unwrap();
+        let gs = state_with(pgs, &utt);
+
+        let run = |fixed: bool| {
+            let mut ai = Mayari::with_fixed(utt.clone(), fixed);
+            let mut turn = ai.start_turn(0, &gs);
+            turn.init();
+            turn.over_powering()
+        };
+
+        assert!(run(false), "Java compares 6 > 5");
+        assert!(!run(true), "6 is not greater than 1.2 * 5");
+    }
+
+    #[test]
+    fn fixed_planned_attack_books_max_damage() {
+        let utt = table();
+        let light = utt.index_of_name("Light").unwrap();
+        let worker = utt.index_of_name("Worker").unwrap();
+        let mut pgs = PhysicalGameState::new(8, 8);
+        pgs.add_player(Player::new(0, 0)).unwrap();
+        pgs.add_player(Player::new(1, 0)).unwrap();
+        pgs.add_unit(Unit::new(0, light, 4, 3, 3, 0)).unwrap();
+        let enemy = Unit::new(1, worker, 1, 4, 3, 0);
+        pgs.add_unit(enemy.clone()).unwrap();
+        let gs = state_with(pgs, &utt);
+        let attacker = gs
+            .get_units()
+            .iter()
+            .find(|u| u.player == 0)
+            .unwrap()
+            .clone();
+        let enemy = gs.get_units().iter().find(|u| u.id == enemy.id).unwrap().clone();
+
+        let run = |fixed: bool| {
+            let mut ai = Mayari::with_fixed(utt.clone(), fixed);
+            let mut turn = ai.start_turn(0, &gs);
+            turn.init();
+            assert!(turn.attack_now(&attacker, &enemy));
+            *turn.new_dmgs.get(&enemy.slot).unwrap()
+        };
+
+        assert_eq!(run(false), 4, "Java books the attacker's max hit points");
+        assert_eq!(run(true), 2, "fixed books the attacker's max damage");
     }
 }

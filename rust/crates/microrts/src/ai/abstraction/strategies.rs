@@ -101,6 +101,113 @@ defense_wrapper!(LightDefense, DefenseKind::Light, "LightDefense");
 defense_wrapper!(HeavyDefense, DefenseKind::Heavy, "HeavyDefense");
 defense_wrapper!(RangedDefense, DefenseKind::Ranged, "RangedDefense");
 
+/// `*Fixed` rush wrappers. The only behavioral change is the corrected
+/// building-position search (pending move/produce reservations count, and a
+/// failed search no longer queues a Build at `(-1, 0)`).
+macro_rules! fixed_rush_wrapper {
+    ($name:ident, $kind:expr, $label:expr) => {
+        pub struct $name {
+            base: RushBase,
+        }
+
+        impl $name {
+            pub fn new(utt: UnitTypeTable) -> Self {
+                Self {
+                    base: RushBase::new_fixed(utt, $kind),
+                }
+            }
+        }
+
+        impl AI for $name {
+            fn reset(&mut self) {
+                self.base.reset();
+            }
+            fn reset_with_utt(&mut self, utt: &UnitTypeTable) {
+                self.base.reset_with_utt(utt);
+            }
+            fn get_action(&mut self, player: i32, gs: &GameState) -> Result<PlayerAction> {
+                self.base.get_action(player, gs, false)
+            }
+            fn clone_box(&self) -> Box<dyn AI> {
+                Box::new(Self {
+                    base: self.base.clone_base(),
+                })
+            }
+            fn name(&self) -> &'static str {
+                $label
+            }
+            fn get_parameters(&self) -> Vec<ParameterSpecification> {
+                self.base.get_parameters()
+            }
+        }
+    };
+}
+
+/// `*Fixed` defense wrappers (same corrected building-position search).
+macro_rules! fixed_defense_wrapper {
+    ($name:ident, $kind:expr, $label:expr) => {
+        pub struct $name {
+            base: DefenseBase,
+        }
+
+        impl $name {
+            pub fn new(utt: UnitTypeTable) -> Self {
+                Self {
+                    base: DefenseBase::new_fixed(utt, $kind),
+                }
+            }
+        }
+
+        impl AI for $name {
+            fn reset(&mut self) {
+                self.base.reset();
+            }
+            fn reset_with_utt(&mut self, utt: &UnitTypeTable) {
+                self.base.reset_with_utt(utt);
+            }
+            fn get_action(&mut self, player: i32, gs: &GameState) -> Result<PlayerAction> {
+                self.base.get_action(player, gs)
+            }
+            fn clone_box(&self) -> Box<dyn AI> {
+                Box::new(Self {
+                    base: self.base.clone_base(),
+                })
+            }
+            fn name(&self) -> &'static str {
+                $label
+            }
+            fn get_parameters(&self) -> Vec<ParameterSpecification> {
+                self.base.get_parameters()
+            }
+        }
+    };
+}
+
+fixed_rush_wrapper!(WorkerRushFixed, RushKind::Worker, "WorkerRushFixed");
+fixed_rush_wrapper!(LightRushFixed, RushKind::Light, "LightRushFixed");
+fixed_rush_wrapper!(HeavyRushFixed, RushKind::Heavy, "HeavyRushFixed");
+fixed_rush_wrapper!(RangedRushFixed, RushKind::Ranged, "RangedRushFixed");
+fixed_defense_wrapper!(
+    WorkerDefenseFixed,
+    DefenseKind::Worker,
+    "WorkerDefenseFixed"
+);
+fixed_defense_wrapper!(
+    LightDefenseFixed,
+    DefenseKind::Light,
+    "LightDefenseFixed"
+);
+fixed_defense_wrapper!(
+    HeavyDefenseFixed,
+    DefenseKind::Heavy,
+    "HeavyDefenseFixed"
+);
+fixed_defense_wrapper!(
+    RangedDefenseFixed,
+    DefenseKind::Ranged,
+    "RangedDefenseFixed"
+);
+
 #[derive(Clone, Copy, Debug)]
 enum EconomyKind {
     EconomyRush,

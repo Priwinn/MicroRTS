@@ -50,7 +50,7 @@ use crate::action::{
 use crate::ai::abstraction::{
     is_action_allowed_with, shared_path_finder, AbstractAction, SharedPathFinder, UnitMemory,
 };
-use crate::ai::AI;
+use crate::ai::{ParameterSpecification, AI};
 use crate::error::Result;
 use crate::pathfinding::AStarPathFinder;
 use crate::pgs::{PhysicalGameState, TERRAIN_WALL};
@@ -88,6 +88,10 @@ enum CoacAction {
         target: Option<UnitMemory>,
         base: Option<UnitMemory>,
         pf: SharedPathFinder,
+        /// `true` for `CoacAIFixed`: a carrier also completes when its base
+        /// dies. Java only checks the resource target, so the worker keeps
+        /// walking to a dead base forever.
+        fixed: bool,
     },
     /// `ai.coac.CoacAttack`
     CoacAttack {
@@ -105,13 +109,27 @@ impl CoacAction {
             CoacAction::Standard(action) => action.completed(gs),
             CoacAction::TrainDirection { completed, .. } => *completed,
             CoacAction::BuildModified { x, y, .. } => gs.pgs().get_unit_at(*x, *y).is_some(),
-            CoacAction::HarvestReturn { unit, target, .. } => {
+            CoacAction::HarvestReturn {
+                unit,
+                target,
+                base,
+                fixed,
+                ..
+            } => {
                 let resources = gs
                     .pgs()
                     .get_unit_by_slot(*unit)
                     .map(|u| u.resources)
                     .unwrap_or(0);
-                target.as_ref().is_none_or(|t| !t.is_alive(gs)) && resources == 0
+                if resources == 0 {
+                    target.as_ref().is_none_or(|t| !t.is_alive(gs))
+                } else if *fixed {
+                    base.as_ref().is_none_or(|b| !b.is_alive(gs))
+                } else {
+                    // Java's `HarvestReturn.completed` only checks the target,
+                    // so a carrier is never considered complete.
+                    false
+                }
             }
             CoacAction::CoacAttack { target, .. } => !target.is_alive(gs),
             CoacAction::TrueIdle => false,
@@ -189,6 +207,7 @@ impl CoacAction {
                 target,
                 base,
                 pf,
+                ..
             } => {
                 let unit = gs.pgs().get_unit_by_slot(*unit)?.clone();
                 if unit.resources == 0 {
@@ -332,14 +351,23 @@ pub struct CoacAI {
     scratch_in_range: Vec<u64>,
     scratch_attackable: Vec<u64>,
     scratch_my_units: Vec<u64>,
+
+    /// `true` for `CoacAIFixed`: corrected building positions and
+    /// `HarvestReturn` completion. Strategy quirks are shared with the faithful
+    /// port.
+    fixed: bool,
 }
 
 impl CoacAI {
     pub fn new(utt: &UnitTypeTable) -> Self {
-        Self::with_path_finder(utt, shared_path_finder(AStarPathFinder::default()))
+        Self::with_path_finder(utt, shared_path_finder(AStarPathFinder::default()), false)
     }
 
-    fn with_path_finder(utt: &UnitTypeTable, pf: SharedPathFinder) -> Self {
+    pub fn new_fixed(utt: &UnitTypeTable) -> Self {
+        Self::with_path_finder(utt, shared_path_finder(AStarPathFinder::default()), true)
+    }
+
+    fn with_path_finder(utt: &UnitTypeTable, pf: SharedPathFinder, fixed: bool) -> Self {
         let mut ai = CoacAI {
             utt: utt.clone(),
             worker_type: 0,
@@ -377,6 +405,7 @@ impl CoacAI {
             scratch_in_range: Vec::new(),
             scratch_attackable: Vec::new(),
             scratch_my_units: Vec::new(),
+            fixed,
         };
         ai.resolve_unit_types();
         ai
@@ -388,6 +417,10 @@ impl CoacAI {
         self.barracks_type = self.utt.index_of_name("Barracks").unwrap_or(0);
         self.ranged_type = self.utt.index_of_name("Ranged").unwrap_or(0);
         self.heavy_type = self.utt.index_of_name("Heavy").unwrap_or(0);
+    }
+
+    fn clone_coac(&self) -> Self {
+        CoacAI::with_path_finder(&self.utt, Rc::clone(&self.pf), self.fixed)
     }
 
     fn put_action(&mut self, unit_id: u64, action: CoacAction) {
@@ -936,6 +969,7 @@ impl CoacAI {
                             target: closest_resource.map(UnitMemory::new),
                             base: Some(UnitMemory::new(base)),
                             pf: Rc::clone(&self.pf),
+                            fixed: self.fixed,
                         },
                     );
                 }
@@ -1008,7 +1042,15 @@ impl CoacAI {
                     if self.is_there_resource_adjacent(gs.pgs(), pos.x, pos.y, 1) {
                         continue;
                     }
-                    if gs.pgs().get_unit_at(pos.x, pos.y).is_some() {
+                    if self.fixed {
+                        // Java only checks for a unit (and never terrain), and
+                        // it cannot see pending move/produce destinations.
+                        // `GameState::free` covers terrain, current occupants
+                        // and in-flight reservations.
+                        if !gs.free(pos.x, pos.y) {
+                            continue;
+                        }
+                    } else if gs.pgs().get_unit_at(pos.x, pos.y).is_some() {
                         continue;
                     }
                     let Some(enemy) = enemy else {
@@ -1404,7 +1446,7 @@ impl AI for CoacAI {
     }
 
     fn clone_box(&self) -> Box<dyn AI> {
-        Box::new(CoacAI::with_path_finder(&self.utt, Rc::clone(&self.pf)))
+        Box::new(self.clone_coac())
     }
 
     fn name(&self) -> &'static str {
@@ -1506,6 +1548,58 @@ fn harvest_or_return_direction(unit: &Unit, target: &Unit) -> Option<i32> {
     }
 }
 
+/// Corrected Coac variant (`CoacAIFixed`).
+///
+/// Only clear bugs are corrected:
+///
+/// - barracks build positions respect terrain and pending move/produce
+///   reservations (`GameState::free`), instead of only current unit positions;
+/// - a harvesting worker whose assigned base dies completes its
+///   `HarvestReturn` instead of walking to the stale coordinates forever.
+///
+/// Strategy quirks (`isBaseSeparated`'s `pos`/`p` mix-up, the discarded
+/// `moveAwayFrom`, `TrainDirection` completion after an illegal direction, and
+/// the `<= 8` double-train booking) are retained, matching the faithful port.
+pub struct CoacAIFixed {
+    inner: CoacAI,
+}
+
+impl CoacAIFixed {
+    pub fn new(utt: &UnitTypeTable) -> Self {
+        Self {
+            inner: CoacAI::new_fixed(utt),
+        }
+    }
+}
+
+impl AI for CoacAIFixed {
+    fn reset(&mut self) {
+        self.inner.reset();
+    }
+
+    fn reset_with_utt(&mut self, utt: &UnitTypeTable) {
+        self.inner.reset_with_utt(utt);
+    }
+
+    fn get_action(&mut self, player: i32, gs: &GameState) -> Result<PlayerAction> {
+        self.inner.get_action(player, gs)
+    }
+
+    fn clone_box(&self) -> Box<dyn AI> {
+        Box::new(Self {
+            inner: self.inner.clone_coac(),
+        })
+    }
+
+    fn name(&self) -> &'static str {
+        "CoacAIFixed"
+    }
+
+    fn get_parameters(&self) -> Vec<ParameterSpecification> {
+        self.inner.get_parameters()
+    }
+}
+
 /// Java `String.hashCode` of `PhysicalGameState.toString()`.
 fn java_pgs_hash(gs: &GameState) -> i32 {
     let pgs = gs.pgs();
@@ -1525,4 +1619,66 @@ fn java_pgs_hash(gs: &GameState) -> i32 {
         hash = hash.wrapping_mul(31).wrapping_add(character as i32);
     }
     hash
+}
+
+#[cfg(test)]
+mod fixed_tests {
+    use super::*;
+    use crate::units::Player;
+
+    #[test]
+    fn fixed_harvest_return_completes_when_the_base_dies() {
+        let utt = UnitTypeTable::new(1, 1);
+        let worker = utt.index_of_name("Worker").unwrap();
+        let resource = utt.index_of_name("Resource").unwrap();
+        let base = utt.index_of_name("Base").unwrap();
+        let mut pgs = PhysicalGameState::new(8, 8);
+        pgs.add_player(Player::new(0, 0)).unwrap();
+        pgs.add_player(Player::new(1, 0)).unwrap();
+        let harvester = Unit::new(0, worker, 1, 1, 1, 1);
+        pgs.add_unit(harvester.clone()).unwrap();
+        let resource_unit = Unit::new(-1, resource, 1, 0, 0, 20);
+        pgs.add_unit(resource_unit.clone()).unwrap();
+        let base_unit = Unit::new(0, base, 10, 2, 2, 0);
+        pgs.add_unit(base_unit.clone()).unwrap();
+
+        let mut gs = GameState::new(pgs, utt);
+        let harvester = gs
+            .get_units()
+            .iter()
+            .find(|u| u.id == harvester.id)
+            .unwrap()
+            .clone();
+        let resource_unit = gs
+            .get_units()
+            .iter()
+            .find(|u| u.id == resource_unit.id)
+            .unwrap()
+            .clone();
+        let base_unit = gs
+            .get_units()
+            .iter()
+            .find(|u| u.id == base_unit.id)
+            .unwrap()
+            .clone();
+
+        // The base dies while the worker is carrying resources.
+        gs.pgs_mut().remove_unit(base_unit.slot);
+
+        let action = |fixed| CoacAction::HarvestReturn {
+            unit: harvester.slot,
+            target: Some(UnitMemory::new(&resource_unit)),
+            base: Some(UnitMemory::new(&base_unit)),
+            pf: shared_path_finder(AStarPathFinder::default()),
+            fixed,
+        };
+        assert!(
+            !action(false).completed(&gs),
+            "Java keeps returning to the stale base coordinates"
+        );
+        assert!(
+            action(true).completed(&gs),
+            "the fixed variant abandons a dead base"
+        );
+    }
 }

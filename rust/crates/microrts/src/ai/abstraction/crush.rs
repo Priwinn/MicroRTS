@@ -34,6 +34,9 @@ pub struct CRangedTacticAction {
     pub enemy_base: Option<UnitMemory>,
     pub player: i32,
     pub pf: SharedPathFinder,
+    /// `true` for `CRush_V2Fixed`: neutral (`player == -1`) units are not
+    /// counted as enemies.
+    pub fixed: bool,
 }
 
 struct RushTypes {
@@ -251,6 +254,11 @@ impl CRangedTacticAction {
             cutoff_time = 15000;
         }
         for u2 in &pgs.units {
+            // Java uses `player != p.getID()`, which also counts neutral units.
+            // The fixed variant requires a real opponent.
+            if self.fixed && u2.player < 0 {
+                continue;
+            }
             if u2.player != self.player && u2.type_id == types.base {
                 n_enemy_bases += 1;
             }
@@ -522,7 +530,7 @@ fn unit_cost(gs: &GameState, type_id: UnitTypeId) -> i32 {
 }
 
 /// Closest enemy to `unit` using Java's Manhattan-distance loop.
-fn closest_enemy(gs: &GameState, unit: &Unit, player: i32) -> Option<Unit> {
+fn nearest_enemy(gs: &GameState, unit: &Unit, player: i32) -> Option<Unit> {
     let mut closest = None;
     let mut closest_distance = 0;
     for u2 in &gs.pgs().units {
@@ -552,10 +560,20 @@ pub struct CRush_V1 {
     light_type: UnitTypeId,
     building_racks: bool,
     resources_used: i32,
+    /// `true` for `CRush_V1Fixed`.
+    fixed: bool,
 }
 
 impl CRush_V1 {
     pub fn new(utt: UnitTypeTable) -> Self {
+        Self::with_fixed(utt, false)
+    }
+
+    pub fn new_fixed(utt: UnitTypeTable) -> Self {
+        Self::with_fixed(utt, true)
+    }
+
+    fn with_fixed(utt: UnitTypeTable, fixed: bool) -> Self {
         let worker_type = utt.index_of_name("Worker").unwrap_or(0);
         let base_type = utt.index_of_name("Base").unwrap_or(0);
         let barracks_type = utt.index_of_name("Barracks").unwrap_or(0);
@@ -573,6 +591,7 @@ impl CRush_V1 {
             light_type,
             building_racks: false,
             resources_used: 0,
+            fixed,
         }
     }
 
@@ -620,7 +639,7 @@ impl CRush_V1 {
     }
 
     fn melee_unit_behavior(&mut self, unit: &Unit, player: i32, gs: &GameState) {
-        if let Some(enemy) = closest_enemy(gs, unit, player) {
+        if let Some(enemy) = nearest_enemy(gs, unit, player) {
             self.layer.attack(unit, enemy.slot);
         }
     }
@@ -628,23 +647,38 @@ impl CRush_V1 {
     fn ranged_unit_behavior(&mut self, unit: &Unit, player: i32, gs: &GameState) {
         let mut closest_enemy = None;
         let mut closest_racks = None;
-        // Java shares one `closestDistance` between the enemy and barracks
-        // scans, so a barracks only wins if it is closer than the current
-        // closest enemy (and vice versa).
-        let mut closest_distance = 0;
-        for u2 in &gs.pgs().units {
-            if u2.player >= 0 && u2.player != player {
-                let d = (u2.x - unit.x).abs() + (u2.y - unit.y).abs();
-                if closest_enemy.is_none() || d < closest_distance {
-                    closest_enemy = Some(u2.clone());
-                    closest_distance = d;
+        if self.fixed {
+            // Corrected scans: each role keeps its own nearest distance.
+            closest_enemy = nearest_enemy(gs, unit, player);
+            let mut racks_distance = 0;
+            for u2 in &gs.pgs().units {
+                if u2.type_id == self.barracks_type && u2.player == player {
+                    let d = (u2.x - unit.x).abs() + (u2.y - unit.y).abs();
+                    if closest_racks.is_none() || d < racks_distance {
+                        closest_racks = Some(u2.clone());
+                        racks_distance = d;
+                    }
                 }
             }
-            if u2.type_id == self.barracks_type && u2.player == player {
-                let d = (u2.x - unit.x).abs() + (u2.y - unit.y).abs();
-                if closest_racks.is_none() || d < closest_distance {
-                    closest_racks = Some(u2.clone());
-                    closest_distance = d;
+        } else {
+            // Java shares one `closestDistance` between the enemy and barracks
+            // scans, so a barracks only wins if it is closer than the current
+            // closest enemy (and vice versa).
+            let mut closest_distance = 0;
+            for u2 in &gs.pgs().units {
+                if u2.player >= 0 && u2.player != player {
+                    let d = (u2.x - unit.x).abs() + (u2.y - unit.y).abs();
+                    if closest_enemy.is_none() || d < closest_distance {
+                        closest_enemy = Some(u2.clone());
+                        closest_distance = d;
+                    }
+                }
+                if u2.type_id == self.barracks_type && u2.player == player {
+                    let d = (u2.x - unit.x).abs() + (u2.y - unit.y).abs();
+                    if closest_racks.is_none() || d < closest_distance {
+                        closest_racks = Some(u2.clone());
+                        closest_distance = d;
+                    }
                 }
             }
         }
@@ -732,14 +766,25 @@ impl CRush_V1 {
         if nbases == 0 && !free_workers.is_empty() {
             if player_resources(gs, player) >= unit_cost(gs, self.base_type) {
                 let unit = free_workers.remove(0);
-                self.layer.java_build_if_not_already_building(
-                    &unit,
-                    self.base_type,
-                    unit.x,
-                    unit.y,
-                    &mut reserved_positions,
-                    gs.pgs(),
-                );
+                if self.fixed {
+                    self.layer.build_if_not_already_building_fixed(
+                        &unit,
+                        self.base_type,
+                        unit.x,
+                        unit.y,
+                        &mut reserved_positions,
+                        gs,
+                    );
+                } else {
+                    self.layer.java_build_if_not_already_building(
+                        &unit,
+                        self.base_type,
+                        unit.x,
+                        unit.y,
+                        &mut reserved_positions,
+                        gs.pgs(),
+                    );
+                }
             }
         }
         if nbarracks == 0
@@ -748,16 +793,30 @@ impl CRush_V1 {
             && player_resources(gs, player) >= unit_cost(gs, self.barracks_type)
         {
             let unit = free_workers.remove(0);
-            self.layer.java_build_if_not_already_building(
-                &unit,
-                self.barracks_type,
-                unit.x,
-                unit.y,
-                &mut reserved_positions,
-                gs.pgs(),
-            );
-            self.resources_used += unit_cost(gs, self.barracks_type);
-            self.building_racks = true;
+            let built = if self.fixed {
+                self.layer.build_if_not_already_building_fixed(
+                    &unit,
+                    self.barracks_type,
+                    unit.x,
+                    unit.y,
+                    &mut reserved_positions,
+                    gs,
+                )
+            } else {
+                self.layer.java_build_if_not_already_building(
+                    &unit,
+                    self.barracks_type,
+                    unit.x,
+                    unit.y,
+                    &mut reserved_positions,
+                    gs.pgs(),
+                );
+                true
+            };
+            if built {
+                self.resources_used += unit_cost(gs, self.barracks_type);
+                self.building_racks = true;
+            }
         } else {
             self.resources_used = unit_cost(gs, self.barracks_type) * nbarracks as i32;
         }
@@ -803,14 +862,25 @@ impl CRush_V1 {
         if nbases == 0 && !free_workers.is_empty() {
             if player_resources(gs, player) >= unit_cost(gs, self.base_type) {
                 let unit = free_workers.remove(0);
-                self.layer.java_build_if_not_already_building(
-                    &unit,
-                    self.base_type,
-                    unit.x,
-                    unit.y,
-                    &mut reserved_positions,
-                    gs.pgs(),
-                );
+                if self.fixed {
+                    self.layer.build_if_not_already_building_fixed(
+                        &unit,
+                        self.base_type,
+                        unit.x,
+                        unit.y,
+                        &mut reserved_positions,
+                        gs,
+                    );
+                } else {
+                    self.layer.java_build_if_not_already_building(
+                        &unit,
+                        self.base_type,
+                        unit.x,
+                        unit.y,
+                        &mut reserved_positions,
+                        gs.pgs(),
+                    );
+                }
             }
         }
 
@@ -898,6 +968,7 @@ impl AI for CRush_V1 {
             light_type: self.light_type,
             building_racks: false,
             resources_used: 0,
+            fixed: self.fixed,
         })
     }
 
@@ -931,10 +1002,20 @@ pub struct CRush_V2 {
     building_racks: bool,
     resources_used: i32,
     is_rush: bool,
+    /// `true` for `CRush_V2Fixed`.
+    fixed: bool,
 }
 
 impl CRush_V2 {
     pub fn new(utt: UnitTypeTable) -> Self {
+        Self::with_fixed(utt, false)
+    }
+
+    pub fn new_fixed(utt: UnitTypeTable) -> Self {
+        Self::with_fixed(utt, true)
+    }
+
+    fn with_fixed(utt: UnitTypeTable, fixed: bool) -> Self {
         let worker_type = utt.index_of_name("Worker").unwrap_or(0);
         let base_type = utt.index_of_name("Base").unwrap_or(0);
         let barracks_type = utt.index_of_name("Barracks").unwrap_or(0);
@@ -953,6 +1034,7 @@ impl CRush_V2 {
             building_racks: false,
             resources_used: 0,
             is_rush: false,
+            fixed,
         }
     }
 
@@ -1022,6 +1104,7 @@ impl CRush_V2 {
                 enemy_base: enemy_base.map(UnitMemory::new),
                 player,
                 pf: self.layer.pf.clone(),
+                fixed: self.fixed,
             }),
         );
     }
@@ -1031,35 +1114,65 @@ impl CRush_V2 {
         let mut closest_racks = None;
         let mut closest_base = None;
         let mut closest_enemy_base = None;
-        // One shared distance across all four scans, exactly as in Java.
-        let mut closest_distance = 0;
-        for u2 in &gs.pgs().units {
-            if u2.player >= 0 && u2.player != player {
+        if self.fixed {
+            // Corrected scans: each role keeps its own nearest distance, and
+            // neutral units never count as enemies.
+            closest_enemy = nearest_enemy(gs, unit, player);
+            let mut racks_distance = 0;
+            let mut base_distance = 0;
+            let mut enemy_base_distance = 0;
+            for u2 in &gs.pgs().units {
                 let d = (u2.x - unit.x).abs() + (u2.y - unit.y).abs();
-                if closest_enemy.is_none() || d < closest_distance {
-                    closest_enemy = Some(u2.clone());
-                    closest_distance = d;
+                if u2.type_id == self.barracks_type && u2.player == player {
+                    if closest_racks.is_none() || d < racks_distance {
+                        closest_racks = Some(u2.clone());
+                        racks_distance = d;
+                    }
+                }
+                if u2.type_id == self.base_type && u2.player == player {
+                    if closest_base.is_none() || d < base_distance {
+                        closest_base = Some(u2.clone());
+                        base_distance = d;
+                    }
+                }
+                if u2.type_id == self.base_type && u2.player >= 0 && u2.player != player {
+                    if closest_enemy_base.is_none() || d < enemy_base_distance {
+                        closest_enemy_base = Some(u2.clone());
+                        enemy_base_distance = d;
+                    }
                 }
             }
-            if u2.type_id == self.barracks_type && u2.player == player {
-                let d = (u2.x - unit.x).abs() + (u2.y - unit.y).abs();
-                if closest_racks.is_none() || d < closest_distance {
-                    closest_racks = Some(u2.clone());
-                    closest_distance = d;
+        } else {
+            // One shared distance across all four scans, exactly as in Java.
+            let mut closest_distance = 0;
+            for u2 in &gs.pgs().units {
+                if u2.player >= 0 && u2.player != player {
+                    let d = (u2.x - unit.x).abs() + (u2.y - unit.y).abs();
+                    if closest_enemy.is_none() || d < closest_distance {
+                        closest_enemy = Some(u2.clone());
+                        closest_distance = d;
+                    }
                 }
-            }
-            if u2.type_id == self.base_type && u2.player == player {
-                let d = (u2.x - unit.x).abs() + (u2.y - unit.y).abs();
-                if closest_base.is_none() || d < closest_distance {
-                    closest_base = Some(u2.clone());
-                    closest_distance = d;
+                if u2.type_id == self.barracks_type && u2.player == player {
+                    let d = (u2.x - unit.x).abs() + (u2.y - unit.y).abs();
+                    if closest_racks.is_none() || d < closest_distance {
+                        closest_racks = Some(u2.clone());
+                        closest_distance = d;
+                    }
                 }
-            }
-            if u2.type_id == self.base_type && u2.player != player {
-                let d = (u2.x - unit.x).abs() + (u2.y - unit.y).abs();
-                if closest_enemy_base.is_none() || d < closest_distance {
-                    closest_enemy_base = Some(u2.clone());
-                    closest_distance = d;
+                if u2.type_id == self.base_type && u2.player == player {
+                    let d = (u2.x - unit.x).abs() + (u2.y - unit.y).abs();
+                    if closest_base.is_none() || d < closest_distance {
+                        closest_base = Some(u2.clone());
+                        closest_distance = d;
+                    }
+                }
+                if u2.type_id == self.base_type && u2.player != player {
+                    let d = (u2.x - unit.x).abs() + (u2.y - unit.y).abs();
+                    if closest_enemy_base.is_none() || d < closest_distance {
+                        closest_enemy_base = Some(u2.clone());
+                        closest_distance = d;
+                    }
                 }
             }
         }
@@ -1083,34 +1196,64 @@ impl CRush_V2 {
         let mut closest_racks = None;
         let mut closest_base = None;
         let mut closest_enemy_base = None;
-        let mut closest_distance = 0;
-        for u2 in &gs.pgs().units {
-            if u2.player >= 0 && u2.player != player {
+        if self.fixed {
+            // Corrected scans: each role keeps its own nearest distance, and
+            // neutral units never count as enemies.
+            closest_enemy = nearest_enemy(gs, unit, player);
+            let mut racks_distance = 0;
+            let mut base_distance = 0;
+            let mut enemy_base_distance = 0;
+            for u2 in &gs.pgs().units {
                 let d = (u2.x - unit.x).abs() + (u2.y - unit.y).abs();
-                if closest_enemy.is_none() || d < closest_distance {
-                    closest_enemy = Some(u2.clone());
-                    closest_distance = d;
+                if u2.type_id == self.base_type && u2.player == player {
+                    if closest_base.is_none() || d < base_distance {
+                        closest_base = Some(u2.clone());
+                        base_distance = d;
+                    }
+                }
+                if u2.type_id == self.barracks_type && u2.player == player {
+                    if closest_racks.is_none() || d < racks_distance {
+                        closest_racks = Some(u2.clone());
+                        racks_distance = d;
+                    }
+                }
+                if u2.type_id == self.base_type && u2.player >= 0 && u2.player != player {
+                    if closest_enemy_base.is_none() || d < enemy_base_distance {
+                        closest_enemy_base = Some(u2.clone());
+                        enemy_base_distance = d;
+                    }
                 }
             }
-            if u2.type_id == self.base_type && u2.player == player {
-                let d = (u2.x - unit.x).abs() + (u2.y - unit.y).abs();
-                if closest_base.is_none() || d < closest_distance {
-                    closest_base = Some(u2.clone());
-                    closest_distance = d;
+        } else {
+            let mut closest_distance = 0;
+            for u2 in &gs.pgs().units {
+                if u2.player >= 0 && u2.player != player {
+                    let d = (u2.x - unit.x).abs() + (u2.y - unit.y).abs();
+                    if closest_enemy.is_none() || d < closest_distance {
+                        closest_enemy = Some(u2.clone());
+                        closest_distance = d;
+                    }
                 }
-            }
-            if u2.type_id == self.barracks_type && u2.player == player {
-                let d = (u2.x - unit.x).abs() + (u2.y - unit.y).abs();
-                if closest_racks.is_none() || d < closest_distance {
-                    closest_racks = Some(u2.clone());
-                    closest_distance = d;
+                if u2.type_id == self.base_type && u2.player == player {
+                    let d = (u2.x - unit.x).abs() + (u2.y - unit.y).abs();
+                    if closest_base.is_none() || d < closest_distance {
+                        closest_base = Some(u2.clone());
+                        closest_distance = d;
+                    }
                 }
-            }
-            if u2.type_id == self.base_type && u2.player != player {
-                let d = (u2.x - unit.x).abs() + (u2.y - unit.y).abs();
-                if closest_enemy_base.is_none() || d < closest_distance {
-                    closest_enemy_base = Some(u2.clone());
-                    closest_distance = d;
+                if u2.type_id == self.barracks_type && u2.player == player {
+                    let d = (u2.x - unit.x).abs() + (u2.y - unit.y).abs();
+                    if closest_racks.is_none() || d < closest_distance {
+                        closest_racks = Some(u2.clone());
+                        closest_distance = d;
+                    }
+                }
+                if u2.type_id == self.base_type && u2.player != player {
+                    let d = (u2.x - unit.x).abs() + (u2.y - unit.y).abs();
+                    if closest_enemy_base.is_none() || d < closest_distance {
+                        closest_enemy_base = Some(u2.clone());
+                        closest_distance = d;
+                    }
                 }
             }
         }
@@ -1158,14 +1301,25 @@ impl CRush_V2 {
         if nbases == 0 && !free_workers.is_empty() {
             if player_resources(gs, player) >= unit_cost(gs, self.base_type) {
                 let unit = free_workers.remove(0);
-                self.layer.java_build_if_not_already_building(
-                    &unit,
-                    self.base_type,
-                    unit.x,
-                    unit.y,
-                    &mut reserved_positions,
-                    gs.pgs(),
-                );
+                if self.fixed {
+                    self.layer.build_if_not_already_building_fixed(
+                        &unit,
+                        self.base_type,
+                        unit.x,
+                        unit.y,
+                        &mut reserved_positions,
+                        gs,
+                    );
+                } else {
+                    self.layer.java_build_if_not_already_building(
+                        &unit,
+                        self.base_type,
+                        unit.x,
+                        unit.y,
+                        &mut reserved_positions,
+                        gs.pgs(),
+                    );
+                }
             }
         }
         if nbarracks == 0
@@ -1174,16 +1328,30 @@ impl CRush_V2 {
             && player_resources(gs, player) >= unit_cost(gs, self.barracks_type)
         {
             let unit = free_workers.remove(0);
-            self.layer.java_build_if_not_already_building(
-                &unit,
-                self.barracks_type,
-                unit.x,
-                unit.y,
-                &mut reserved_positions,
-                gs.pgs(),
-            );
-            self.resources_used += unit_cost(gs, self.barracks_type);
-            self.building_racks = true;
+            let built = if self.fixed {
+                self.layer.build_if_not_already_building_fixed(
+                    &unit,
+                    self.barracks_type,
+                    unit.x,
+                    unit.y,
+                    &mut reserved_positions,
+                    gs,
+                )
+            } else {
+                self.layer.java_build_if_not_already_building(
+                    &unit,
+                    self.barracks_type,
+                    unit.x,
+                    unit.y,
+                    &mut reserved_positions,
+                    gs.pgs(),
+                );
+                true
+            };
+            if built {
+                self.resources_used += unit_cost(gs, self.barracks_type);
+                self.building_racks = true;
+            }
         } else {
             self.resources_used = unit_cost(gs, self.barracks_type) * nbarracks as i32;
         }
@@ -1204,19 +1372,42 @@ impl CRush_V2 {
             let mut closest_resource: Option<Unit> = None;
             let mut closest_enemy_base: Option<Unit> = None;
             let mut closest_distance = 0;
-            for u2 in &gs.pgs().units {
-                if gs.utt().unit_types[u2.type_id].is_resource {
+            if self.fixed {
+                let mut resource_distance = 0;
+                let mut enemy_base_distance = 0;
+                for u2 in &gs.pgs().units {
                     let d = (u2.x - unit.x).abs() + (u2.y - unit.y).abs();
-                    if closest_resource.is_none() || d < closest_distance {
-                        closest_resource = Some(u2.clone());
-                        closest_distance = d;
+                    if gs.utt().unit_types[u2.type_id].is_resource {
+                        if closest_resource.is_none() || d < resource_distance {
+                            closest_resource = Some(u2.clone());
+                            resource_distance = d;
+                        }
+                    }
+                    if u2.type_id == self.base_type
+                        && u2.player >= 0
+                        && u2.player != player
+                    {
+                        if closest_enemy_base.is_none() || d < enemy_base_distance {
+                            closest_enemy_base = Some(u2.clone());
+                            enemy_base_distance = d;
+                        }
                     }
                 }
-                if u2.type_id == self.base_type && u2.player != player {
-                    let d = (u2.x - unit.x).abs() + (u2.y - unit.y).abs();
-                    if closest_enemy_base.is_none() || d < closest_distance {
-                        closest_enemy_base = Some(u2.clone());
-                        closest_distance = d;
+            } else {
+                for u2 in &gs.pgs().units {
+                    if gs.utt().unit_types[u2.type_id].is_resource {
+                        let d = (u2.x - unit.x).abs() + (u2.y - unit.y).abs();
+                        if closest_resource.is_none() || d < closest_distance {
+                            closest_resource = Some(u2.clone());
+                            closest_distance = d;
+                        }
+                    }
+                    if u2.type_id == self.base_type && u2.player != player {
+                        let d = (u2.x - unit.x).abs() + (u2.y - unit.y).abs();
+                        if closest_enemy_base.is_none() || d < closest_distance {
+                            closest_enemy_base = Some(u2.clone());
+                            closest_distance = d;
+                        }
                     }
                 }
             }
@@ -1288,14 +1479,25 @@ impl CRush_V2 {
         if nbases == 0 && !free_workers.is_empty() {
             if player_resources(gs, player) >= unit_cost(gs, self.base_type) {
                 let unit = free_workers.remove(0);
-                self.layer.java_build_if_not_already_building(
-                    &unit,
-                    self.base_type,
-                    unit.x,
-                    unit.y,
-                    &mut reserved_positions,
-                    gs.pgs(),
-                );
+                if self.fixed {
+                    self.layer.build_if_not_already_building_fixed(
+                        &unit,
+                        self.base_type,
+                        unit.x,
+                        unit.y,
+                        &mut reserved_positions,
+                        gs,
+                    );
+                } else {
+                    self.layer.java_build_if_not_already_building(
+                        &unit,
+                        self.base_type,
+                        unit.x,
+                        unit.y,
+                        &mut reserved_positions,
+                        gs.pgs(),
+                    );
+                }
             }
         }
 
@@ -1427,6 +1629,7 @@ impl AI for CRush_V2 {
             building_racks: false,
             resources_used: 0,
             is_rush: false,
+            fixed: self.fixed,
         })
     }
 
@@ -1442,3 +1645,48 @@ impl AI for CRush_V2 {
         )]
     }
 }
+
+macro_rules! crush_fixed_wrapper {
+    ($name:ident, $inner:ident, $label:expr) => {
+        /// Corrected `cRush` variant: separate nearest-distance bookkeeping,
+        /// neutral units excluded from enemy scans, and the corrected
+        /// building-position search.
+        pub struct $name {
+            inner: $inner,
+        }
+
+        impl $name {
+            pub fn new(utt: UnitTypeTable) -> Self {
+                Self {
+                    inner: $inner::new_fixed(utt),
+                }
+            }
+        }
+
+        impl AI for $name {
+            fn reset(&mut self) {
+                self.inner.reset();
+            }
+            fn reset_with_utt(&mut self, utt: &UnitTypeTable) {
+                self.inner.reset_with_utt(utt);
+            }
+            fn get_action(&mut self, player: i32, gs: &GameState) -> Result<PlayerAction> {
+                self.inner.get_action(player, gs)
+            }
+            fn clone_box(&self) -> Box<dyn AI> {
+                Box::new(Self {
+                    inner: $inner::new_fixed(self.inner.utt.clone()),
+                })
+            }
+            fn name(&self) -> &'static str {
+                $label
+            }
+            fn get_parameters(&self) -> Vec<ParameterSpecification> {
+                self.inner.get_parameters()
+            }
+        }
+    };
+}
+
+crush_fixed_wrapper!(CRush_V1Fixed, CRush_V1, "CRush_V1Fixed");
+crush_fixed_wrapper!(CRush_V2Fixed, CRush_V2, "CRush_V2Fixed");

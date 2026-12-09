@@ -78,10 +78,20 @@ pub(crate) struct RushBase {
     base_type: UnitTypeId,
     barracks_type: UnitTypeId,
     combat_type: Option<UnitTypeId>,
+    /// `true` for the `*Fixed` wrappers: corrected building-position search.
+    fixed: bool,
 }
 
 impl RushBase {
     pub fn new(utt: UnitTypeTable, kind: RushKind) -> Self {
+        Self::with_fixed(utt, kind, false)
+    }
+
+    pub fn new_fixed(utt: UnitTypeTable, kind: RushKind) -> Self {
+        Self::with_fixed(utt, kind, true)
+    }
+
+    fn with_fixed(utt: UnitTypeTable, kind: RushKind, fixed: bool) -> Self {
         let worker_type = utt.index_of_name("Worker").unwrap_or(0);
         let base_type = utt.index_of_name("Base").unwrap_or(0);
         let barracks_type = utt.index_of_name("Barracks").unwrap_or(0);
@@ -94,6 +104,7 @@ impl RushBase {
             base_type,
             barracks_type,
             combat_type,
+            fixed,
         }
     }
 
@@ -106,6 +117,7 @@ impl RushBase {
             base_type: self.base_type,
             barracks_type: self.barracks_type,
             combat_type: self.combat_type,
+            fixed: self.fixed,
         }
     }
 
@@ -287,14 +299,25 @@ impl RushBase {
         if nbases == 0 && !free_workers.is_empty() {
             if player_resources(gs, player) >= unit_cost(gs, self.base_type) + resources_used {
                 let unit = free_workers.remove(0);
-                self.layer.java_build_if_not_already_building(
-                    &unit,
-                    self.base_type,
-                    unit.x,
-                    unit.y,
-                    &mut reserved_positions,
-                    gs.pgs(),
-                );
+                if self.fixed {
+                    self.layer.build_if_not_already_building_fixed(
+                        &unit,
+                        self.base_type,
+                        unit.x,
+                        unit.y,
+                        &mut reserved_positions,
+                        gs,
+                    );
+                } else {
+                    self.layer.java_build_if_not_already_building(
+                        &unit,
+                        self.base_type,
+                        unit.x,
+                        unit.y,
+                        &mut reserved_positions,
+                        gs.pgs(),
+                    );
+                }
                 // Java increments `resourcesUsed` here but never reads it
                 // again in WorkerRush.workersBehavior.
             }
@@ -395,29 +418,54 @@ impl RushBase {
         if nbases == 0 && !free_workers.is_empty() {
             if player_resources(gs, player) >= unit_cost(gs, self.base_type) + resources_used {
                 let unit = free_workers.remove(0);
-                self.layer.java_build_if_not_already_building(
-                    &unit,
-                    self.base_type,
-                    unit.x,
-                    unit.y,
-                    &mut reserved_positions,
-                    gs.pgs(),
-                );
-                resources_used += unit_cost(gs, self.base_type);
+                let built = if self.fixed {
+                    self.layer.build_if_not_already_building_fixed(
+                        &unit,
+                        self.base_type,
+                        unit.x,
+                        unit.y,
+                        &mut reserved_positions,
+                        gs,
+                    )
+                } else {
+                    self.layer.java_build_if_not_already_building(
+                        &unit,
+                        self.base_type,
+                        unit.x,
+                        unit.y,
+                        &mut reserved_positions,
+                        gs.pgs(),
+                    );
+                    true
+                };
+                if built {
+                    resources_used += unit_cost(gs, self.base_type);
+                }
             }
         }
 
         if nbarracks == 0 && !free_workers.is_empty() {
             if player_resources(gs, player) >= unit_cost(gs, self.barracks_type) + resources_used {
                 let unit = free_workers.remove(0);
-                self.layer.java_build_if_not_already_building(
-                    &unit,
-                    self.barracks_type,
-                    unit.x,
-                    unit.y,
-                    &mut reserved_positions,
-                    gs.pgs(),
-                );
+                if self.fixed {
+                    self.layer.build_if_not_already_building_fixed(
+                        &unit,
+                        self.barracks_type,
+                        unit.x,
+                        unit.y,
+                        &mut reserved_positions,
+                        gs,
+                    );
+                } else {
+                    self.layer.java_build_if_not_already_building(
+                        &unit,
+                        self.barracks_type,
+                        unit.x,
+                        unit.y,
+                        &mut reserved_positions,
+                        gs.pgs(),
+                    );
+                }
                 // Java increments `resourcesUsed` here but does not read it
                 // again before returning.
             }

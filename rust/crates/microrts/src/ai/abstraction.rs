@@ -11,14 +11,20 @@ mod rush_base;
 pub mod strategies;
 pub mod worker_rush_plus_plus;
 
-pub use crush::{CRangedTacticAction, CRush_V1, CRush_V2, RangedAttackAction};
-pub use partial_observability::{POHeavyRush, POLightRush, PORangedRush, POWorkerRush};
+pub use crush::{
+    CRangedTacticAction, CRush_V1, CRush_V1Fixed, CRush_V2, CRush_V2Fixed, RangedAttackAction,
+};
+pub use partial_observability::{
+    POHeavyRush, POHeavyRushFixed, POLightRush, POLightRushFixed, PORangedRush,
+    PORangedRushFixed, POWorkerRush, POWorkerRushFixed,
+};
 pub use strategies::{
     EMRDeterministico, EconomyMilitaryRush, EconomyRush, EconomyRushBurster, HeavyDefense,
-    HeavyRush, LightDefense, LightRush, RangedDefense, RangedRush, SimpleEconomyRush,
-    WorkerDefense, WorkerRush,
+    HeavyDefenseFixed, HeavyRush, HeavyRushFixed, LightDefense, LightDefenseFixed, LightRush,
+    LightRushFixed, RangedDefense, RangedDefenseFixed, RangedRush, RangedRushFixed,
+    SimpleEconomyRush, WorkerDefense, WorkerDefenseFixed, WorkerRush, WorkerRushFixed,
 };
-pub use worker_rush_plus_plus::WorkerRushPlusPlus;
+pub use worker_rush_plus_plus::{WorkerRushPlusPlus, WorkerRushPlusPlusFixed};
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -420,6 +426,93 @@ fn train_score(x: i32, y: i32, can_harvest: bool, player: i32, gs: &GameState) -
     -distance
 }
 
+/// Java's ring search shared by the faithful and corrected
+/// `findBuildingPosition` variants.
+fn search_building_position<F>(
+    reserved: &[usize],
+    desired_x: i32,
+    desired_y: i32,
+    width: i32,
+    height: i32,
+    is_free: F,
+) -> i32
+where
+    F: Fn(i32, i32) -> bool,
+{
+    for l in 1..height.max(width) {
+        for side in 0..4 {
+            match side {
+                0 => {
+                    let y = desired_y - l;
+                    if y < 0 {
+                        continue;
+                    }
+                    for dx in -l..=l {
+                        let x = desired_x + dx;
+                        if x < 0 || x >= width {
+                            continue;
+                        }
+                        let pos = (x + y * width) as usize;
+                        if !reserved.contains(&pos) && is_free(x, y) {
+                            return pos as i32;
+                        }
+                    }
+                }
+                1 => {
+                    let x = desired_x + l;
+                    if x >= width {
+                        continue;
+                    }
+                    for dy in -l..=l {
+                        let y = desired_y + dy;
+                        if y < 0 || y >= height {
+                            continue;
+                        }
+                        let pos = (x + y * width) as usize;
+                        if !reserved.contains(&pos) && is_free(x, y) {
+                            return pos as i32;
+                        }
+                    }
+                }
+                2 => {
+                    let y = desired_y + l;
+                    if y >= height {
+                        continue;
+                    }
+                    for dx in -l..=l {
+                        let x = desired_x + dx;
+                        if x < 0 || x >= width {
+                            continue;
+                        }
+                        let pos = (x + y * width) as usize;
+                        if !reserved.contains(&pos) && is_free(x, y) {
+                            return pos as i32;
+                        }
+                    }
+                }
+                3 => {
+                    let x = desired_x - l;
+                    if x < 0 {
+                        continue;
+                    }
+                    for dy in -l..=l {
+                        let y = desired_y + dy;
+                        if y < 0 || y >= height {
+                            continue;
+                        }
+                        let pos = (x + y * width) as usize;
+                        if !reserved.contains(&pos) && is_free(x, y) {
+                            return pos as i32;
+                        }
+                    }
+                }
+                _ => unreachable!(),
+            }
+        }
+    }
+    -1
+}
+
 /// Java's `AbstractionLayerAI`.
 pub struct AbstractionLayerAI {
     /// Insertion-ordered, matching Java's `LinkedHashMap<Unit, AbstractAction>`.
@@ -586,78 +679,31 @@ impl AbstractionLayerAI {
         pgs: &crate::pgs::PhysicalGameState,
     ) -> i32 {
         let free = pgs.get_all_free();
-        for l in 1..pgs.height().max(pgs.width()) {
-            for side in 0..4 {
-                match side {
-                    0 => {
-                        let y = desired_y - l;
-                        if y < 0 {
-                            continue;
-                        }
-                        for dx in -l..=l {
-                            let x = desired_x + dx;
-                            if x < 0 || x >= pgs.width() {
-                                continue;
-                            }
-                            let pos = (x + y * pgs.width()) as usize;
-                            if !reserved.contains(&pos) && free[x as usize][y as usize] {
-                                return pos as i32;
-                            }
-                        }
-                    }
-                    1 => {
-                        let x = desired_x + l;
-                        if x >= pgs.width() {
-                            continue;
-                        }
-                        for dy in -l..=l {
-                            let y = desired_y + dy;
-                            if y < 0 || y >= pgs.height() {
-                                continue;
-                            }
-                            let pos = (x + y * pgs.width()) as usize;
-                            if !reserved.contains(&pos) && free[x as usize][y as usize] {
-                                return pos as i32;
-                            }
-                        }
-                    }
-                    2 => {
-                        let y = desired_y + l;
-                        if y >= pgs.height() {
-                            continue;
-                        }
-                        for dx in -l..=l {
-                            let x = desired_x + dx;
-                            if x < 0 || x >= pgs.width() {
-                                continue;
-                            }
-                            let pos = (x + y * pgs.width()) as usize;
-                            if !reserved.contains(&pos) && free[x as usize][y as usize] {
-                                return pos as i32;
-                            }
-                        }
-                    }
-                    3 => {
-                        let x = desired_x - l;
-                        if x < 0 {
-                            continue;
-                        }
-                        for dy in -l..=l {
-                            let y = desired_y + dy;
-                            if y < 0 || y >= pgs.height() {
-                                continue;
-                            }
-                            let pos = (x + y * pgs.width()) as usize;
-                            if !reserved.contains(&pos) && free[x as usize][y as usize] {
-                                return pos as i32;
-                            }
-                        }
-                    }
-                    _ => unreachable!(),
-                }
-            }
-        }
-        -1
+        search_building_position(reserved, desired_x, desired_y, pgs.width(), pgs.height(), |x, y| {
+            free[x as usize][y as usize]
+        })
+    }
+
+    /// Corrected `findBuildingPosition` used by the `*Fixed` controllers.
+    ///
+    /// Java passes a `PhysicalGameState` to `findBuildingPosition`, so its
+    /// `getAllFree()` only sees terrain and the *current* unit positions.
+    /// Cells that another unit is already moving into or producing into are
+    /// treated as free, and two workers can be assigned overlapping buildings.
+    /// `GameState::get_all_free` also marks those pending move/produce
+    /// destinations, which is the intent of `GameState.free`.
+    pub fn find_building_position_fixed(
+        &self,
+        reserved: &[usize],
+        desired_x: i32,
+        desired_y: i32,
+        gs: &GameState,
+    ) -> i32 {
+        let free = gs.get_all_free();
+        let pgs = gs.pgs();
+        search_building_position(reserved, desired_x, desired_y, pgs.width(), pgs.height(), |x, y| {
+            free[x as usize][y as usize]
+        })
     }
 
     pub fn build_if_not_already_building(
@@ -722,6 +768,43 @@ impl AbstractionLayerAI {
         } else {
             position as usize
         });
+        true
+    }
+
+    /// Corrected `buildIfNotAlreadyBuilding` for the `*Fixed` controllers.
+    ///
+    /// Compared with [`Self::java_build_if_not_already_building`]:
+    ///
+    /// - the position search uses [`Self::find_building_position_fixed`], so
+    ///   pending move/produce destinations count as occupied;
+    /// - a failed search does not queue a `Build` at `(-1, 0)`, which in Java
+    ///   is never completed and permanently blocks retries for that type.
+    pub fn build_if_not_already_building_fixed(
+        &mut self,
+        unit: &Unit,
+        type_id: UnitTypeId,
+        desired_x: i32,
+        desired_y: i32,
+        reserved: &mut Vec<usize>,
+        gs: &GameState,
+    ) -> bool {
+        let already = matches!(
+            self.get_abstract_action(unit.slot),
+            Some(AbstractAction::Build { type_id: existing, .. }) if *existing == type_id
+        );
+        if already {
+            return false;
+        }
+        let position =
+            self.find_building_position_fixed(reserved, desired_x, desired_y, gs);
+        if position < 0 {
+            return false;
+        }
+        let width = gs.pgs().width();
+        let x = position % width;
+        let y = position / width;
+        self.build(unit, type_id, x, y);
+        reserved.push(position as usize);
         true
     }
 }

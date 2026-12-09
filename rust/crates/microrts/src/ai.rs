@@ -335,15 +335,19 @@ pub fn make_ai(name: &str, seed: i64) -> Result<Box<dyn AI>> {
 /// both accepted; unknown names are reported rather than silently falling back.
 pub fn make_ai_with_utt(name: &str, seed: i64, utt: &UnitTypeTable) -> Result<Box<dyn AI>> {
     use crate::ai::abstraction::{
-        CRush_V1, CRush_V2, EMRDeterministico, EconomyMilitaryRush, EconomyRush,
-        EconomyRushBurster, HeavyDefense, HeavyRush, LightDefense, LightRush, POHeavyRush,
-        POLightRush, PORangedRush, POWorkerRush, RangedDefense, RangedRush, SimpleEconomyRush,
-        WorkerDefense, WorkerRush, WorkerRushPlusPlus,
+        CRush_V1, CRush_V1Fixed, CRush_V2, CRush_V2Fixed, EMRDeterministico, EconomyMilitaryRush,
+        EconomyRush, EconomyRushBurster, HeavyDefense, HeavyDefenseFixed, HeavyRush, HeavyRushFixed,
+        LightDefense, LightDefenseFixed, LightRush, LightRushFixed, POHeavyRush, POHeavyRushFixed,
+        POLightRush, POLightRushFixed, PORangedRush, PORangedRushFixed, POWorkerRush,
+        POWorkerRushFixed, RangedDefense, RangedDefenseFixed, RangedRush, RangedRushFixed,
+        SimpleEconomyRush, WorkerDefense, WorkerDefenseFixed, WorkerRush, WorkerRushFixed,
+        WorkerRushPlusPlus, WorkerRushPlusPlusFixed,
     };
     use crate::ai::ahtn::{AHTNAIFixed, AHTNAI};
     use crate::ai::bots::grojoa3n::{GuidedA3NW, GuidedRojoA3N, Rojo};
+    use crate::ai::bots::coac::CoacAIFixed;
     use crate::ai::bots::izanagi::Izanagi;
-    use crate::ai::bots::mayari::Mayari;
+    use crate::ai::bots::mayari::{Mayari, MayariFixed};
     use crate::ai::bots::tiamat::{Tiamat, TiamatConfig};
     use crate::ai::bots::Droplet;
     use crate::ai::mcts::{
@@ -370,7 +374,11 @@ pub fn make_ai_with_utt(name: &str, seed: i64, utt: &UnitTypeTable) -> Result<Bo
         }
         "passive" | "ai.PassiveAI" | "PassiveAI" => Ok(Box::new(PassiveAI)),
         "mayari" | "mayariBot.mayari" => Ok(Box::new(Mayari::new(utt.clone()))),
+        "MayariFixed" | "ai.fixed.mayari.MayariFixed" => {
+            Ok(Box::new(MayariFixed::new(utt.clone())))
+        }
         "CoacAI" | "ai.coac.CoacAI" => Ok(Box::new(crate::ai::bots::coac::CoacAI::new(utt))),
+        "CoacAIFixed" | "ai.fixed.coac.CoacAIFixed" => Ok(Box::new(CoacAIFixed::new(utt))),
         "MixedBot" | "ai.JZ.MixedBot" => Ok(Box::new(
             crate::ai::bots::mixedbot::MixedBot::with_seed(utt.clone(), seed),
         )),
@@ -389,6 +397,51 @@ pub fn make_ai_with_utt(name: &str, seed: i64, utt: &UnitTypeTable) -> Result<Bo
         }
         "RangedDefense" | "ai.abstraction.RangedDefense" => {
             Ok(Box::new(RangedDefense::new(utt.clone())))
+        }
+        "WorkerRushFixed" | "ai.fixed.abstraction.WorkerRushFixed" => {
+            Ok(Box::new(WorkerRushFixed::new(utt.clone())))
+        }
+        "LightRushFixed" | "ai.fixed.abstraction.LightRushFixed" => {
+            Ok(Box::new(LightRushFixed::new(utt.clone())))
+        }
+        "HeavyRushFixed" | "ai.fixed.abstraction.HeavyRushFixed" => {
+            Ok(Box::new(HeavyRushFixed::new(utt.clone())))
+        }
+        "RangedRushFixed" | "ai.fixed.abstraction.RangedRushFixed" => {
+            Ok(Box::new(RangedRushFixed::new(utt.clone())))
+        }
+        "WorkerDefenseFixed" | "ai.fixed.abstraction.WorkerDefenseFixed" => {
+            Ok(Box::new(WorkerDefenseFixed::new(utt.clone())))
+        }
+        "LightDefenseFixed" | "ai.fixed.abstraction.LightDefenseFixed" => {
+            Ok(Box::new(LightDefenseFixed::new(utt.clone())))
+        }
+        "HeavyDefenseFixed" | "ai.fixed.abstraction.HeavyDefenseFixed" => {
+            Ok(Box::new(HeavyDefenseFixed::new(utt.clone())))
+        }
+        "RangedDefenseFixed" | "ai.fixed.abstraction.RangedDefenseFixed" => {
+            Ok(Box::new(RangedDefenseFixed::new(utt.clone())))
+        }
+        "CRush_V1Fixed" | "ai.fixed.abstraction.CRush_V1Fixed" => {
+            Ok(Box::new(CRush_V1Fixed::new(utt.clone())))
+        }
+        "CRush_V2Fixed" | "ai.fixed.abstraction.CRush_V2Fixed" => {
+            Ok(Box::new(CRush_V2Fixed::new(utt.clone())))
+        }
+        "WorkerRushPlusPlusFixed" | "ai.fixed.abstraction.WorkerRushPlusPlusFixed" => {
+            Ok(Box::new(WorkerRushPlusPlusFixed::new(utt.clone())))
+        }
+        "POWorkerRushFixed" | "ai.fixed.abstraction.POWorkerRushFixed" => {
+            Ok(Box::new(POWorkerRushFixed::new(utt.clone())))
+        }
+        "POLightRushFixed" | "ai.fixed.abstraction.POLightRushFixed" => {
+            Ok(Box::new(POLightRushFixed::new(utt.clone())))
+        }
+        "POHeavyRushFixed" | "ai.fixed.abstraction.POHeavyRushFixed" => {
+            Ok(Box::new(POHeavyRushFixed::new(utt.clone())))
+        }
+        "PORangedRushFixed" | "ai.fixed.abstraction.PORangedRushFixed" => {
+            Ok(Box::new(PORangedRushFixed::new(utt.clone())))
         }
         "EconomyRush" | "ai.abstraction.EconomyRush" => {
             Ok(Box::new(EconomyRush::with_seed(utt.clone(), seed)))

@@ -30,10 +30,20 @@ pub struct WorkerRushPlusPlus {
     barracks_type: UnitTypeId,
     /// Java `resourse` (sic).
     resourse: bool,
+    /// `true` for `WorkerRushPlusPlusFixed`.
+    fixed: bool,
 }
 
 impl WorkerRushPlusPlus {
     pub fn new(utt: UnitTypeTable) -> Self {
+        Self::with_fixed(utt, false)
+    }
+
+    pub fn new_fixed(utt: UnitTypeTable) -> Self {
+        Self::with_fixed(utt, true)
+    }
+
+    fn with_fixed(utt: UnitTypeTable, fixed: bool) -> Self {
         let worker_type = utt.index_of_name("Worker").unwrap_or(0);
         let base_type = utt.index_of_name("Base").unwrap_or(0);
         let barracks_type = utt.index_of_name("Barracks").unwrap_or(0);
@@ -44,6 +54,7 @@ impl WorkerRushPlusPlus {
             base_type,
             barracks_type,
             resourse: true,
+            fixed,
         }
     }
 
@@ -109,14 +120,25 @@ impl WorkerRushPlusPlus {
                 .unwrap_or(i32::MAX);
             if gs.get_player(player).is_some_and(|p| p.resources >= cost) {
                 let unit = free_workers.remove(0);
-                self.layer.java_build_if_not_already_building(
-                    &unit,
-                    self.base_type,
-                    unit.x,
-                    unit.y,
-                    &mut reserved_positions,
-                    gs.pgs(),
-                );
+                if self.fixed {
+                    self.layer.build_if_not_already_building_fixed(
+                        &unit,
+                        self.base_type,
+                        unit.x,
+                        unit.y,
+                        &mut reserved_positions,
+                        gs,
+                    );
+                } else {
+                    self.layer.java_build_if_not_already_building(
+                        &unit,
+                        self.base_type,
+                        unit.x,
+                        unit.y,
+                        &mut reserved_positions,
+                        gs.pgs(),
+                    );
+                }
             }
         }
 
@@ -231,6 +253,7 @@ impl AI for WorkerRushPlusPlus {
             base_type: self.base_type,
             barracks_type: self.barracks_type,
             resourse: true,
+            fixed: self.fixed,
         })
     }
 
@@ -244,5 +267,47 @@ impl AI for WorkerRushPlusPlus {
             ParameterType::String,
             ParameterValue::String("AStar".to_string()),
         )]
+    }
+}
+
+/// `WorkerRushPlusPlus` with the corrected building-position search; the
+/// `resourse` strategy quirk is unchanged.
+pub struct WorkerRushPlusPlusFixed {
+    inner: WorkerRushPlusPlus,
+}
+
+impl WorkerRushPlusPlusFixed {
+    pub fn new(utt: UnitTypeTable) -> Self {
+        Self {
+            inner: WorkerRushPlusPlus::new_fixed(utt),
+        }
+    }
+}
+
+impl AI for WorkerRushPlusPlusFixed {
+    fn reset(&mut self) {
+        self.inner.reset();
+    }
+
+    fn reset_with_utt(&mut self, utt: &UnitTypeTable) {
+        self.inner.reset_with_utt(utt);
+    }
+
+    fn get_action(&mut self, player: i32, gs: &GameState) -> Result<PlayerAction> {
+        self.inner.get_action(player, gs)
+    }
+
+    fn clone_box(&self) -> Box<dyn AI> {
+        Box::new(Self {
+            inner: WorkerRushPlusPlus::with_fixed(self.inner.utt.clone(), true),
+        })
+    }
+
+    fn name(&self) -> &'static str {
+        "WorkerRushPlusPlusFixed"
+    }
+
+    fn get_parameters(&self) -> Vec<ParameterSpecification> {
+        self.inner.get_parameters()
     }
 }

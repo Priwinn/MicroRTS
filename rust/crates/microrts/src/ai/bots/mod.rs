@@ -31,10 +31,10 @@ pub mod mayari;
 pub mod mixedbot;
 pub mod tiamat;
 
-pub use coac::CoacAI;
+pub use coac::{CoacAIFixed, CoacAI};
 pub use droplet::Droplet;
 pub use grojoa3n::{GuidedA3NW, GuidedRojoA3N, Rojo};
-pub use mayari::Mayari;
+pub use mayari::{Mayari, MayariFixed};
 pub use tiamat::{
     BasicExpandedConfigurableScript, ScriptsCreator, SssScriptChoiceRandom, Tiamat, TiamatConfig,
 };
