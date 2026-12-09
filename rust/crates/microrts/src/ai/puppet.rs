@@ -24,7 +24,7 @@
 //! reproduce LinkedHashMap insertion order on cloned states).
 
 use std::cell::RefCell;
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 use std::fmt;
 use std::rc::{Rc, Weak};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -350,9 +350,17 @@ const BASE_RESOURCE_RADIUS: i32 = 8;
 /// simplification changes `BasicConfigurableScript` actions on larger melee
 /// maps because Java can return an action from stale cached distances.
 struct PuppetFloodFillPathFinder {
-    cache: HashMap<usize, Vec<i32>>,
+    /// Java caches the `int[][]` by reference and never mutates a cached entry
+    /// (a miss allocates a fresh array). `Rc` reproduces that sharing, so a
+    /// cache hit does not copy the whole distance array; the old port cloned it
+    /// on every hit and again on every store.
+    cache: HashMap<usize, Rc<Vec<i32>>>,
     free: Vec<bool>,
-    distances: Vec<i32>,
+    /// Reused BFS queue. Java allocates an `ArrayList` sized `h * w` per fill;
+    /// the queue contents are identical (same push/pop order).
+    fringe: Vec<(i32, i32)>,
+    /// Reused flat copy of `GameState.getAllFree()` for the current fill.
+    gs_free: Vec<bool>,
     w: usize,
     h: usize,
     last_frame: i32,
@@ -363,7 +371,8 @@ impl Default for PuppetFloodFillPathFinder {
         Self {
             cache: HashMap::new(),
             free: Vec::new(),
-            distances: Vec::new(),
+            fringe: Vec::new(),
+            gs_free: Vec::new(),
             w: 0,
             h: 0,
             last_frame: -1,
@@ -376,17 +385,19 @@ impl PuppetFloodFillPathFinder {
         x >= 0 && y >= 0 && (x as usize) < self.w && (y as usize) < self.h
     }
 
-    fn distance(&self, x: i32, y: i32) -> i32 {
-        if self.bounds(x, y) {
-            self.distances[x as usize + y as usize * self.w]
+    #[inline]
+    fn distance_in(w: usize, h: usize, distances: &[i32], x: i32, y: i32) -> i32 {
+        if x >= 0 && y >= 0 && (x as usize) < w && (y as usize) < h {
+            distances[x as usize + y as usize * w]
         } else {
             i32::MAX
         }
     }
 
     fn init_free(&mut self, resource_usage: Option<&ResourceUsage>) {
+        let size = self.w * self.h;
         self.free.clear();
-        self.free.resize(self.w * self.h, true);
+        self.free.resize(size, true);
         if let Some(ru) = resource_usage {
             for position in &ru.positions_used {
                 if *position < self.free.len() {
@@ -402,43 +413,46 @@ impl PuppetFloodFillPathFinder {
         start_y: i32,
         final_x: i32,
         final_y: i32,
-        gs: &GameState,
+        distances: &mut [i32],
     ) {
-        let gs_free = gs.get_all_free();
-        let mut fringe = VecDeque::new();
-        fringe.push_back((start_x, start_y));
+        self.fringe.clear();
+        self.fringe.push((start_x, start_y));
         let mut reached = false;
-        while let Some((x, y)) = fringe.pop_front() {
+        let mut index = 0;
+        while index < self.fringe.len() {
+            let (x, y) = self.fringe[index];
             for (next_x, next_y) in [(x - 1, y), (x, y - 1), (x + 1, y), (x, y + 1)] {
                 if next_x == final_x && next_y == final_y {
                     reached = true;
                 }
                 if self.bounds(next_x, next_y) {
-                    let index = next_x as usize + next_y as usize * self.w;
-                    if self.distances[index] == i32::MAX
-                        && self.free[index]
-                        && gs_free[next_x as usize][next_y as usize]
-                    {
-                        self.distances[index] =
-                            self.distances[x as usize + y as usize * self.w] + 1;
-                        fringe.push_back((next_x, next_y));
+                    let pos = next_x as usize + next_y as usize * self.w;
+                    if distances[pos] == i32::MAX && self.free[pos] && self.gs_free[pos] {
+                        distances[pos] = distances[x as usize + y as usize * self.w] + 1;
+                        self.fringe.push((next_x, next_y));
                     }
                 }
             }
             if reached {
                 break;
             }
+            index += 1;
         }
     }
 
-    fn cached_action(&self, start: &Unit) -> Option<UnitAction> {
+    fn cached_action_in(
+        w: usize,
+        h: usize,
+        distances: &[i32],
+        start: &Unit,
+    ) -> Option<UnitAction> {
         let x = start.x;
         let y = start.y;
         let dists = [
-            self.distance(x - 1, y),
-            self.distance(x, y - 1),
-            self.distance(x + 1, y),
-            self.distance(x, y + 1),
+            Self::distance_in(w, h, distances, x - 1, y),
+            Self::distance_in(w, h, distances, x, y - 1),
+            Self::distance_in(w, h, distances, x + 1, y),
+            Self::distance_in(w, h, distances, x, y + 1),
         ];
         let directions = [
             DIRECTION_LEFT,
@@ -469,12 +483,18 @@ impl PuppetFloodFillPathFinder {
     ) -> Option<UnitAction> {
         let target_x = (target_position % self.w) as i32;
         let target_y = (target_position / self.w) as i32;
-        self.distances.clear();
-        self.distances.resize(self.w * self.h, i32::MAX);
-        self.distances[target_position] = 0;
-        self.do_flood_fill(target_x, target_y, start.x, start.y, gs);
-        self.cache.insert(target_position, self.distances.clone());
-        self.cached_action(start)
+        let size = self.w * self.h;
+        let mut distances = vec![i32::MAX; size];
+        distances[target_position] = 0;
+        if self.gs_free.len() != size {
+            self.gs_free.resize(size, true);
+        }
+        // The buffer has exactly `w * h` cells, so `fill_all_free` cannot fail.
+        let _ = gs.fill_all_free(&mut self.gs_free);
+        self.do_flood_fill(target_x, target_y, start.x, start.y, &mut distances);
+        let action = Self::cached_action_in(self.w, self.h, &distances, start);
+        self.cache.insert(target_position, Rc::new(distances));
+        action
     }
 }
 
@@ -510,20 +530,25 @@ impl PathFinder for PuppetFloodFillPathFinder {
         self.last_frame = gs.get_time();
         self.init_free(resource_usage);
 
-        if let Some(distances) = self.cache.get(&target_position).cloned() {
-            self.distances = distances;
-            if let Some(action) = self.cached_action(start) {
-                let usage = action.resource_usage(start, gs.pgs(), gs.utt());
-                let mut valid = true;
-                for position in &usage.positions_used {
-                    let x = (*position % self.w) as i32;
-                    let y = (*position / self.w) as i32;
-                    if !self.free[*position] || !gs.free(x, y) {
-                        valid = false;
-                        break;
-                    }
+        if let Some(distances) = self.cache.get(&target_position) {
+            let cached = Self::cached_action_in(self.w, self.h, distances.as_slice(), start);
+            if let Some(action) = cached {
+                // The cached action is always a TYPE_MOVE, whose resource usage
+                // is exactly its single target cell. Compute it directly instead
+                // of building an allocated `ResourceUsage` (Java's `r_cache`
+                // makes the generic call free; Rust recomputes and allocates).
+                let mut pos = start.x + start.y * gs.pgs().width();
+                match action.parameter {
+                    DIRECTION_UP => pos -= gs.pgs().width(),
+                    DIRECTION_RIGHT => pos += 1,
+                    DIRECTION_DOWN => pos += gs.pgs().width(),
+                    DIRECTION_LEFT => pos -= 1,
+                    _ => {}
                 }
-                if valid {
+                let pos = pos.max(0) as usize;
+                let x = (pos % self.w) as i32;
+                let y = (pos / self.w) as i32;
+                if self.free[pos] && gs.free(x, y) {
                     return Some(action);
                 }
                 self.cache.remove(&target_position);
@@ -543,7 +568,11 @@ impl PathFinder for PuppetFloodFillPathFinder {
 /// they do through the controller constructors).
 pub struct BasicConfigurableScript {
     layer: AbstractionLayerAI,
-    utt: UnitTypeTable,
+    /// Java's `BasicConfigurableScript` stores the `UnitTypeTable` reference and
+    /// its `clone()` passes the same object to the copy. `Arc` models that, so a
+    /// script clone no longer deep-copies every `UnitType` (name strings and
+    /// capability vectors) and re-runs the seven name lookups.
+    utt: Arc<UnitTypeTable>,
     worker_type: UnitTypeId,
     base_type: UnitTypeId,
     barracks_type: UnitTypeId,
@@ -591,9 +620,9 @@ impl BasicConfigurableScript {
     }
 
     fn build(utt: &UnitTypeTable, layer: AbstractionLayerAI) -> Self {
+        let utt = Arc::new(utt.clone());
         let mut script = Self {
             layer,
-            utt: utt.clone(),
             worker_type: utt.index_of_name("Worker").unwrap_or(0),
             base_type: utt.index_of_name("Base").unwrap_or(0),
             barracks_type: utt.index_of_name("Barracks").unwrap_or(0),
@@ -601,6 +630,7 @@ impl BasicConfigurableScript {
             heavy_type: utt.index_of_name("Heavy").unwrap_or(0),
             ranged_type: utt.index_of_name("Ranged").unwrap_or(0),
             resource_type: utt.index_of_name("Resource").unwrap_or(0),
+            utt,
             resources_used: 0,
             nbases: 0,
             nbarracks: 0,
@@ -617,6 +647,35 @@ impl BasicConfigurableScript {
         script
     }
 
+    /// Cheap `clone()`: share the unit type table and path finder, start with an
+    /// empty abstract-action map and the Java constructor's zeroed counters, then
+    /// copy the two choice structures. Equivalent to Java's
+    /// `new BasicConfigurableScript(utt, pf)` + `choices`/`choicePoints` copy.
+    fn clone_shell(&self) -> Self {
+        Self {
+            layer: AbstractionLayerAI::with_shared_path_finder(Rc::clone(&self.layer.pf)),
+            utt: Arc::clone(&self.utt),
+            worker_type: self.worker_type,
+            base_type: self.base_type,
+            barracks_type: self.barracks_type,
+            light_type: self.light_type,
+            heavy_type: self.heavy_type,
+            ranged_type: self.ranged_type,
+            resource_type: self.resource_type,
+            resources_used: 0,
+            nbases: 0,
+            nbarracks: 0,
+            nresources: 0,
+            ownresources: 0,
+            abandonedbases: 0,
+            freeresources: 0,
+            nworkers: 0,
+            choice_points: self.choice_points.clone(),
+            choices: self.choices.clone(),
+            last_action_pgs: None,
+        }
+    }
+
     pub fn choices(&self) -> &[i32] {
         &self.choices
     }
@@ -631,6 +690,33 @@ impl BasicConfigurableScript {
         x_diff * x_diff + y_diff * y_diff
     }
 
+    /// Reference-returning form of [`Self::find_closest_by_predicate`], used by
+    /// the hot action-generation paths. Java holds live `Unit` references; the
+    /// fields inspected here do not change during a call, so avoiding the clone
+    /// is observationally equivalent and removes one allocation per improvement.
+    fn find_closest_ref<'a, F>(
+        &self,
+        from: &Unit,
+        predicate: F,
+        pgs: &'a PhysicalGameState,
+    ) -> Option<&'a Unit>
+    where
+        F: Fn(&Unit) -> bool,
+    {
+        let mut closest_unit: Option<&Unit> = None;
+        let mut closest_distance = 0;
+        for u2 in &pgs.units {
+            if predicate(u2) {
+                let d = (u2.x - from.x).abs() + (u2.y - from.y).abs();
+                if closest_unit.is_none() || d < closest_distance {
+                    closest_unit = Some(u2);
+                    closest_distance = d;
+                }
+            }
+        }
+        closest_unit
+    }
+
     pub fn find_closest_by_predicate<F>(
         &self,
         from: &Unit,
@@ -640,18 +726,7 @@ impl BasicConfigurableScript {
     where
         F: Fn(&Unit) -> bool,
     {
-        let mut closest_unit: Option<Unit> = None;
-        let mut closest_distance = 0;
-        for u2 in &pgs.units {
-            if predicate(u2) {
-                let d = (u2.x - from.x).abs() + (u2.y - from.y).abs();
-                if closest_unit.is_none() || d < closest_distance {
-                    closest_unit = Some(u2.clone());
-                    closest_distance = d;
-                }
-            }
-        }
-        closest_unit
+        self.find_closest_ref(from, predicate, pgs).cloned()
     }
 
     pub fn find_closest_by_type(
@@ -741,13 +816,13 @@ impl BasicConfigurableScript {
 
     fn melee_unit_behavior(&mut self, u: &Unit, player: i32, gs: &GameState) {
         let pgs = gs.pgs();
-        let mut closest_enemy: Option<Unit> = None;
+        let mut closest_enemy: Option<&Unit> = None;
         let mut closest_distance = 0;
         for u2 in &pgs.units {
             if u2.player >= 0 && u2.player != player {
                 let d = self.man_dist(u, u2);
                 if closest_enemy.is_none() || d < closest_distance {
-                    closest_enemy = Some(u2.clone());
+                    closest_enemy = Some(u2);
                     closest_distance = d;
                 }
             }
@@ -758,7 +833,7 @@ impl BasicConfigurableScript {
 
         let enemy_range = gs.utt().unit_types[enemy.type_id].attack_range;
         let own_range = gs.utt().unit_types[u.type_id].attack_range;
-        if enemy_range < own_range && self.sq_dist(u, &enemy) <= enemy_range * enemy_range {
+        if enemy_range < own_range && self.sq_dist(u, enemy) <= enemy_range * enemy_range {
             let x_diff = u.x - enemy.x; // > 0: enemy is left
             let y_diff = u.y - enemy.y; // > 0: enemy is up
             let mut target_x = u.x;
@@ -784,20 +859,19 @@ impl BasicConfigurableScript {
         }
     }
 
-    fn workers_behavior(&mut self, workers: &[Unit], p: &Player, gs: &GameState) {
+    fn workers_behavior(&mut self, workers: &[&Unit], p: &Player, gs: &GameState) {
         let pgs = gs.pgs();
         if workers.is_empty() {
             return;
         }
 
-        let bases: Vec<Unit> = pgs
+        let bases: Vec<&Unit> = pgs
             .units
             .iter()
             .filter(|u| u.type_id == self.base_type && u.player == p.id)
-            .cloned()
             .collect();
 
-        let mut free_workers: Vec<Unit> = workers.to_vec();
+        let mut free_workers: Vec<&Unit> = workers.to_vec();
         let mut reserved_positions: Vec<usize> = Vec::new();
         let base_cost = self.unit_type(self.base_type).cost;
         let barracks_cost = self.unit_type(self.barracks_type).cost;
@@ -808,7 +882,7 @@ impl BasicConfigurableScript {
         {
             let u = free_workers.remove(0);
             self.layer.build_if_not_already_building(
-                &u,
+                u,
                 self.base_type,
                 u.x,
                 u.y,
@@ -833,7 +907,7 @@ impl BasicConfigurableScript {
             let u = free_workers.remove(0);
             if let Some(base) = bases.get(self.nbarracks as usize) {
                 self.layer.build_if_not_already_building(
-                    &u,
+                    u,
                     self.barracks_type,
                     base.x,
                     base.y,
@@ -859,8 +933,8 @@ impl BasicConfigurableScript {
                 let base_type = self.base_type;
                 let enemy = 1 - p.id;
                 // Java uses radius 10 here, not BASE_RESOURCE_RADIUS (8).
-                let closest_free_resource = self.find_closest_by_predicate(
-                    &u,
+                let closest_free_resource = self.find_closest_ref(
+                    u,
                     |unit| {
                         unit.type_id == resource_type
                             && pgs
@@ -872,7 +946,7 @@ impl BasicConfigurableScript {
                 );
                 if let Some(resource) = closest_free_resource {
                     self.layer.build_if_not_already_building(
-                        &u,
+                        u,
                         self.base_type,
                         resource.x,
                         resource.y,
@@ -892,19 +966,19 @@ impl BasicConfigurableScript {
             && free_workers.len() > 1
         {
             let u = free_workers.remove(0);
-            self.melee_unit_behavior(&u, p.id, gs);
+            self.melee_unit_behavior(u, p.id, gs);
         }
 
         // harvest with all the remaining free workers:
-        for u in &free_workers {
-            let mut closest_base: Option<Unit> = None;
-            let mut closest_resource: Option<Unit> = None;
+        for &u in &free_workers {
+            let mut closest_base: Option<&Unit> = None;
+            let mut closest_resource: Option<&Unit> = None;
             let mut closest_distance = 0;
             for u2 in &pgs.units {
                 if self.unit_type(u2.type_id).is_resource {
                     let d = self.man_dist(u, u2);
                     if closest_resource.is_none() || d < closest_distance {
-                        closest_resource = Some(u2.clone());
+                        closest_resource = Some(u2);
                         closest_distance = d;
                     }
                 }
@@ -914,7 +988,7 @@ impl BasicConfigurableScript {
                 if self.unit_type(u2.type_id).is_stockpile && u2.player == p.id {
                     let d = self.man_dist(u, u2);
                     if closest_base.is_none() || d < closest_distance {
-                        closest_base = Some(u2.clone());
+                        closest_base = Some(u2);
                         closest_distance = d;
                     }
                 }
@@ -925,9 +999,28 @@ impl BasicConfigurableScript {
         }
     }
 
-    fn count_units(&mut self, player: i32, gs: &GameState) {
+    /// Java's `getUnitsAround(...).stream().any(...)` without the intermediate
+    /// `Vec`. The radius test matches `getUnitsAroundRect`: both axes inclusive.
+    #[inline]
+    fn any_unit_around(
+        pgs: &PhysicalGameState,
+        x: i32,
+        y: i32,
+        range: i32,
+        mut predicate: impl FnMut(&Unit) -> bool,
+    ) -> bool {
+        pgs.units
+            .iter()
+            .any(|a| (a.x - x).abs() <= range && (a.y - y).abs() <= range && predicate(a))
+    }
+
+    fn count_units(&mut self, player: i32, gs: &GameState) -> ResourceUsage {
         let pgs = gs.pgs();
-        self.resources_used = gs.get_resource_usage().get_resources_used(player as usize);
+        // The same `ResourceUsage` is needed by `translate_actions` at the end of
+        // `get_action`. The game state is immutable for the whole call, so it is
+        // computed once here and reused instead of scanning every unit twice.
+        let base_usage = gs.get_resource_usage();
+        self.resources_used = base_usage.get_resources_used(player as usize);
         self.nworkers = 0;
         self.nbases = 0;
         self.nbarracks = 0;
@@ -943,39 +1036,102 @@ impl BasicConfigurableScript {
         }
 
         let enemy = 1 - player;
+        let resource_type = self.resource_type;
+        let base_type = self.base_type;
+        let barracks_type = self.barracks_type;
         for u2 in &pgs.units {
-            if u2.type_id == self.base_type && u2.player == player {
+            if u2.type_id == base_type && u2.player == player {
                 self.nbases += 1;
-                let has_resource = pgs
-                    .get_units_around(u2.x, u2.y, BASE_RESOURCE_RADIUS)
-                    .iter()
-                    .any(|a| a.type_id == self.resource_type);
+                let has_resource =
+                    Self::any_unit_around(pgs, u2.x, u2.y, BASE_RESOURCE_RADIUS, |a| {
+                        a.type_id == resource_type
+                    });
                 if !has_resource {
                     self.abandonedbases += 1;
                 }
             }
-            if u2.type_id == self.barracks_type && u2.player == player {
+            if u2.type_id == barracks_type && u2.player == player {
                 self.nbarracks += 1;
             }
-            if u2.type_id == self.resource_type {
+            if u2.type_id == resource_type {
                 self.nresources += 1;
-                let around = pgs.get_units_around(u2.x, u2.y, BASE_RESOURCE_RADIUS);
-                if around
-                    .iter()
-                    .any(|a| a.player == player && a.type_id == self.base_type)
-                {
+                if Self::any_unit_around(pgs, u2.x, u2.y, BASE_RESOURCE_RADIUS, |a| {
+                    a.player == player && a.type_id == base_type
+                }) {
                     self.ownresources += 1;
                 }
                 // Java's `reduce((a,b)->a&&b).get()` is `all`, negated.
-                if !around
-                    .iter()
-                    .all(|a| a.player != enemy && a.type_id != self.base_type)
-                {
+                if Self::any_unit_around(pgs, u2.x, u2.y, BASE_RESOURCE_RADIUS, |a| {
+                    a.player == enemy || a.type_id == base_type
+                }) {
                     self.freeresources += 1;
                 }
             }
         }
+        base_usage
     }
+}
+
+/// Puppet-local equivalent of `AbstractionLayerAI::translate_actions` that reuses
+/// the `ResourceUsage` already computed by [`BasicConfigurableScript::count_units`]
+/// and keeps each desire's resource usage instead of recomputing it. The state,
+/// unit types and cloned units are immutable while `get_action` runs, so both
+/// inputs are the same values the shared implementation would recompute; the
+/// resulting `PlayerAction` (order included) is identical. Java's `UnitAction`
+/// caches `ResourceUsage` (`r_cache`), which is why this recomputation only
+/// costs the Rust port.
+fn translate_actions_with_base(
+    layer: &mut AbstractionLayerAI,
+    player: i32,
+    gs: &GameState,
+    base_usage: ResourceUsage,
+) -> PlayerAction {
+    let pgs = gs.pgs();
+    let mut desires: Vec<(Unit, UnitAction, ResourceUsage)> = Vec::new();
+    let mut usage = ResourceUsage::default();
+    let mut index = 0;
+    while index < layer.actions.len() {
+        let slot = layer.actions[index].0;
+        let Some(unit) = pgs.get_unit_by_slot(slot).cloned() else {
+            layer.actions.remove(index);
+            continue;
+        };
+        if layer.actions[index].1.completed(gs) {
+            layer.actions.remove(index);
+            continue;
+        }
+        if gs.get_action_assignment(&unit).is_none() {
+            if let Some(action) = layer.actions[index].1.execute(gs, &mut usage) {
+                let resource_usage = action.resource_usage(&unit, pgs, gs.utt());
+                usage.merge(&resource_usage);
+                desires.push((unit, action, resource_usage));
+            }
+        }
+        index += 1;
+    }
+
+    let mut player_action = PlayerAction::new();
+    player_action.set_resource_usage(base_usage);
+    for (unit, action, resource_usage) in desires {
+        if player_action.consistent_with(&resource_usage, pgs) {
+            player_action.add_unit_action(unit, action);
+            player_action.r.merge(&resource_usage);
+        }
+    }
+    // `PlayerAction::fill_with_nones` iterates a clone of `pgs.units`; iterate
+    // the live list instead. Same order, same slot checks, same NONE action.
+    for unit in &pgs.units {
+        if unit.player == player && gs.get_action_assignment(unit).is_none() {
+            let found = player_action
+                .actions
+                .iter()
+                .any(|(existing, _)| existing.slot == unit.slot);
+            if !found {
+                player_action.add_unit_action(unit.clone(), UnitAction::none(10));
+            }
+        }
+    }
+    player_action
 }
 
 impl ConfigurableScript for BasicConfigurableScript {
@@ -991,7 +1147,6 @@ impl ConfigurableScript for BasicConfigurableScript {
         let pgs = gs.pgs();
         let p = gs
             .get_player(player)
-            .cloned()
             .ok_or_else(|| Error::Invalid(format!("puppet script: unknown player {player}")))?;
 
         // Java's action map is keyed by Unit object identity. A cloned/new
@@ -1004,11 +1159,13 @@ impl ConfigurableScript for BasicConfigurableScript {
         }
         self.last_action_pgs = Some(pgs_pointer);
 
-        self.count_units(player, gs);
-        let units = pgs.units.clone();
+        let base_usage = self.count_units(player, gs);
 
+        // Java iterates the live `pgs.getUnits()` list. The fields read here do
+        // not change during the call, so borrowing the units avoids the old
+        // 36-unit `Vec<Unit>` copy on every decision.
         // behavior of bases:
-        for u in &units {
+        for u in &pgs.units {
             if u.type_id == self.base_type
                 && u.player == player
                 && gs.get_action_assignment(u).is_none()
@@ -1018,7 +1175,7 @@ impl ConfigurableScript for BasicConfigurableScript {
         }
 
         // behavior of melee units:
-        for u in &units {
+        for u in &pgs.units {
             let can_attack = self.unit_type(u.type_id).can_attack;
             let can_harvest = self.unit_type(u.type_id).can_harvest;
             if can_attack
@@ -1031,15 +1188,15 @@ impl ConfigurableScript for BasicConfigurableScript {
         }
 
         // behavior of workers:
-        let workers: Vec<Unit> = units
+        let workers: Vec<&Unit> = pgs
+            .units
             .iter()
             .filter(|u| self.unit_type(u.type_id).can_harvest && u.player == player)
-            .cloned()
             .collect();
-        self.workers_behavior(&workers, &p, gs);
+        self.workers_behavior(&workers, p, gs);
 
         // behavior of barracks:
-        for u in &units {
+        for u in &pgs.units {
             if u.type_id == self.barracks_type
                 && u.player == player
                 && gs.get_action_assignment(u).is_none()
@@ -1048,7 +1205,8 @@ impl ConfigurableScript for BasicConfigurableScript {
             }
         }
 
-        Ok(self.layer.translate_actions(player, gs))
+        let pa = translate_actions_with_base(&mut self.layer, player, gs, base_usage);
+        Ok(pa)
     }
 
     fn set_choices(&mut self, choices: &[Choice]) {
@@ -1070,41 +1228,48 @@ impl ConfigurableScript for BasicConfigurableScript {
     fn get_applicable_choice_points(&self, player: i32, gs: &GameState) -> Vec<Options> {
         // This is deliberately a separate counting pass from `count_units`:
         // Java's getApplicableChoicePoints uses slightly different definitions
-        // for own/free resources (see the comments below).
+        // for own/free resources (see the comments below). The neighbour tests
+        // are the same inclusive square as `getUnitsAround`, but without the
+        // per-base/per-resource vector allocations.
         let pgs = gs.pgs();
         let mut nbarracks = 0;
         let mut nbases = 0;
         let mut abandonedbases = 0;
         let mut ownresources = 0;
         let mut freeresources = 0;
+        let resource_type = self.resource_type;
+        let base_type = self.base_type;
+        let barracks_type = self.barracks_type;
 
         for u2 in &pgs.units {
             if u2.player == player {
-                if u2.type_id == self.barracks_type {
+                if u2.type_id == barracks_type {
                     nbarracks += 1;
                 }
-                if u2.type_id == self.base_type {
+                if u2.type_id == base_type {
                     nbases += 1;
-                    let has_resource = pgs
-                        .get_units_around(u2.x, u2.y, BASE_RESOURCE_RADIUS)
-                        .iter()
-                        .any(|a| a.type_id == self.resource_type);
+                    let has_resource =
+                        Self::any_unit_around(pgs, u2.x, u2.y, BASE_RESOURCE_RADIUS, |a| {
+                            a.type_id == resource_type
+                        });
                     if !has_resource {
                         abandonedbases += 1;
                     }
                 }
             }
-            if u2.type_id == self.resource_type {
-                let around = pgs.get_units_around(u2.x, u2.y, BASE_RESOURCE_RADIUS);
-                if around
-                    .iter()
-                    .any(|a| a.player == player && a.type_id == self.base_type)
-                {
+            if u2.type_id == resource_type {
+                let own = Self::any_unit_around(pgs, u2.x, u2.y, BASE_RESOURCE_RADIUS, |a| {
+                    a.player == player && a.type_id == base_type
+                });
+                if own {
                     ownresources += 1;
                 }
                 // Unlike getAction, this only looks for *any* base (the player
                 // check is commented out in Java), and ignores enemies.
-                if !around.iter().any(|a| a.type_id == self.base_type) {
+                let has_base = Self::any_unit_around(pgs, u2.x, u2.y, BASE_RESOURCE_RADIUS, |a| {
+                    a.type_id == base_type
+                });
+                if !has_base {
                     freeresources += 1;
                 }
             }
@@ -1166,15 +1331,9 @@ impl ConfigurableScript for BasicConfigurableScript {
     }
 
     fn clone_script(&self) -> Box<dyn ConfigurableScript> {
-        // Java passes the same PathFinding object and starts with an empty
-        // abstraction-layer action map, then copies the choices.
-        let mut clone = Self::build(
-            &self.utt,
-            AbstractionLayerAI::with_shared_path_finder(Rc::clone(&self.layer.pf)),
-        );
-        clone.choice_points = self.choice_points.clone();
-        clone.choices = self.choices.clone();
-        Box::new(clone)
+        // Java passes the same PathFinding and UnitTypeTable objects and starts
+        // with an empty abstraction-layer action map, then copies the choices.
+        Box::new(self.clone_shell())
     }
 
     fn name(&self) -> &'static str {
@@ -1522,6 +1681,17 @@ impl PuppetGameState {
         Self {
             // Java clones the incoming state in the constructor.
             gs: Rc::new(gs.clone()),
+            hash: puppet_random_next_int(),
+            hash64: puppet_random_next_u64(),
+        }
+    }
+
+    /// Takes ownership of an already-cloned `GameState` (the equivalent of
+    /// Java's `new PuppetGameState(gs.clone())` where the clone is made by the
+    /// caller) without cloning it a second time.
+    fn from_owned(gs: GameState) -> Self {
+        Self {
+            gs: Rc::new(gs),
             hash: puppet_random_next_int(),
             hash64: puppet_random_next_u64(),
         }
@@ -1921,7 +2091,13 @@ struct AbcdNode {
     beta: f32,
     depth: i32,
     next_player_in_simultaneous_node: i32,
-    next_moves: MoveGenerator,
+    /// Java builds the move generator in the `ABCDNode` constructor. The
+    /// generator is only read when the node is expanded, so Rust defers it:
+    /// nodes created at `maxDepth` (the majority, they are evaluated as leaves)
+    /// and game-over nodes never compute their choice combinations. The
+    /// computation is side-effect free, so search order, leaf counts and all
+    /// statistics are unchanged.
+    next_moves: Option<MoveGenerator>,
     best: Option<AbcdResult>,
     following: Option<AbNodeRef>,
 }
@@ -1934,14 +2110,7 @@ impl AbcdNode {
         beta: f32,
         depth: i32,
         next_player_in_simultaneous_node: i32,
-        script: &dyn ConfigurableScript,
     ) -> Self {
-        let to_move = if let Some(prev) = &prev_move {
-            1 - prev.player
-        } else {
-            next_player_in_simultaneous_node
-        };
-        let combinations = script.get_choice_combinations(to_move, gs.game_state());
         Self {
             gs,
             prev_move,
@@ -1949,7 +2118,7 @@ impl AbcdNode {
             beta,
             depth,
             next_player_in_simultaneous_node,
-            next_moves: MoveGenerator::new(combinations, to_move),
+            next_moves: None,
             best: None,
             following: None,
         }
@@ -1961,6 +2130,26 @@ impl AbcdNode {
         } else {
             self.next_player_in_simultaneous_node
         }
+    }
+
+    fn ensure_next_moves(&mut self, script: &dyn ConfigurableScript) {
+        if self.next_moves.is_none() {
+            let to_move = self.to_move();
+            let combinations = script.get_choice_combinations(to_move, self.gs.game_state());
+            self.next_moves = Some(MoveGenerator::new(combinations, to_move));
+        }
+    }
+
+    fn moves(&self) -> &MoveGenerator {
+        self.next_moves
+            .as_ref()
+            .expect("ABCD node expanded without initializing its moves")
+    }
+
+    fn moves_mut(&mut self) -> &mut MoveGenerator {
+        self.next_moves
+            .as_mut()
+            .expect("ABCD node expanded without initializing its moves")
     }
 
     fn set_result(&mut self, result: AbcdResult, node: &AbNodeRef, is_max_player: bool) {
@@ -1987,7 +2176,9 @@ impl AbcdNode {
             self.following = Some(Rc::clone(node));
         }
         if self.alpha >= self.beta {
-            self.next_moves.ab_cut();
+            if let Some(next_moves) = self.next_moves.as_mut() {
+                next_moves.ab_cut();
+            }
         }
     }
 }
@@ -2209,20 +2400,21 @@ impl PuppetSearchAB {
     }
 
     /// Java's `startNewComputation(int, GameState)`. Java's callers pass a cloned
-    /// state; this method clones once more like `new PuppetGameState(gs.clone())`.
+    /// state; `PuppetGameState::from_owned` takes that clone over instead of
+    /// deep-cloning it a second time.
     pub fn start_new_computation(&mut self, player: i32, gs: GameState) {
         self.max_player = player;
-        self.base.last_search_frame = gs.get_time();
+        let root_state = PuppetGameState::from_owned(gs);
+        self.base.last_search_frame = root_state.game_state().get_time();
         self.base.last_search_time = Some(Instant::now());
         self.stack.clear();
         let root = AbcdNode::new(
-            PuppetGameState::new(&gs),
+            root_state,
             None,
             -VICTORY,
             VICTORY,
             0,
             self.max_player,
-            self.base.script.as_ref(),
         );
         let root = Rc::new(RefCell::new(root));
         self.stack.push(Rc::clone(&root));
@@ -2312,7 +2504,6 @@ impl PuppetSearchAB {
                     VICTORY,
                     0,
                     self.max_player,
-                    self.base.script.as_ref(),
                 );
                 let root = Rc::new(RefCell::new(root));
                 self.stack.push(Rc::clone(&root));
@@ -2400,8 +2591,8 @@ impl PuppetSearchAB {
                         current.borrow().gs.game_state(),
                     );
                     let (last_move, is_max_player) = {
-                        let p = parent.borrow_mut();
-                        (p.next_moves.last(), p.to_move() == self.max_player)
+                        let p = parent.borrow();
+                        (p.moves().last(), p.to_move() == self.max_player)
                     };
                     parent.borrow_mut().set_result(
                         AbcdResult {
@@ -2411,76 +2602,85 @@ impl PuppetSearchAB {
                         &current,
                         is_max_player,
                     );
-                } else if current.borrow().next_moves.has_next() {
-                    // check children
-                    if self.tt_enabled && current.borrow().next_moves.current == 0 {
-                        // if first child, check TT first
-                        let state = current.borrow().gs.clone();
-                        let best_move = self
-                            .tt_table
-                            .lookup(&state)
-                            .and_then(|entry| entry.best_move.clone());
-                        self.tt_queries += 1;
-                        if let Some(best_move) = best_move {
-                            current.borrow_mut().next_moves.swap_front(&best_move);
-                            self.tt_hits += 1;
-                        }
-                    }
-                    let move_ = current.borrow_mut().next_moves.next();
-                    let (alpha, beta, depth, next_player) = {
-                        let c = current.borrow();
-                        (c.alpha, c.beta, c.depth, c.next_player_in_simultaneous_node)
-                    };
-                    let child = AbcdNode::new(
-                        PuppetGameState::copy_of(&current.borrow().gs),
-                        Some(move_),
-                        alpha,
-                        beta,
-                        depth + 1,
-                        1 - next_player,
-                        self.base.script.as_ref(),
-                    );
-                    self.stack.push(Rc::new(RefCell::new(child)));
                 } else {
-                    // all children checked, return up
-                    self.stack.pop();
-                    let (best, alpha, beta, depth) = {
-                        let c = current.borrow();
-                        let best = c
-                            .best
-                            .clone()
-                            .expect("ABCD node finished without a best result");
-                        (best, c.alpha, c.beta, c.depth)
-                    };
-                    if let Some(parent) = self.stack.last() {
-                        let (last_move, is_max_player) = {
-                            let p = parent.borrow_mut();
-                            (p.next_moves.last(), p.to_move() == self.max_player)
-                        };
-                        parent.borrow_mut().set_result(
-                            AbcdResult {
-                                m: last_move,
-                                score: best.score,
-                            },
-                            &current,
-                            is_max_player,
-                        );
+                    {
+                        let script = self.base.script.as_ref();
+                        current.borrow_mut().ensure_next_moves(script);
                     }
-                    if self.tt_enabled {
-                        let state = current.borrow().gs.clone();
-                        self.tt_table.store(
-                            &state,
-                            &best.m,
-                            best.score,
+                    if current.borrow().moves().has_next() {
+                        // check children
+                        if self.tt_enabled && current.borrow().moves().current == 0 {
+                            // if first child, check TT first
+                            let state = current.borrow().gs.clone();
+                            let best_move = self
+                                .tt_table
+                                .lookup(&state)
+                                .and_then(|entry| entry.best_move.clone());
+                            self.tt_queries += 1;
+                            if let Some(best_move) = best_move {
+                                current.borrow_mut().moves_mut().swap_front(&best_move);
+                                self.tt_hits += 1;
+                            }
+                        }
+                        let move_ = current.borrow_mut().moves_mut().next();
+                        let (alpha, beta, depth, next_player) = {
+                            let c = current.borrow();
+                            (c.alpha, c.beta, c.depth, c.next_player_in_simultaneous_node)
+                        };
+                        let child = AbcdNode::new(
+                            PuppetGameState::copy_of(&current.borrow().gs),
+                            Some(move_),
                             alpha,
                             beta,
-                            max_depth - depth,
+                            depth + 1,
+                            1 - next_player,
                         );
+                        self.stack.push(Rc::new(RefCell::new(child)));
+                    } else {
+                        // all children checked, return up
+                        self.stack.pop();
+                        let (best, alpha, beta, depth) = {
+                            let c = current.borrow();
+                            let best = c
+                                .best
+                                .clone()
+                                .expect("ABCD node finished without a best result");
+                            (best, c.alpha, c.beta, c.depth)
+                        };
+                        if let Some(parent) = self.stack.last() {
+                            let (last_move, is_max_player) = {
+                                let p = parent.borrow();
+                                (p.moves().last(), p.to_move() == self.max_player)
+                            };
+                            parent.borrow_mut().set_result(
+                                AbcdResult {
+                                    m: last_move,
+                                    score: best.score,
+                                },
+                                &current,
+                                is_max_player,
+                            );
+                        }
+                        if self.tt_enabled {
+                            let state = current.borrow().gs.clone();
+                            self.tt_table.store(
+                                &state,
+                                &best.m,
+                                best.score,
+                                alpha,
+                                beta,
+                                max_depth - depth,
+                            );
+                        }
                     }
                 }
             } else {
                 // second side to choose a move
-                if current.borrow().next_moves.has_next() {
+                {
+                    let script = self.base.script.as_ref();
+                    current.borrow_mut().ensure_next_moves(script);
+                }
+                if current.borrow().moves().has_next() {
                     let (depth, prev_move, next_player) = {
                         let c = current.borrow();
                         (
@@ -2489,7 +2689,7 @@ impl PuppetSearchAB {
                             c.next_player_in_simultaneous_node,
                         )
                     };
-                    if self.tt_enabled && current.borrow().next_moves.current == 0 {
+                    if self.tt_enabled && current.borrow().moves().current == 0 {
                         // if first child, check TT first
                         let state = current.borrow().gs.clone();
                         let best_move = self
@@ -2498,11 +2698,11 @@ impl PuppetSearchAB {
                             .and_then(|entry| entry.best_move.clone());
                         self.tt_queries += 1;
                         if let Some(best_move) = best_move {
-                            current.borrow_mut().next_moves.swap_front(&best_move);
+                            current.borrow_mut().moves_mut().swap_front(&best_move);
                             self.tt_hits += 1;
                         }
                     }
-                    let next = current.borrow_mut().next_moves.next();
+                    let next = current.borrow_mut().moves_mut().next();
 
                     let mut gs2 = None;
                     if self.ct_enabled {
@@ -2562,7 +2762,6 @@ impl PuppetSearchAB {
                         beta,
                         depth + 1,
                         next_player,
-                        self.base.script.as_ref(),
                     );
                     self.stack.push(Rc::new(RefCell::new(child)));
                 } else {
@@ -2586,8 +2785,8 @@ impl PuppetSearchAB {
                             .expect("second-side node always has a parent"),
                     );
                     let (last_move, is_max_player) = {
-                        let p = parent.borrow_mut();
-                        (p.next_moves.last(), p.to_move() == self.max_player)
+                        let p = parent.borrow();
+                        (p.moves().last(), p.to_move() == self.max_player)
                     };
                     parent.borrow_mut().set_result(
                         AbcdResult {
