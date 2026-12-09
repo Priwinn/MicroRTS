@@ -27,6 +27,12 @@ queued so parallel editing could not pollute timing measurements.
 Puppet batch 2 (`be30f0d`/`5898628`) was rejected: 8x8 −1.9%, melee +2.5%
 versus batch 1, within noise and not worth the representation risk.
 
+Minimax batch 2 is committed on branch `ai-opt-minimax-b2` as `af9fae0` but is
+**not merged or validated**. It adds scratch playout state via
+`GameState::clone_from`, reservation-based action translation, and greedy-scan
+clone removal; expected additional ABCD/IDABCD gain is 6–15%. Validation,
+equivalence and timing are paused with the rest of the evaluation queue.
+
 ## Environment effect on AI workloads
 
 Fixed 8x8: Puppet **−29%**, IDABCD **−41%**, PGSAI −9%, Coac −12%, mayari −9%,
