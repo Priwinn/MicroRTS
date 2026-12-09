@@ -1,6 +1,7 @@
 use std::path::Path;
 use std::sync::Arc;
 
+use microrts::action::UnitAction;
 use microrts::ai::abstraction::WorkerRush;
 use microrts::ai::evaluation::SimpleSqrtEvaluationFunction;
 use microrts::ai::minimax::{
@@ -55,8 +56,17 @@ impl ConfigurableScript for ReverseChoiceScript {
         self.set_default_choices();
     }
 
-    fn get_action(&mut self, _player: i32, _gs: &GameState) -> microrts::Result<PlayerAction> {
-        Ok(PlayerAction::new())
+    fn get_action(&mut self, player: i32, gs: &GameState) -> microrts::Result<PlayerAction> {
+        // The AB search's second-side expansion simulates with this script.
+        // An empty PlayerAction issues nothing, so game time would never
+        // advance and the simulation would loop forever. Issue a legal wait
+        // for every own unit instead; the choice-point assertions are
+        // unaffected because get_action ignores the selected option values.
+        let mut pa = PlayerAction::new();
+        for unit in gs.get_units().iter().filter(|unit| unit.player == player) {
+            pa.actions.push((unit.clone(), UnitAction::none(1)));
+        }
+        Ok(pa)
     }
 
     fn set_choices(&mut self, choices: &[Choice]) {
@@ -168,7 +178,6 @@ fn choice_combinations_use_collection_positions_or_enum_ordinals() {
 
 #[test]
 fn puppet_fixed_search_wraps_custom_choice_points() {
-    let utt = utt();
     let gs = state();
     let mut search = PuppetSearchABFixed::with_budgets(
         -1,
@@ -319,7 +328,6 @@ fn puppet_mcts_fixed_clone_keeps_the_tree() {
 
 #[test]
 fn idrtminimax_randomized_fixed_actually_runs_randomized_search() {
-    let utt = utt();
     let gs = state();
 
     let mut faithful = IDRTMinimaxRandomized::with_time_budget_and_repeats(20, 1);
@@ -368,7 +376,7 @@ fn fixed_controllers_play_legal_8x8_smoke_games() {
     no_plan.set_iterations_budget(20);
     play_smoke(Box::new(no_plan));
 
-    let mut ab = PuppetSearchABFixed::with_budgets(
+    let ab = PuppetSearchABFixed::with_budgets(
         -1,
         20,
         -1,

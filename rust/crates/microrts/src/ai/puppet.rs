@@ -4659,7 +4659,7 @@ mod fixed_tests {
                 .unwrap();
         }
         let mut gs = GameState::new(pgs, utt.clone());
-        let target = 4 + 1 * 5;
+        let target = 9; // position (4, 1) on a width-5 map
 
         let mut faithful = PuppetFloodFillPathFinder::default();
         let first = faithful.find_path_to_position_in_range(&start, target, 0, &gs, None);
