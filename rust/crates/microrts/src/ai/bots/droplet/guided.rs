@@ -27,6 +27,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use crate::action::{PlayerAction, PlayerActionGenerator};
+use crate::ai::bots::droplet::fixes::DropletFixes;
 use crate::ai::core::{
     AIWithComputationBudget, InterruptibleAI, ParameterSpecification, ParameterType, ParameterValue,
 };
@@ -55,6 +56,7 @@ pub struct GuidedGreedyNaiveMCTSNode {
     pub unit_action_table: Option<Vec<UnitActionTableEntry>>,
     pub evaluation_bound: f64,
     pub multipliers: Vec<BigUint>,
+    pub fixes: DropletFixes,
 }
 
 impl GuidedGreedyNaiveMCTSNode {
@@ -72,6 +74,7 @@ impl GuidedGreedyNaiveMCTSNode {
         evaluation_bound: f64,
         creation_id: i32,
         force_exploration_of_non_sampled_actions: bool,
+        fixes: DropletFixes,
     ) -> Result<Self> {
         let mut base = MCTSNode::new(gs, -1, parent, depth);
         base.creation_id = creation_id;
@@ -130,6 +133,7 @@ impl GuidedGreedyNaiveMCTSNode {
             unit_action_table,
             evaluation_bound,
             multipliers,
+            fixes,
         })
     }
 
@@ -464,6 +468,55 @@ fn select_leaf_using_local_mabs(
     )
 }
 
+/// Guide index selected by `GuidedGreedyNaiveMCTSNode.selectLeafUsingLocalMABs`.
+///
+/// `node_type` is `0` for a max-player node and `1` for a min-player node.
+/// Exposed so the acting-player correction can be tested without running a
+/// search.
+pub fn guide_index(
+    gs: &GameState,
+    maxplayer: i32,
+    node_type: i32,
+    fixes: DropletFixes,
+) -> usize {
+    let (width, height) = {
+        let pgs = gs.pgs();
+        (pgs.width(), pgs.height())
+    };
+    let acting_player = if maxplayer == 0 {
+        node_type
+    } else {
+        1 - node_type
+    };
+    // Java always scans the max player's Barracks. The fixed variant scans the
+    // player that is actually acting at this node.
+    let barracks_player = if fixes.guide_index_acting_player {
+        acting_player
+    } else {
+        maxplayer
+    };
+    let mut index = 0usize;
+    if width <= 8 && height <= 8 {
+        index = 1;
+    } else if width <= 9 && height <= 8 {
+        index = 2;
+    } else if width <= 16 && height <= 16 {
+        index = 1;
+        for unit in gs.get_units() {
+            if unit.player == barracks_player
+                && gs
+                    .utt()
+                    .get_unit_type(unit.type_id)
+                    .is_some_and(|t| t.name == "Barracks")
+            {
+                index = 0;
+                break;
+            }
+        }
+    }
+    index
+}
+
 /// The `GNS.GuidedGreedyNaiveMCTSNode.selectLeafUsingLocalMABs` guidance
 /// branch.
 #[allow(clippy::too_many_arguments)]
@@ -482,48 +535,32 @@ fn guided_expansion(
     rng: &mut JavaRandom,
     guides: &mut [SharedScript],
 ) -> Result<usize> {
-    let (width, height) = {
-        let pgs = nodes[node_index].base.gs.pgs();
-        (pgs.width(), pgs.height())
-    };
-    let mut index = 0usize;
-    if width <= 8 && height <= 8 {
-        index = 1;
-    } else if width <= 9 && height <= 8 {
-        index = 2;
-    } else if width <= 16 && height <= 16 {
-        index = 1;
-        for unit in nodes[node_index].base.gs.get_units() {
-            if unit.player == maxplayer
-                && nodes[node_index]
-                    .base
-                    .gs
-                    .utt()
-                    .get_unit_type(unit.type_id)
-                    .is_some_and(|t| t.name == "Barracks")
-            {
-                index = 0;
-                break;
-            }
-        }
-    }
-    if guides.is_empty() || index >= guides.len() {
-        return Err(Error::Invalid(format!(
-            "GuidedGreedyNaiveMCTS has no guide script at index {index}"
-        )));
-    }
-
     let node_type = nodes[node_index].base.node_type;
     let acting_player = if maxplayer == 0 {
         node_type
     } else {
         1 - node_type
     };
-    // Java calls reset() before every guide query. This is important for
-    // WorkerRushPlusPlus and EconomyLightRush, which keep per-call action maps.
+    let index = guide_index(
+        &nodes[node_index].base.gs,
+        maxplayer,
+        node_type,
+        nodes[node_index].fixes,
+    );
+    if guides.is_empty() || index >= guides.len() {
+        return Err(Error::Invalid(format!(
+            "GuidedGreedyNaiveMCTS has no guide script at index {index}"
+        )));
+    }
+
+    // Java calls reset() before every guide query. The fixed search resets the
+    // guides once per decision (in start_new_computation) and preserves their
+    // state across guided expansions within that decision.
     let guidance = {
         let mut script = guides[index].borrow_mut();
-        script.reset();
+        if !nodes[node_index].fixes.guide_reset_per_query {
+            script.reset();
+        }
         script.get_action(acting_player, &nodes[node_index].base.gs)?
     };
 
@@ -598,6 +635,7 @@ fn add_child(
     let depth = nodes[node_index].base.depth + 1;
     let evaluation_bound = nodes[node_index].evaluation_bound;
     let force = nodes[node_index].force_exploration_of_non_sampled_actions;
+    let fixes = nodes[node_index].fixes;
     let gs2 = nodes[node_index].base.gs.clone_issue(&mut pa2);
     let child = GuidedGreedyNaiveMCTSNode::new(
         maxplayer,
@@ -608,6 +646,7 @@ fn add_child(
         evaluation_bound,
         creation_id,
         force,
+        fixes,
     )?;
     let child_index = nodes.len();
     nodes.push(child);
@@ -734,6 +773,8 @@ pub struct GuidedGreedyNaiveMCTS {
     pub total_cycles_executed: i64,
     pub total_actions_issued: i64,
     pub total_time: i64,
+
+    pub fixes: DropletFixes,
 }
 
 impl GuidedGreedyNaiveMCTS {
@@ -815,6 +856,7 @@ impl GuidedGreedyNaiveMCTS {
             total_cycles_executed: 0,
             total_actions_issued: 0,
             total_time: 0,
+            fixes: DropletFixes::NONE,
         }
     }
 
@@ -902,6 +944,7 @@ impl GuidedGreedyNaiveMCTS {
             self.evaluation.upper_bound(gs) as f64,
             self.current_iteration,
             self.force_exploration_of_non_sampled_actions,
+            self.fixes,
         )
     }
 
@@ -913,6 +956,11 @@ impl GuidedGreedyNaiveMCTS {
     pub fn start_new_computation(&mut self, player: i32, gs: GameState) -> Result<()> {
         self.player = player;
         self.current_iteration = 0;
+        if self.fixes.guide_reset_per_query {
+            for guide in &mut self.guides {
+                guide.borrow_mut().reset();
+            }
+        }
         let root = self.create_root(player, &gs)?;
         match &root.move_generator {
             Some(generator) => {
@@ -1105,6 +1153,12 @@ impl GuidedGreedyNaiveMCTS {
         )
     }
 
+    /// Concrete clone used by tests and by fixed wrappers that need to inspect
+    /// the cloned search configuration.
+    pub fn clone_search(&self) -> Self {
+        self.clone_internal()
+    }
+
     pub(crate) fn clone_internal(&self) -> Self {
         Self {
             time_budget_ms: self.time_budget_ms,
@@ -1134,8 +1188,12 @@ impl GuidedGreedyNaiveMCTS {
             discount_l: self.discount_l,
             discount_g: self.discount_g,
             // The Java clone uses the constructor without a global strategy, so
-            // a custom strategy is lost.
-            global_strategy: GuidedGreedyNaiveMCTSNode::E_GREEDY,
+            // a custom strategy is lost. The fixed search keeps it.
+            global_strategy: if self.fixes.clone_preserves_strategy {
+                self.global_strategy
+            } else {
+                GuidedGreedyNaiveMCTSNode::E_GREEDY
+            },
             force_exploration_of_non_sampled_actions: self.force_exploration_of_non_sampled_actions,
             tree_depth: 0,
             max_actions_so_far: 0,
@@ -1143,6 +1201,7 @@ impl GuidedGreedyNaiveMCTS {
             total_cycles_executed: 0,
             total_actions_issued: 0,
             total_time: 0,
+            fixes: self.fixes,
         }
     }
 }

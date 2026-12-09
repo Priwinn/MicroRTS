@@ -44,6 +44,7 @@ use crate::action::{
     PlayerAction, ResourceUsage, UnitAction, DIRECTION_DOWN, DIRECTION_LEFT, DIRECTION_RIGHT,
     DIRECTION_UP, TYPE_ATTACK_LOCATION, TYPE_HARVEST, TYPE_MOVE, TYPE_PRODUCE, TYPE_RETURN,
 };
+use crate::ai::bots::grojoa3n::fixes::GrojoFixes;
 use crate::error::{Error, Result};
 use crate::pathfinding::{AStarPathFinder, PathFinder};
 use crate::pgs::PhysicalGameState;
@@ -124,6 +125,7 @@ struct ScriptContext {
     pf: AStarPathFinder,
     used_commands: HashSet<String>,
     counter_by_function: HashMap<u64, String>,
+    fixes: GrojoFixes,
 }
 
 fn type_ids_for_names(utt: &UnitTypeTable, names: &[&str]) -> Result<Vec<UnitTypeId>> {
@@ -253,6 +255,7 @@ fn target_by_behavior(
     target_player: i32,
     behavior: Behavior,
     ally: &Unit,
+    fixes: GrojoFixes,
 ) -> Option<Unit> {
     let mut best: Option<Unit> = None;
     let mut best_value: i32 = 0;
@@ -260,11 +263,16 @@ fn target_by_behavior(
         if other.player < 0 || other.player != target_player {
             continue;
         }
+        let health = if fixes.health_behavior_current_hp {
+            other.hitpoints
+        } else {
+            max_hp(gs, other)
+        };
         let value = match behavior {
             Behavior::Closest => (other.x - ally.x).abs() + (other.y - ally.y).abs(),
             Behavior::Farthest => (other.x - ally.x).abs() + (other.y - ally.y).abs(),
-            Behavior::LessHealthy => max_hp(gs, other),
-            Behavior::MostHealthy => max_hp(gs, other),
+            Behavior::LessHealthy => health,
+            Behavior::MostHealthy => health,
             Behavior::Strongest => max_damage(gs, other),
             Behavior::Weakest => max_damage(gs, other),
         };
@@ -586,6 +594,7 @@ fn quantity_units_built_build(
     current: &PlayerAction,
     player: i32,
     construction: ConstructionType,
+    fixes: GrojoFixes,
 ) -> i32 {
     let type_ids: Vec<UnitTypeId> = match construction {
         ConstructionType::Base => gs.utt().index_of_name("Base").into_iter().collect(),
@@ -605,10 +614,24 @@ fn quantity_units_built_build(
     for type_id in &type_ids {
         quantity += count_units_by_type(gs, player, *type_id);
     }
-    // Java bug: it compares the *source* unit's type, not the produced type.
-    for (unit, _) in &current.actions {
-        if type_ids.contains(&unit.type_id) {
-            quantity += 1;
+    if fixes.produced_type_build_count {
+        // Count only structures actually being produced, by produced type.
+        for (_, action) in &current.actions {
+            if action.action_type != TYPE_PRODUCE {
+                continue;
+            }
+            if let Some(produced) = action.unit_type {
+                if type_ids.contains(&produced) {
+                    quantity += 1;
+                }
+            }
+        }
+    } else {
+        // Java bug: it compares the *source* unit's type, not the produced type.
+        for (unit, _) in &current.actions {
+            if type_ids.contains(&unit.type_id) {
+                quantity += 1;
+            }
         }
     }
     quantity
@@ -1072,7 +1095,9 @@ impl AttackCommand {
             if gs.get_action_assignment(&ally).is_some() {
                 continue;
             }
-            let Some(target) = target_by_behavior(gs, target_player, self.behavior, &ally) else {
+            let Some(target) =
+                target_by_behavior(gs, target_player, self.behavior, &ally, ctx.fixes)
+            else {
                 continue;
             };
             let Some(action) = attack_action(ctx, gs, &ally, &target, &resources) else {
@@ -1200,17 +1225,22 @@ impl BuildCommand {
         _unit: Option<&Unit>,
         utt: &UnitTypeTable,
     ) -> Result<PlayerAction> {
-        if self.quantity <= quantity_units_built_build(gs, &current, player, self.construction) {
+        if self.quantity
+            <= quantity_units_built_build(gs, &current, player, self.construction, ctx.fixes)
+        {
             return Ok(current);
         }
         let type_id = construction_type_id(gs, self.construction)?;
         let resources_used_now = resources_in_current_action(&current, utt)
             + gs.get_resource_usage().get_resources_used(player as usize);
-        // Java bug: always charges the Barracks cost, even for a Base.
-        let cost = utt
-            .index_of_name("Barracks")
-            .map(|id| utt.unit_types[id].cost)
-            .unwrap_or(0);
+        let cost = if ctx.fixes.build_cost_by_target {
+            utt.unit_types[type_id].cost
+        } else {
+            // Java bug: always charges the Barracks cost, even for a Base.
+            utt.index_of_name("Barracks")
+                .map(|id| utt.unit_types[id].cost)
+                .unwrap_or(0)
+        };
         if player_resources(gs, player) - resources_used_now < cost {
             return Ok(current);
         }
@@ -1342,7 +1372,9 @@ impl MoveToUnitCommand {
             if gs.get_action_assignment(&ally).is_some() {
                 continue;
             }
-            let Some(target) = target_by_behavior(gs, target_player, self.behavior, &ally) else {
+            let Some(target) =
+                target_by_behavior(gs, target_player, self.behavior, &ally, ctx.fixes)
+            else {
                 continue;
             };
             let Some(action) = move_to_unit_action(ctx, gs, &ally, &target, &resources) else {
@@ -1688,10 +1720,19 @@ pub struct ChromosomeAI {
     original_grammar: String,
     used_commands: HashSet<String>,
     counter_by_function: HashMap<u64, String>,
+    fixes: GrojoFixes,
 }
 
 impl ChromosomeAI {
     pub fn from_grammar(utt: &UnitTypeTable, code: &str) -> Result<Self> {
+        Self::from_grammar_with_fixes(utt, code, GrojoFixes::NONE)
+    }
+
+    pub fn from_grammar_with_fixes(
+        utt: &UnitTypeTable,
+        code: &str,
+        fixes: GrojoFixes,
+    ) -> Result<Self> {
         let mut parser = Parser::new(code, utt);
         let commands = parser.parse()?;
         Ok(Self {
@@ -1701,7 +1742,12 @@ impl ChromosomeAI {
             original_grammar: code.to_string(),
             used_commands: HashSet::new(),
             counter_by_function: HashMap::new(),
+            fixes,
         })
+    }
+
+    pub fn fixes(&self) -> GrojoFixes {
+        self.fixes
     }
 
     pub fn get_action(&mut self, player: i32, gs: &GameState) -> Result<PlayerAction> {
@@ -1709,6 +1755,7 @@ impl ChromosomeAI {
             pf: AStarPathFinder::default(),
             used_commands: std::mem::take(&mut self.used_commands),
             counter_by_function: std::mem::take(&mut self.counter_by_function),
+            fixes: self.fixes,
         };
         let mut current = PlayerAction::new();
         for command in &mut self.commands {
@@ -1731,7 +1778,8 @@ impl ChromosomeAI {
     /// Java's `ChromosomeAI.clone`: reinterpret the grammar and copy the
     /// per-unit command history, but reset `usedCommands` and harvest targets.
     pub fn clone_script(&self) -> Result<Self> {
-        let mut cloned = Self::from_grammar(&self.utt, &self.original_grammar)?;
+        let mut cloned =
+            Self::from_grammar_with_fixes(&self.utt, &self.original_grammar, self.fixes)?;
         cloned.name = self.name.clone();
         cloned.counter_by_function = self.counter_by_function.clone();
         Ok(cloned)

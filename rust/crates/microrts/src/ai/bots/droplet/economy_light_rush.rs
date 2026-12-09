@@ -19,6 +19,7 @@ use std::collections::{BTreeMap, HashSet};
 
 use crate::action::PlayerAction;
 use crate::ai::bots::droplet::abstraction::GnsAbstractionLayer;
+use crate::ai::bots::droplet::fixes::DropletFixes;
 use crate::ai::{ParameterSpecification, ParameterType, ParameterValue, AI};
 use crate::error::{Error, Result};
 use crate::pathfinding::AStarPathFinder;
@@ -37,12 +38,21 @@ pub struct EconomyLightRush {
     n_worker_base: i32,
     resources_used: i32,
     seed: i64,
+    fixes: DropletFixes,
 }
 
 impl EconomyLightRush {
     pub fn new(utt: UnitTypeTable, seed: i64) -> Self {
+        Self::with_fixes(utt, seed, DropletFixes::NONE)
+    }
+
+    pub fn with_fixes(utt: UnitTypeTable, seed: i64, fixes: DropletFixes) -> Self {
         let mut ai = Self {
-            layer: GnsAbstractionLayer::from_boxed(Box::new(AStarPathFinder::default()), seed),
+            layer: GnsAbstractionLayer::from_boxed_with_fixes(
+                Box::new(AStarPathFinder::default()),
+                seed,
+                fixes,
+            ),
             utt: utt.clone(),
             worker_type: 0,
             base_type: 0,
@@ -53,6 +63,7 @@ impl EconomyLightRush {
             n_worker_base: 6,
             resources_used: 0,
             seed,
+            fixes,
         };
         ai.reset_unit_types(&utt);
         ai
@@ -360,8 +371,14 @@ impl AI for EconomyLightRush {
             .cloned()
             .ok_or_else(|| Error::Invalid(format!("unknown player {player}")))?;
         self.resources_used = gs.get_resource_usage().get_resources_used(player as usize);
-        // Java tests `height <= 16` twice.
-        if gs.pgs().height() <= 16 {
+        // Java tests `height <= 16` twice. The fixed variant checks both axes,
+        // which is what the repeated condition was clearly meant to do.
+        let small_map = if self.fixes.economy_worker_limit {
+            gs.pgs().width() <= 16 && gs.pgs().height() <= 16
+        } else {
+            gs.pgs().height() <= 16
+        };
+        if small_map {
             self.n_worker_base = 3;
         }
 
@@ -416,7 +433,11 @@ impl AI for EconomyLightRush {
     fn clone_box(&self) -> Box<dyn AI> {
         // Java's clone creates a fresh layer (and its random source). The seed
         // is retained so the Rust port stays reproducible across clones.
-        Box::new(EconomyLightRush::new(self.utt.clone(), self.seed))
+        Box::new(EconomyLightRush::with_fixes(
+            self.utt.clone(),
+            self.seed,
+            self.fixes,
+        ))
     }
 
     fn name(&self) -> &'static str {

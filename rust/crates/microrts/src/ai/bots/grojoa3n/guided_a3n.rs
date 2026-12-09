@@ -42,11 +42,12 @@ use crate::state::GameState;
 use crate::units::UnitTypeTable;
 use crate::PlayerAction;
 
+use super::fixes::GrojoFixes;
 use super::generator::SharedScripts;
 
-fn make_scripts(utt: &UnitTypeTable, seed: i64) -> SharedScripts {
+fn make_scripts(utt: &UnitTypeTable, seed: i64, fixes: GrojoFixes) -> SharedScripts {
     Rc::new(RefCell::new(vec![
-        Box::new(Rojo::with_seed(utt, seed)) as Box<dyn AI>
+        Box::new(Rojo::with_seed_and_fixes(utt, seed, fixes)) as Box<dyn AI>
     ]))
 }
 
@@ -92,6 +93,7 @@ pub struct GuidedA3NW {
     pub name: String,
     pub scripts: SharedScripts,
     pub reset_search: bool,
+    pub fixes: GrojoFixes,
 }
 
 impl GuidedA3NW {
@@ -149,6 +151,7 @@ impl GuidedA3NW {
             name: String::new(),
             scripts: Rc::new(RefCell::new(Vec::new())),
             reset_search: true,
+            fixes: GrojoFixes::NONE,
         }
     }
 
@@ -158,6 +161,14 @@ impl GuidedA3NW {
     }
 
     pub fn with_utt_seed(utt: &UnitTypeTable, seed: i64) -> Self {
+        Self::with_utt_seed_and_fixes(utt, seed, GrojoFixes::NONE)
+    }
+
+    pub fn with_utt_seed_and_fixes(
+        utt: &UnitTypeTable,
+        seed: i64,
+        fixes: GrojoFixes,
+    ) -> Self {
         let mut ai = Self::with_parameters(
             100,
             -1,
@@ -179,8 +190,13 @@ impl GuidedA3NW {
         ai.behavior = "ManagerClosestEnemy".to_string();
         ai.quantity_units = 1;
         ai.name = "GA3N-Rojo".to_string();
-        ai.scripts = make_scripts(utt, seed);
+        ai.fixes = fixes;
+        ai.scripts = make_scripts(utt, seed, fixes);
         ai
+    }
+
+    pub fn fixes(&self) -> GrojoFixes {
+        self.fixes
     }
 
     pub fn display_name(&self) -> &str {
@@ -379,7 +395,17 @@ impl GuidedA3NW {
             gameover = gs2.cycle()?;
         }
         if gs2.can_execute_any_action(player) {
-            if self.reset_search {
+            let stale_tree = self
+                .gs_to_start_from
+                .as_ref()
+                .map_or(true, |start| start.get_time() != gs2.get_time());
+            if self.fixes.search_interruption_new_tree {
+                // The idle-frame simulation advanced to a new decision. Reusing
+                // the old root would search a tree attached to an older state.
+                if self.reset_search || stale_tree {
+                    self.start_new_computation(player, gs2)?;
+                }
+            } else if self.reset_search {
                 self.start_new_computation(player, gs2)?;
             }
             return Ok(true);
@@ -387,7 +413,43 @@ impl GuidedA3NW {
         Ok(false)
     }
 
-    fn clone_internal(&self) -> Self {
+    pub(crate) fn clone_internal(&self) -> Self {
+        if self.fixes.clone_usable {
+            let mut cloned = Self::with_parameters(
+                self.time_budget_ms,
+                self.iterations,
+                self.max_simulation_time,
+                self.max_tree_depth,
+                self.epsilon_l,
+                self.discount_l,
+                self.epsilon_g,
+                self.discount_g,
+                self.epsilon_0,
+                self.discount_0,
+                self.playout_policy.clone_box(),
+                Arc::clone(&self.evaluation),
+                self.force_exploration_of_non_sampled_actions,
+                self.seed,
+            );
+            cloned.utt = self.utt.clone();
+            cloned.class_generator_move = self.class_generator_move.clone();
+            cloned.behavior = self.behavior.clone();
+            cloned.quantity_units = self.quantity_units;
+            cloned.name = self.name.clone();
+            cloned.global_strategy = self.global_strategy;
+            cloned.initial_epsilon_l = self.epsilon_l;
+            cloned.initial_epsilon_g = self.epsilon_g;
+            cloned.initial_epsilon_0 = self.epsilon_0;
+            cloned.fixes = self.fixes;
+            let scripts: Vec<Box<dyn AI>> = self
+                .scripts
+                .borrow()
+                .iter()
+                .map(|script| script.clone_box())
+                .collect();
+            cloned.scripts = Rc::new(RefCell::new(scripts));
+            return cloned;
+        }
         // Java's `clone()` constructor does not receive `utt`, `behavior`,
         // `scripts` or `name`, so the clone is not usable for a real search.
         let mut cloned = Self::with_parameters(
@@ -423,7 +485,11 @@ impl AI for GuidedA3NW {
         self.total_time = 0;
         self.current_iteration = 0;
         self.reset_search = true;
-        self.scripts = make_scripts(&self.utt, self.seed);
+        if self.fixes.reset_preserves_scripts {
+            self.scripts = make_scripts(&self.utt, self.seed, self.fixes);
+        } else {
+            self.scripts = make_scripts(&self.utt, self.seed, GrojoFixes::NONE);
+        }
         // Java keeps the same `Random` object across reset; reseeding keeps the
         // Rust controller reproducible, which every other port does as well.
         self.rng = JavaRandom::new(self.seed);
@@ -431,7 +497,12 @@ impl AI for GuidedA3NW {
 
     fn get_action(&mut self, player: i32, gs: &GameState) -> Result<PlayerAction> {
         if gs.can_execute_any_action(player) {
-            if self.reset_search {
+            let stale_tree = self.fixes.search_interruption_new_tree
+                && self
+                    .gs_to_start_from
+                    .as_ref()
+                    .is_some_and(|start| start.get_time() != gs.get_time());
+            if self.reset_search || stale_tree {
                 self.start_new_computation(player, gs.clone())?;
             }
             self.compute_during_one_game_frame()?;
@@ -570,6 +641,7 @@ pub struct GuidedRojoA3N {
     pub time_budget: i32,
     pub iterations_budget: i32,
     pub seed: i64,
+    pub fixes: GrojoFixes,
 }
 
 impl GuidedRojoA3N {
@@ -578,16 +650,21 @@ impl GuidedRojoA3N {
     }
 
     pub fn with_seed(utt: &UnitTypeTable, seed: i64) -> Self {
+        Self::with_seed_and_fixes(utt, seed, GrojoFixes::NONE)
+    }
+
+    pub fn with_seed_and_fixes(utt: &UnitTypeTable, seed: i64, fixes: GrojoFixes) -> Self {
         Self {
             gs_to_start_from: None,
             player_for_this_computation: 0,
             start_time: 0,
             started: false,
-            base_ai: Some(GuidedA3NW::with_utt_seed(utt, seed)),
+            base_ai: Some(GuidedA3NW::with_utt_seed_and_fixes(utt, seed, fixes)),
             utt: utt.clone(),
             time_budget: 100,
             iterations_budget: 200,
             seed,
+            fixes,
         }
     }
 
@@ -603,7 +680,12 @@ impl GuidedRojoA3N {
             time_budget: time,
             iterations_budget: max_playouts,
             seed: 0,
+            fixes: GrojoFixes::NONE,
         }
+    }
+
+    pub fn fixes(&self) -> GrojoFixes {
+        self.fixes
     }
 
     pub fn base_ai(&self) -> Option<&GuidedA3NW> {
@@ -617,8 +699,14 @@ impl GuidedRojoA3N {
 
 impl AI for GuidedRojoA3N {
     fn reset(&mut self) {
-        // Java only clears this flag; the base search and script are untouched.
         self.started = false;
+        if self.fixes.wrapper_reset_search {
+            if let Some(base) = self.base_ai.as_mut() {
+                base.reset();
+            }
+        }
+        // Faithful Java only clears this flag; the base search and script are
+        // untouched.
     }
 
     fn get_action(&mut self, player: i32, gs: &GameState) -> Result<PlayerAction> {
@@ -631,6 +719,16 @@ impl AI for GuidedRojoA3N {
     }
 
     fn clone_box(&self) -> Box<dyn AI> {
+        if self.fixes.clone_usable {
+            let mut cloned = GuidedRojoA3N::with_seed_and_fixes(&self.utt, self.seed, self.fixes);
+            cloned.time_budget = self.time_budget;
+            cloned.iterations_budget = self.iterations_budget;
+            if let (Some(target), Some(source)) = (cloned.base_ai.as_mut(), self.base_ai.as_ref())
+            {
+                *target = source.clone_internal();
+            }
+            return Box::new(cloned);
+        }
         Box::new(GuidedRojoA3N::with_seed(&self.utt, self.seed))
     }
 
@@ -653,8 +751,17 @@ impl AI for GuidedRojoA3N {
             ParameterSpecification::new(
                 "PlayoutLookahead",
                 ParameterType::Int,
-                // Java reads ITERATIONS_BUDGET here, not the lookahead.
-                ParameterValue::Int(self.iterations_budget as i64),
+                if self.fixes.wrapper_playout_lookahead {
+                    ParameterValue::Int(
+                        self.base_ai
+                            .as_ref()
+                            .map(|base| base.max_simulation_time)
+                            .unwrap_or(100) as i64,
+                    )
+                } else {
+                    // Java reads ITERATIONS_BUDGET here, not the lookahead.
+                    ParameterValue::Int(self.iterations_budget as i64)
+                },
             ),
             ParameterSpecification::new(
                 "EvaluationFunction",

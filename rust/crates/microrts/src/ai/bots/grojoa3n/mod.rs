@@ -13,6 +13,8 @@
 //! with CFR and the relevant `javap -c` output checked. Where the source and jar
 //! disagreed, the jar behaviour is implemented.
 
+pub mod fixed;
+pub mod fixes;
 pub mod generator;
 pub mod guided_a3n;
 pub mod manager;
@@ -20,5 +22,7 @@ pub mod node;
 pub mod rojo;
 pub mod scripts;
 
+pub use fixed::{GuidedA3NWFixed, GuidedRojoA3NFixed, RojoFixed};
+pub use fixes::GrojoFixes;
 pub use guided_a3n::{GuidedA3NW, GuidedRojoA3N};
 pub use rojo::Rojo;

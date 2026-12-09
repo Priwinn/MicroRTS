@@ -12,6 +12,7 @@
 //! same script state at the moment of cloning, which is what matters for the
 //! normal "clone for a new game" use.
 
+use crate::ai::bots::grojoa3n::fixes::GrojoFixes;
 use crate::ai::bots::grojoa3n::scripts::ChromosomeAI;
 use crate::ai::{ParameterSpecification, AI};
 use crate::error::{Error, Result};
@@ -25,6 +26,8 @@ pub struct Rojo {
     started: bool,
     base_ai: Option<ChromosomeAI>,
     rand: JavaRandom,
+    seed: i64,
+    fixes: GrojoFixes,
 }
 
 const SCRIPT_FOUR_BASES_8X8: &str = "for(u) (attack(Worker,closest,u)) if(HaveQtdUnitsAttacking(Worker,4)) (harvest(50)) if(HaveQtdEnemiesbyType(Worker,2)) (moveToUnit(Worker,Ally,lessHealthy)) for(u) (attack(Worker,lessHealthy,u)) for(u) (harvest(50,u)) train(Worker,50,Up) for(u) (moveToUnit(Worker,Ally,lessHealthy,u))";
@@ -63,12 +66,30 @@ impl Rojo {
     }
 
     pub fn with_seed(utt: &UnitTypeTable, seed: i64) -> Self {
+        Self::with_seed_and_fixes(utt, seed, GrojoFixes::NONE)
+    }
+
+    pub fn with_seed_and_fixes(utt: &UnitTypeTable, seed: i64, fixes: GrojoFixes) -> Self {
         Self {
             utt: utt.clone(),
             started: false,
             base_ai: None,
             rand: JavaRandom::new(seed),
+            seed,
+            fixes,
         }
+    }
+
+    pub fn fixes(&self) -> GrojoFixes {
+        self.fixes
+    }
+
+    pub fn utt(&self) -> &UnitTypeTable {
+        &self.utt
+    }
+
+    pub fn seed(&self) -> i64 {
+        self.seed
     }
 
     fn count_units_by_name(gs: &GameState, player: i32, name: &str) -> i32 {
@@ -108,14 +129,18 @@ impl Rojo {
             let choice = self.rand.next_int(8) as usize;
             ROJO_SCRIPTS[choice]
         };
-        self.base_ai = Some(ChromosomeAI::from_grammar(&self.utt, script)?);
+        self.base_ai = Some(ChromosomeAI::from_grammar_with_fixes(
+            &self.utt,
+            script,
+            self.fixes,
+        )?);
         Ok(())
     }
 
     /// Java's `decodeScripts`, exposed for tests and for symmetry with the
     /// original public method.
     pub fn decode_scripts(&self, utt: &UnitTypeTable, code: &str) -> Result<ChromosomeAI> {
-        ChromosomeAI::from_grammar(utt, code)
+        ChromosomeAI::from_grammar_with_fixes(utt, code, self.fixes)
     }
 }
 
@@ -152,6 +177,8 @@ impl AI for Rojo {
             started: self.started,
             base_ai,
             rand: self.rand.clone(),
+            seed: self.seed,
+            fixes: self.fixes,
         })
     }
 

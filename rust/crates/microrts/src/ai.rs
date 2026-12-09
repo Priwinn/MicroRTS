@@ -344,12 +344,14 @@ pub fn make_ai_with_utt(name: &str, seed: i64, utt: &UnitTypeTable) -> Result<Bo
         WorkerRushPlusPlus, WorkerRushPlusPlusFixed,
     };
     use crate::ai::ahtn::{AHTNAIFixed, AHTNAI};
-    use crate::ai::bots::grojoa3n::{GuidedA3NW, GuidedRojoA3N, Rojo};
     use crate::ai::bots::coac::CoacAIFixed;
+    use crate::ai::bots::grojoa3n::{
+        GuidedA3NW, GuidedA3NWFixed, GuidedRojoA3N, GuidedRojoA3NFixed, Rojo, RojoFixed,
+    };
     use crate::ai::bots::izanagi::Izanagi;
     use crate::ai::bots::mayari::{Mayari, MayariFixed};
     use crate::ai::bots::tiamat::{Tiamat, TiamatConfig};
-    use crate::ai::bots::Droplet;
+    use crate::ai::bots::{Droplet, DropletFixed};
     use crate::ai::mcts::{
         BS1_NaiveMCTS, BS1_NaiveMCTSFixed, BS2_NaiveMCTS, BS2_NaiveMCTSFixed, BS3_NaiveMCTS,
         BS3_NaiveMCTSFixed, DownsamplingUCT, InformedNaiveMCTS, MLPSMCTSFixed, NaiveMCTS,
@@ -541,8 +543,17 @@ pub fn make_ai_with_utt(name: &str, seed: i64, utt: &UnitTypeTable) -> Result<Bo
         "GuidedRojoA3N" | "ai.competition.GRojoA3N.GuidedRojoA3N" => {
             Ok(Box::new(GuidedRojoA3N::with_seed(utt, seed)))
         }
+        "GuidedRojoA3NFixed" | "ai.fixed.grojoa3n.GuidedRojoA3NFixed" => {
+            Ok(Box::new(GuidedRojoA3NFixed::with_seed(utt, seed)))
+        }
         "Rojo" | "ai.competition.rojobot.Rojo" => Ok(Box::new(Rojo::with_seed(utt, seed))),
+        "RojoFixed" | "ai.fixed.grojoa3n.RojoFixed" => {
+            Ok(Box::new(RojoFixed::with_seed(utt, seed)))
+        }
         "GuidedA3NW" | "ai.CMAB.GuidedA3NW" => Ok(Box::new(GuidedA3NW::with_utt_seed(utt, seed))),
+        "GuidedA3NWFixed" | "ai.fixed.grojoa3n.GuidedA3NWFixed" => {
+            Ok(Box::new(GuidedA3NWFixed::with_utt_seed(utt, seed)))
+        }
         "PuppetNoPlan" | "ai.puppet.PuppetNoPlan" => Ok(Box::new(PuppetNoPlan::new(utt))),
         "PuppetSearchAB" | "ai.puppet.PuppetSearchAB" => Ok(Box::new(PuppetSearchAB::new(utt))),
         "PuppetSearchMCTS" | "ai.puppet.PuppetSearchMCTS" => {
@@ -572,6 +583,9 @@ pub fn make_ai_with_utt(name: &str, seed: i64, utt: &UnitTypeTable) -> Result<Bo
             },
         ))),
         "Droplet" | "GNS.Droplet" => Ok(Box::new(Droplet::with_seed(utt.clone(), seed))),
+        "DropletFixed" | "ai.fixed.droplet.DropletFixed" => {
+            Ok(Box::new(DropletFixed::with_seed(utt.clone(), seed)))
+        }
         "Izanagi" | "ai.competition.IzanagiBot.Izanagi" => {
             Ok(Box::new(Izanagi::with_seed(utt.clone(), seed)))
         }

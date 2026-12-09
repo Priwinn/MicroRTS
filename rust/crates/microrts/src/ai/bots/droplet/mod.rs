@@ -15,10 +15,14 @@
 
 pub mod abstraction;
 pub mod economy_light_rush;
+pub mod fixed;
+pub mod fixes;
 pub mod guided;
 
 pub use economy_light_rush::EconomyLightRush;
-pub use guided::{GuidedGreedyNaiveMCTS, GuidedGreedyNaiveMCTSNode};
+pub use fixed::DropletFixed;
+pub use fixes::DropletFixes;
+pub use guided::{guide_index, GuidedGreedyNaiveMCTS, GuidedGreedyNaiveMCTSNode};
 
 use std::sync::Arc;
 

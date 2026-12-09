@@ -32,8 +32,10 @@ pub mod mixedbot;
 pub mod tiamat;
 
 pub use coac::{CoacAIFixed, CoacAI};
-pub use droplet::Droplet;
-pub use grojoa3n::{GuidedA3NW, GuidedRojoA3N, Rojo};
+pub use droplet::{Droplet, DropletFixed};
+pub use grojoa3n::{
+    GuidedA3NW, GuidedA3NWFixed, GuidedRojoA3N, GuidedRojoA3NFixed, Rojo, RojoFixed,
+};
 pub use mayari::{Mayari, MayariFixed};
 pub use tiamat::{
     BasicExpandedConfigurableScript, ScriptsCreator, SssScriptChoiceRandom, Tiamat, TiamatConfig,

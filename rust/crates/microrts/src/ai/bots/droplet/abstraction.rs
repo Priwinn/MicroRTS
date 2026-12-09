@@ -17,6 +17,7 @@ use crate::action::{
     DIRECTION_UP, TYPE_HARVEST, TYPE_MOVE, TYPE_PRODUCE, TYPE_RETURN,
 };
 use crate::ai::abstraction::{shared_path_finder, SharedPathFinder, UnitMemory};
+use crate::ai::bots::droplet::fixes::DropletFixes;
 use crate::pathfinding::PathFinder;
 use crate::pgs::PhysicalGameState;
 use crate::rng::JavaRandom;
@@ -73,15 +74,41 @@ impl GnsAbstractAction {
     }
 
     pub fn completed(&self, gs: &GameState) -> bool {
+        self.completed_with_fixes(gs, DropletFixes::NONE)
+    }
+
+    pub fn completed_with_fixes(&self, gs: &GameState, fixes: DropletFixes) -> bool {
         let pgs = gs.pgs();
         match self {
             GnsAbstractAction::Move { unit, x, y, .. } => pgs
                 .get_unit_by_slot(*unit)
                 .is_some_and(|u| u.x == *x && u.y == *y),
             GnsAbstractAction::Train { completed, .. } => *completed,
-            GnsAbstractAction::Build { x, y, .. } => pgs.get_unit_at(*x, *y).is_some(),
+            GnsAbstractAction::Build { x, y, .. } => {
+                if fixes.failed_build_position && (*x < 0 || *y < 0) {
+                    // A failed placement must not stay in the action map and
+                    // block every later Build of the same type.
+                    return true;
+                }
+                pgs.get_unit_at(*x, *y).is_some()
+            }
             // GNS.Harvest only tests the resource target, even when returning.
-            GnsAbstractAction::Harvest { target, .. } => !target.is_alive(gs),
+            // The fixed action instead checks the return base while the worker
+            // is carrying resources, so a dead base ends the stale pointer.
+            GnsAbstractAction::Harvest { unit, target, base, .. } => {
+                if fixes.harvest_stale_base {
+                    let carrying = pgs
+                        .get_unit_by_slot(*unit)
+                        .is_some_and(|worker| worker.resources > 0);
+                    if carrying {
+                        !base.is_alive(gs)
+                    } else {
+                        !target.is_alive(gs)
+                    }
+                } else {
+                    !target.is_alive(gs)
+                }
+            }
             GnsAbstractAction::Attack { target, .. } => !target.is_alive(gs),
             GnsAbstractAction::Idle { .. } => false,
         }
@@ -92,6 +119,16 @@ impl GnsAbstractAction {
         gs: &GameState,
         ru: &mut ResourceUsage,
         rng: &mut JavaRandom,
+    ) -> Option<UnitAction> {
+        self.execute_with_fixes(gs, ru, rng, DropletFixes::NONE)
+    }
+
+    pub fn execute_with_fixes(
+        &mut self,
+        gs: &GameState,
+        ru: &mut ResourceUsage,
+        rng: &mut JavaRandom,
+        fixes: DropletFixes,
     ) -> Option<UnitAction> {
         match self {
             GnsAbstractAction::Move { unit, x, y, pf } => {
@@ -208,9 +245,12 @@ impl GnsAbstractAction {
                         }
                         // GNS tries random moves here; `m == 4` returns null
                         // immediately (skipping the adjacency check), while a
-                        // blocked fallback falls through to it.
+                        // blocked fallback falls through to it. The fixed
+                        // variant treats the `m == 4` draw as "no random move"
+                        // and still checks adjacency.
                         match random_move(gs, &unit, rng) {
                             FallbackMove::Move(action) => return Some(action),
+                            FallbackMove::Abort if fixes.harvest_random_abort => {}
                             FallbackMove::Abort => return None,
                             FallbackMove::NoMove => {}
                         }
@@ -219,6 +259,11 @@ impl GnsAbstractAction {
                         return Some(UnitAction::with_parameter(TYPE_HARVEST, direction));
                     }
                 } else {
+                    if fixes.harvest_stale_base && !base.is_alive(gs) {
+                        // The completed check normally removes this action; if
+                        // it is executed directly, do not path to a dead base.
+                        return None;
+                    }
                     let base = base.resolve(gs).clone();
                     let base_position = base.x + base.y * gs.pgs().width();
                     let move_action = pf.borrow_mut().find_path_to_position_in_range_raw(
@@ -361,22 +406,37 @@ pub struct GnsAbstractionLayer {
     pub actions: Vec<(u64, GnsAbstractAction)>,
     pub pf: SharedPathFinder,
     pub rng: JavaRandom,
+    pub fixes: DropletFixes,
 }
 
 impl GnsAbstractionLayer {
     pub fn new<P: PathFinder + 'static>(pf: P, seed: i64) -> Self {
+        Self::with_fixes(pf, seed, DropletFixes::NONE)
+    }
+
+    pub fn with_fixes<P: PathFinder + 'static>(pf: P, seed: i64, fixes: DropletFixes) -> Self {
         Self {
             actions: Vec::new(),
             pf: shared_path_finder(pf),
             rng: JavaRandom::new(seed),
+            fixes,
         }
     }
 
     pub fn from_boxed(pf: Box<dyn PathFinder>, seed: i64) -> Self {
+        Self::from_boxed_with_fixes(pf, seed, DropletFixes::NONE)
+    }
+
+    pub fn from_boxed_with_fixes(
+        pf: Box<dyn PathFinder>,
+        seed: i64,
+        fixes: DropletFixes,
+    ) -> Self {
         Self {
             actions: Vec::new(),
             pf: std::rc::Rc::new(std::cell::RefCell::new(pf)),
             rng: JavaRandom::new(seed),
+            fixes,
         }
     }
 
@@ -475,7 +535,7 @@ impl GnsAbstractionLayer {
                 index += 1;
                 continue;
             };
-            if self.actions[index].1.completed(gs) {
+            if self.actions[index].1.completed_with_fixes(gs, self.fixes) {
                 remove.push(index);
                 index += 1;
                 continue;
@@ -487,7 +547,8 @@ impl GnsAbstractionLayer {
                     &mut self.actions[index].1,
                     GnsAbstractAction::Idle { unit: slot },
                 );
-                let executed = action.execute(gs, &mut usage, &mut self.rng);
+                let executed =
+                    action.execute_with_fixes(gs, &mut usage, &mut self.rng, self.fixes);
                 self.actions[index].1 = action;
                 if let Some(action) = executed {
                     usage.merge(&action.resource_usage(&unit, gs.pgs(), gs.utt()));
@@ -513,8 +574,9 @@ impl GnsAbstractionLayer {
         player_action
     }
 
-    /// GNS's `findBuildingPosition`, with its positive-then-negative scan
-    /// order. Returns `-1` when no free cell is found.
+    /// GNS's `findBuildingPosition`. The faithful layer keeps GNS's
+    /// positive-then-negative scan order; the fixed layer uses the stock
+    /// microRTS `-l..=l` order. Returns `-1` when no free cell is found.
     pub fn find_building_position(
         &self,
         reserved: &[usize],
@@ -525,114 +587,60 @@ impl GnsAbstractionLayer {
         let free = pgs.get_all_free();
         let width = pgs.width();
         let height = pgs.height();
+        // GNS scans positive offsets first; the stock scan goes -l..=l.
+        let positive_first = !self.fixes.building_scan_order;
         for l in 1..height.max(width) {
-            for side in 0..4 {
-                match side {
-                    0 => {
-                        let y = desired_y - l;
-                        if y < 0 {
-                            continue;
-                        }
-                        for dx in 0..=l {
-                            let x = desired_x + dx;
-                            if x < 0 || x >= width {
-                                continue;
-                            }
-                            let pos = x + y * width;
-                            if !reserved.contains(&(pos as usize)) && free[x as usize][y as usize] {
-                                return pos;
-                            }
-                        }
-                        for dx in 0..=l {
-                            let x = desired_x - dx;
-                            if x < 0 || x >= width {
-                                continue;
-                            }
-                            let pos = x + y * width;
-                            if !reserved.contains(&(pos as usize)) && free[x as usize][y as usize] {
-                                return pos;
-                            }
-                        }
-                    }
-                    1 => {
-                        let x = desired_x + l;
-                        if x >= width {
-                            continue;
-                        }
-                        for dy in 0..=l {
-                            let y = desired_y + dy;
-                            if y < 0 || y >= height {
-                                continue;
-                            }
-                            let pos = x + y * width;
-                            if !reserved.contains(&(pos as usize)) && free[x as usize][y as usize] {
-                                return pos;
-                            }
-                        }
-                        for dy in 0..=l {
-                            let y = desired_y - dy;
-                            if y < 0 || y >= height {
-                                continue;
-                            }
-                            let pos = x + y * width;
-                            if !reserved.contains(&(pos as usize)) && free[x as usize][y as usize] {
-                                return pos;
-                            }
-                        }
-                    }
-                    2 => {
-                        let y = desired_y + l;
-                        if y >= height {
-                            continue;
-                        }
-                        for dx in 0..=l {
-                            let x = desired_x + dx;
-                            if x < 0 || x >= width {
-                                continue;
-                            }
-                            let pos = x + y * width;
-                            if !reserved.contains(&(pos as usize)) && free[x as usize][y as usize] {
-                                return pos;
-                            }
-                        }
-                        for dx in 0..=l {
-                            let x = desired_x - dx;
-                            if x < 0 || x >= width {
-                                continue;
-                            }
-                            let pos = x + y * width;
-                            if !reserved.contains(&(pos as usize)) && free[x as usize][y as usize] {
-                                return pos;
-                            }
-                        }
-                    }
-                    _ => {
-                        let x = desired_x - l;
-                        if x < 0 {
-                            continue;
-                        }
-                        for dy in 0..=l {
-                            let y = desired_y + dy;
-                            if y < 0 || y >= height {
-                                continue;
-                            }
-                            let pos = x + y * width;
-                            if !reserved.contains(&(pos as usize)) && free[x as usize][y as usize] {
-                                return pos;
-                            }
-                        }
-                        for dy in 0..=l {
-                            let y = desired_y - dy;
-                            if y < 0 || y >= height {
-                                continue;
-                            }
-                            let pos = x + y * width;
-                            if !reserved.contains(&(pos as usize)) && free[x as usize][y as usize] {
-                                return pos;
-                            }
-                        }
-                    }
-                }
+            // up
+            if let Some(pos) = first_free_in_row(
+                &free,
+                width,
+                height,
+                reserved,
+                desired_y - l,
+                desired_x,
+                l,
+                positive_first,
+            ) {
+                return pos;
+            }
+            // right
+            if let Some(pos) = first_free_in_column(
+                &free,
+                width,
+                height,
+                reserved,
+                desired_x + l,
+                desired_y,
+                l,
+                positive_first,
+            ) {
+                return pos;
+            }
+            // down
+            if let Some(pos) = first_free_in_row(
+                &free,
+                width,
+                height,
+                reserved,
+                desired_y + l,
+                desired_x,
+                l,
+                positive_first,
+            ) {
+                return pos;
+            }
+            // left
+            if let Some(pos) = first_free_in_column(
+                &free,
+                width,
+                height,
+                reserved,
+                desired_x - l,
+                desired_y,
+                l,
+                positive_first,
+            ) {
+                return pos;
             }
         }
         -1
@@ -655,6 +663,11 @@ impl GnsAbstractionLayer {
             return false;
         }
         let position = self.find_building_position(reserved, desired_x, desired_y, pgs);
+        if position < 0 && self.fixes.failed_build_position {
+            // No free cell: do not store the Java (-1, 0) placeholder, which
+            // would never complete and would block later retries.
+            return false;
+        }
         // Java uses the raw position: -1 becomes (-1, 0), exactly the quirk in
         // the stock abstraction layer.
         self.build(
@@ -670,4 +683,75 @@ impl GnsAbstractionLayer {
         });
         true
     }
+}
+
+/// GNS scans `0..=l` on both sides of the desired coordinate; the stock
+/// microRTS order is `-l..=l`. Duplicating zero matches GNS's two loops.
+fn scan_offsets(l: i32, positive_first: bool) -> Vec<i32> {
+    let mut offsets = Vec::with_capacity((2 * l + 2) as usize);
+    if positive_first {
+        for offset in 0..=l {
+            offsets.push(offset);
+        }
+        for offset in 0..=l {
+            offsets.push(-offset);
+        }
+    } else {
+        for offset in -l..=l {
+            offsets.push(offset);
+        }
+    }
+    offsets
+}
+
+fn first_free_in_row(
+    free: &[Vec<bool>],
+    width: i32,
+    height: i32,
+    reserved: &[usize],
+    y: i32,
+    desired_x: i32,
+    l: i32,
+    positive_first: bool,
+) -> Option<i32> {
+    if y < 0 || y >= height {
+        return None;
+    }
+    for dx in scan_offsets(l, positive_first) {
+        let x = desired_x + dx;
+        if x < 0 || x >= width {
+            continue;
+        }
+        let pos = x + y * width;
+        if !reserved.contains(&(pos as usize)) && free[x as usize][y as usize] {
+            return Some(pos);
+        }
+    }
+    None
+}
+
+fn first_free_in_column(
+    free: &[Vec<bool>],
+    width: i32,
+    height: i32,
+    reserved: &[usize],
+    x: i32,
+    desired_y: i32,
+    l: i32,
+    positive_first: bool,
+) -> Option<i32> {
+    if x < 0 || x >= width {
+        return None;
+    }
+    for dy in scan_offsets(l, positive_first) {
+        let y = desired_y + dy;
+        if y < 0 || y >= height {
+            continue;
+        }
+        let pos = x + y * width;
+        if !reserved.contains(&(pos as usize)) && free[x as usize][y as usize] {
+            return Some(pos);
+        }
+    }
+    None
 }
