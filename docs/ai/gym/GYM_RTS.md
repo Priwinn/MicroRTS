@@ -164,6 +164,46 @@ The Rust rows are the raw step loop (no Python, rendering or logging). The
 Python rows include the Gymnasium wrapper, NumPy observation conversion and
 the native call; `action_mask()` costs about 0.7 µs per call.
 
+## Python backend comparison: Rust vs JPype/Java
+
+Measured through Python on the same machine, map, opponent and action policy:
+
+- Map: `maps/16x16/basesWorkers16x16.xml`
+- Opponent: `CoacAI`
+- Policy: NOOP action for the agent; the opponent plays normally
+- Every step calls the action mask once before `step`
+- 300 warmup steps, then 2000 measured steps
+
+| Metric | Python + Java (JPype) | Python + Rust | Speedup |
+| --- | ---: | ---: | ---: |
+| Initialization | 472 ms (JVM/client) | <1 ms | >400x |
+| Reset | 1.06 ms | <0.01 ms | >100x |
+| Full loop | **4,052 steps/s** | **150,962 steps/s** | **~37x** |
+| Average step | 246.8 µs | 6.6 µs | ~37x |
+| Action mask only | 38.6 µs | 0.71 µs | ~54x |
+| Step only | 219.1 µs | 5.65 µs | ~39x |
+
+Environment details:
+
+- Java: Python 3.10, `gym==0.23.1`, `JPype1==1.4.1`, Java 21,
+  MicroRTS-Py `MicroRTSGridModeVecEnv` with a prebuilt `microrts.jar`.
+- Rust: Python 3.13, `gymnasium==1.4`, NumPy 2.5, PyO3 extension over the
+  Rust engine.
+
+The Java side pays JVM/JNI conversion, Python 3.10/old-Gym overhead, int32
+observation tensors and a batched `(1, h, w, c)` API. The Rust side returns
+`uint8` arrays, uses Gymnasium’s 5-tuple API and keeps the whole step in native
+code. The comparison is Python-level, not a pure engine benchmark: the opponent
+AI runs inside each backend, and the Python versions differ because the old
+MicroRTS-Py stack requires Python <3.10 and `gym` 0.23.
+
+Feature differences at this point:
+
+- Java MicroRTS-Py: old Gym API, PettingZoo wrapper, rendering, vector
+  self-play envs; deprecated upstream.
+- Rust package: Gymnasium API, native masks/observations, `MicroRTSVecEnv`,
+  `Agent`/`run_match`/`list_agents`; no rendering or PettingZoo wrapper yet.
+
 ## Relation to MicroRTS-Py
 
 - Same 29-plane full observation concept and per-cell multi-discrete action.
