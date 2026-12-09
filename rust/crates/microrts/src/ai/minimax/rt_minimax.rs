@@ -384,6 +384,16 @@ pub struct IDRTMinimax {
     pub(crate) min_ct: i32,
     pub(crate) max_ct: i32,
     pub(crate) n_leaves: u64,
+    /// Number of randomized-root searches actually started. Diagnostic used by
+    /// the corrected randomized controller's tests; the faithful
+    /// `IDRTMinimaxRandomized` never increments it during normal play.
+    randomized_search_runs: u64,
+    /// When true, label the randomized root's best result with the root action
+    /// rather than the action propagated out of the child subtree. Java sets
+    /// `best.m_a = root.actions.getLastAction()`, but the Rust port kept the
+    /// child action when it was present. The fixed variant enables this; the
+    /// faithful controllers leave it off.
+    fixed_randomized_root_action: bool,
 }
 
 impl IDRTMinimax {
@@ -420,6 +430,8 @@ impl IDRTMinimax {
             min_ct: -1,
             max_ct: -1,
             n_leaves: 0,
+            randomized_search_runs: 0,
+            fixed_randomized_root_action: false,
         }
     }
 
@@ -427,6 +439,11 @@ impl IDRTMinimax {
         let mut ai = Self::with_time_budget(time_budget);
         ai.evaluation = evaluation;
         ai
+    }
+
+    /// Number of randomized-root searches started on this controller.
+    pub fn randomized_search_runs(&self) -> u64 {
+        self.randomized_search_runs
     }
 
     /// Java's public `timeBoundedRealTimeMinimaxABOutsideStack`, exposed for
@@ -510,6 +527,18 @@ impl IDRTMinimax {
         &mut self,
         gs_to_start_from: &GameState,
     ) -> Result<()> {
+        self.compute_during_one_game_frame_with_mode(gs_to_start_from, false, 0)
+    }
+
+    /// Shared iterative-deepening loop. `randomized` selects the
+    /// `IDRTMinimaxRandomized` root search instead of the faithful
+    /// alpha-beta search.
+    fn compute_during_one_game_frame_with_mode(
+        &mut self,
+        gs_to_start_from: &GameState,
+        randomized: bool,
+        repeats: i32,
+    ) -> Result<()> {
         let maxplayer = self.player_for_this_computation;
         let minplayer = 1 - self.player_for_this_computation;
         let mut lookahead = 1;
@@ -545,8 +574,8 @@ impl IDRTMinimax {
                 gs_to_start_from.get_time() + lookahead,
                 Some(cutoff),
                 false,
-                false,
-                0,
+                randomized,
+                repeats,
                 true,
             );
             if let Some(tmp) = tmp {
@@ -636,9 +665,11 @@ impl IDRTMinimax {
         repeats: i32,
         track_change_time: bool,
     ) -> Option<PlayerAction> {
+        let fixed_root_action = self.fixed_randomized_root_action;
         if self.stack.is_none() {
             let mut stack = VecDeque::new();
             let root = if randomized {
+                self.randomized_search_runs += 1;
                 RTMiniMaxRandomizedRootNode::new(shallow_clone(initial_gs))
             } else {
                 RTMiniMaxNode::new(0, shallow_clone(initial_gs), -VICTORY, VICTORY)
@@ -765,11 +796,15 @@ impl IDRTMinimax {
                             std_dev /= n;
                             std_dev = std_dev.sqrt();
                             let score = mean - std_dev;
-                            let last_action = last_action.or_else(|| {
-                                node.actions
-                                    .as_ref()
-                                    .and_then(|a| a.get_last_action().cloned())
-                            });
+                            let root_action = node
+                                .actions
+                                .as_ref()
+                                .and_then(|a| a.get_last_action().cloned());
+                            let last_action = if fixed_root_action {
+                                root_action
+                            } else {
+                                last_action.or(root_action)
+                            };
                             if node.best.is_none()
                                 || node.best.as_ref().is_some_and(|(_, best)| score > *best)
                             {
@@ -1169,6 +1204,176 @@ impl InterruptibleAI for IDRTMinimaxRandomized {
                 self.base.time_budget,
                 Arc::clone(&self.base.evaluation),
             ),
+            repeats: self.repeats,
+        })
+    }
+}
+
+/// Corrected [`IDRTMinimaxRandomized`].
+///
+/// Java's `computeDuringOneGameFrame` is inherited from `IDRTMinimax` and calls
+/// the non-randomized stack search, so the stock randomized controller behaves
+/// exactly like `IDRTMinimax`. This variant runs the randomized-root search
+/// (`timeBoundedRealTimeMinimaxRandomizedABOutsideStack`) during normal play,
+/// and returns the root action that was sampled rather than the action
+/// propagated out of the child subtree.
+pub struct IDRTMinimaxRandomizedFixed {
+    pub base: IDRTMinimax,
+    pub repeats: i32,
+}
+
+impl IDRTMinimaxRandomizedFixed {
+    pub fn new() -> Self {
+        Self::with_time_budget_and_repeats(100, 10)
+    }
+
+    pub fn with_utt(_utt: &UnitTypeTable) -> Self {
+        Self::new()
+    }
+
+    pub fn with_time_budget_and_repeats(time_budget: i32, repeats: i32) -> Self {
+        let mut base = IDRTMinimax::with_time_budget(time_budget);
+        base.fixed_randomized_root_action = true;
+        Self { base, repeats }
+    }
+
+    fn fixed_base(time_budget: i32, evaluation: Arc<dyn EvaluationFunction>) -> IDRTMinimax {
+        let mut base = IDRTMinimax::with_evaluation(time_budget, evaluation);
+        base.fixed_randomized_root_action = true;
+        base
+    }
+
+    /// Deterministic-horizon hook mirroring
+    /// [`IDRTMinimax::get_action_fixed_horizon`], but using the randomized
+    /// root search. Used by the focused tests.
+    pub fn get_action_fixed_horizon(
+        &mut self,
+        player: i32,
+        gs: &GameState,
+        horizon: i32,
+    ) -> Result<PlayerAction> {
+        if !gs.can_execute_any_action(player) {
+            return Ok(PlayerAction::new());
+        }
+        self.base
+            .start_new_computation_inner(player, shallow_clone(gs));
+        let action = self.base.stack_search(
+            gs,
+            player,
+            1 - player,
+            gs.get_time() + horizon,
+            None,
+            true,
+            true,
+            self.repeats,
+            false,
+        );
+        self.base.stack = None;
+        Ok(action.unwrap_or_default())
+    }
+}
+
+impl Default for IDRTMinimaxRandomizedFixed {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl AI for IDRTMinimaxRandomizedFixed {
+    fn reset(&mut self) {
+        self.base.reset();
+    }
+
+    fn get_action(&mut self, player: i32, gs: &GameState) -> Result<PlayerAction> {
+        if !gs.can_execute_any_action(player) {
+            return Ok(PlayerAction::new());
+        }
+        self.base
+            .start_new_computation_inner(player, shallow_clone(gs));
+        self.base
+            .compute_during_one_game_frame_with_mode(true, self.repeats)?;
+        Ok(self.base.get_best_action_so_far_inner())
+    }
+
+    fn clone_box(&self) -> Box<dyn AI> {
+        Box::new(Self {
+            base: Self::fixed_base(self.base.time_budget, Arc::clone(&self.base.evaluation)),
+            repeats: self.repeats,
+        })
+    }
+
+    fn name(&self) -> &'static str {
+        "IDRTMinimaxRandomizedFixed"
+    }
+
+    fn get_parameters(&self) -> Vec<ParameterSpecification> {
+        let mut parameters = self.base.get_parameters();
+        parameters.push(ParameterSpecification::new(
+            "Repeats",
+            ParameterType::Int,
+            ParameterValue::Int(self.repeats as i64),
+        ));
+        parameters
+    }
+
+    fn statistics_string(&self) -> Option<String> {
+        self.base.statistics_string()
+    }
+}
+
+impl AIWithComputationBudget for IDRTMinimaxRandomizedFixed {
+    fn time_budget(&self) -> i32 {
+        self.base.time_budget
+    }
+
+    fn set_time_budget(&mut self, milliseconds: i32) {
+        self.base.time_budget = milliseconds;
+    }
+
+    fn iterations_budget(&self) -> i32 {
+        self.base.iterations_budget
+    }
+
+    fn set_iterations_budget(&mut self, iterations: i32) {
+        self.base.iterations_budget = iterations;
+    }
+
+    fn clone_budgeted(&self) -> Box<dyn AIWithComputationBudget> {
+        Box::new(Self {
+            base: Self::fixed_base(self.base.time_budget, Arc::clone(&self.base.evaluation)),
+            repeats: self.repeats,
+        })
+    }
+}
+
+impl InterruptibleAI for IDRTMinimaxRandomizedFixed {
+    fn start_new_computation(&mut self, player: i32, gs: GameState) -> Result<()> {
+        self.base.start_new_computation_inner(player, gs);
+        Ok(())
+    }
+
+    fn compute_during_one_game_frame(&mut self) -> Result<()> {
+        let gs_to_start_from = self
+            .base
+            .gs_to_start_from
+            .take()
+            .expect("start_new_computation must be called first");
+        let result = self.base.compute_during_one_game_frame_with_mode(
+            &gs_to_start_from,
+            true,
+            self.repeats,
+        );
+        self.base.gs_to_start_from = Some(gs_to_start_from);
+        result
+    }
+
+    fn get_best_action_so_far(&mut self) -> Result<PlayerAction> {
+        Ok(self.base.get_best_action_so_far_inner())
+    }
+
+    fn clone_interruptible(&self) -> Box<dyn InterruptibleAI> {
+        Box::new(Self {
+            base: Self::fixed_base(self.base.time_budget, Arc::clone(&self.base.evaluation)),
             repeats: self.repeats,
         })
     }

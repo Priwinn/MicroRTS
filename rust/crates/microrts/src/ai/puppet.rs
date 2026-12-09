@@ -22,6 +22,38 @@
 //! validates cache hits), and Java's identity-keyed abstract-action map (Rust
 //! uses stable slots, so `BasicConfigurableScript` tracks PGS identity to
 //! reproduce LinkedHashMap insertion order on cloned states).
+//!
+//! # Corrected variants
+//!
+//! The faithful controllers above reproduce the Java bugs. The separate
+//! [`PuppetNoPlanFixed`], [`PuppetSearchABFixed`] and [`PuppetSearchMCTSFixed`]
+//! controllers opt into the corrections classified as **Bug** in
+//! `docs/JAVA_QUIRK_CORRECTIONS.md`:
+//!
+//! * [`choice_combinations_by_id`] and [`FixedChoicePointScript`] store a
+//!   choice point's enum ordinal (`Options::id`) instead of its position in the
+//!   applicable-choice collection. Java's `setChoices` treats the first value
+//!   as an enum ordinal, so the faithful pairs select the wrong point whenever
+//!   the applicable collection is not in ordinal order.
+//! * The fixed search flips `nextPlayerInSimultaneousNode` after the second
+//!   move of a simultaneous cycle. The faithful port (like Java) only carries
+//!   the value through the first move when the second move comes from the
+//!   cache table, so the next cycle starts with the player who just moved.
+//! * `clone()` deep-copies the search tree, plan, tables and statistics. Java's
+//!   clone copies the plan, frame and timestamp but not the stack/head, so the
+//!   clone cannot continue the search and shares mutable plan nodes.
+//! * Statistics count searches from zero and return zeroed averages before the
+//!   first completed search instead of Java's `allSearches` starting at `-1`
+//!   and dividing by zero (or printing `-` after the first search).
+//! * The fixed default script uses the crate's cache-free
+//!   [`FloodFillPathFinder`]. Java's `FloodFillPathFinding` caches distance
+//!   fields per target cell and only invalidates the immediate next cell, so it
+//!   can route through cells that became blocked.
+//!
+//! Quirks that are deliberately preserved in the fixed variants: the Light
+//! default before Worker, inconsistent own/free resource definitions,
+//! expansion reservations, the stale frame budget field, plan setters that do
+//! not recompute `PLAN`, and the previous-best alpha/beta update order.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -98,8 +130,24 @@ impl Options {
 /// the pair (`opt`), not `Options.id` (the enum ordinal). Those coincide for
 /// `BasicConfigurableScript` (it always returns UNITTYPE then EXPAND) and for
 /// `SingleChoiceConfigurableScript`, so the quirk is harmless there but is
-/// preserved here.
+/// preserved here. Use [`choice_combinations_by_id`] for the corrected
+/// ordinal-based enumeration.
 pub fn choice_combinations(options: &[Options]) -> Vec<ChoiceCombination> {
+    choice_combinations_impl(options, false)
+}
+
+/// Corrected [`choice_combinations`]: the pair's first element is
+/// [`Options::id`] (the Java enum ordinal), as `ConfigurableScript.setChoices`
+/// expects. The combination *order* is unchanged because it only depends on
+/// the mixed-radix position.
+pub fn choice_combinations_by_id(options: &[Options]) -> Vec<ChoiceCombination> {
+    choice_combinations_impl(options, true)
+}
+
+fn choice_combinations_impl(
+    options: &[Options],
+    use_enum_ordinals: bool,
+) -> Vec<ChoiceCombination> {
     let n = options.len();
     let mut reps = vec![1usize; n + 1];
     for (j, rep) in reps.iter_mut().enumerate().take(n) {
@@ -117,12 +165,13 @@ pub fn choice_combinations(options: &[Options]) -> Vec<ChoiceCombination> {
 
     let mut combinations = vec![Vec::with_capacity(n); count];
     for (opt, o) in options.iter().enumerate() {
+        let point = if use_enum_ordinals { o.id } else { opt };
         for choi in 0..o.num_options() {
             for k in 0..reps[opt + 1] {
                 let cycles = count / reps[opt];
                 for it in 0..cycles {
                     let index = it * reps[opt] + choi * reps[opt + 1] + k;
-                    combinations[index].push((opt, o.get_option(choi)));
+                    combinations[index].push((point, o.get_option(choi)));
                 }
             }
         }
@@ -169,6 +218,18 @@ fn set_defaults_from_points(choices: &mut [i32], choice_points: &[Options]) {
         if let Some(value) = point.options.first() {
             choices[i] = *value;
         }
+    }
+}
+
+/// Player to use for the node created after both sides of a simultaneous cycle
+/// have moved. The faithful Java port keeps the current value (the player who
+/// just moved); the corrected variants advance to the other player.
+#[inline]
+fn next_after_second_move(fixed: bool, next_player: i32) -> i32 {
+    if fixed {
+        1 - next_player
+    } else {
+        next_player
     }
 }
 
@@ -1357,6 +1418,90 @@ impl fmt::Display for BasicConfigurableScript {
     }
 }
 
+/// Wrapper that corrects the choice-point bookkeeping of any
+/// [`ConfigurableScript`].
+///
+/// Java's `getChoiceCombinations` stores the position of each [`Options`] in
+/// the applicable collection, while `setChoices` indexes the enum array by the
+/// value in the pair. The two only agree when the script returns every choice
+/// point in ordinal order (as the two bundled scripts do). The wrapper keeps
+/// the inner script's action generation and choices but enumerates
+/// combinations with [`Options::id`] and applies defaults by id.
+pub struct FixedChoicePointScript {
+    inner: Box<dyn ConfigurableScript>,
+}
+
+impl FixedChoicePointScript {
+    pub fn new(inner: Box<dyn ConfigurableScript>) -> Self {
+        Self { inner }
+    }
+
+    pub fn inner(&self) -> &dyn ConfigurableScript {
+        self.inner.as_ref()
+    }
+}
+
+impl ConfigurableScript for FixedChoicePointScript {
+    fn reset(&mut self) {
+        self.inner.reset();
+        self.set_default_choices();
+    }
+
+    fn get_action(&mut self, player: i32, gs: &GameState) -> Result<PlayerAction> {
+        self.inner.get_action(player, gs)
+    }
+
+    fn set_choices(&mut self, choices: &[Choice]) {
+        self.inner.set_choices(choices);
+    }
+
+    fn set_default_choices(&mut self) {
+        let defaults: Vec<Choice> = self
+            .inner
+            .get_all_choice_points()
+            .iter()
+            .filter_map(|point| point.options.first().map(|value| (point.id, *value)))
+            .collect();
+        self.inner.set_choices(&defaults);
+    }
+
+    fn choices(&self) -> &[i32] {
+        self.inner.choices()
+    }
+
+    fn get_choice_combinations(&self, player: i32, gs: &GameState) -> Vec<ChoiceCombination> {
+        choice_combinations_by_id(&self.inner.get_applicable_choice_points(player, gs))
+    }
+
+    fn get_applicable_choice_points(&self, player: i32, gs: &GameState) -> Vec<Options> {
+        self.inner.get_applicable_choice_points(player, gs)
+    }
+
+    fn get_all_choice_points(&self) -> Vec<Options> {
+        self.inner.get_all_choice_points()
+    }
+
+    fn initialize_choices(&mut self) {
+        self.inner.initialize_choices();
+    }
+
+    fn clone_script(&self) -> Box<dyn ConfigurableScript> {
+        Box::new(Self::new(self.inner.clone_script()))
+    }
+
+    fn name(&self) -> &'static str {
+        "FixedChoicePointScript"
+    }
+
+    fn choice_point_names(&self) -> Vec<&'static str> {
+        self.inner.choice_point_names()
+    }
+
+    fn get_parameters(&self) -> Vec<ParameterSpecification> {
+        self.inner.get_parameters()
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Move and MoveGenerator (PuppetBase.java)
 // ---------------------------------------------------------------------------
@@ -1387,6 +1532,7 @@ impl Move {
 }
 
 /// Java's package-private `MoveGenerator`.
+#[derive(Clone)]
 struct MoveGenerator {
     choices: Vec<ChoiceCombination>,
     current: usize,
@@ -1799,6 +1945,7 @@ impl Default for Entry {
 }
 
 /// Java's `TranspositionTable`.
+#[derive(Clone)]
 pub struct TranspositionTable {
     entries: Vec<Option<Entry>>,
 }
@@ -1893,6 +2040,7 @@ impl TranspositionTable {
 /// Java's `CacheEntry` wrapper is flattened into `Option<PuppetGameState>`;
 /// Java's unset entries hold a null `_state` and are checked explicitly.
 /// Java's `CacheTable`.
+#[derive(Clone)]
 pub struct CacheTable {
     entries: Vec<Option<PuppetGameState>>,
 }
@@ -1980,6 +2128,12 @@ impl PuppetNoPlan {
     /// Choices of the plan computed by the last search (diagnostics/tests).
     pub fn plan_choices(&self) -> ChoiceCombination {
         self.puppet.plan_choices()
+    }
+
+    fn clone_no_plan(&self) -> Self {
+        Self {
+            puppet: self.puppet.clone_puppet(),
+        }
     }
 }
 
@@ -2176,6 +2330,25 @@ impl AbcdNode {
             }
         }
     }
+
+    /// Independent copy used by the corrected clone. Game states are immutable
+    /// behind their `Rc`, so sharing them is safe; the mutable search links
+    /// (`best`, `following`, generator cursor) are new values.
+    fn deep_clone(node: &AbNodeRef) -> AbNodeRef {
+        let n = node.borrow();
+        let following = n.following.as_ref().map(Self::deep_clone);
+        Rc::new(RefCell::new(Self {
+            gs: n.gs.clone(),
+            prev_move: n.prev_move.clone(),
+            alpha: n.alpha,
+            beta: n.beta,
+            depth: n.depth,
+            next_player_in_simultaneous_node: n.next_player_in_simultaneous_node,
+            next_moves: n.next_moves.clone(),
+            best: n.best.clone(),
+            following,
+        }))
+    }
 }
 
 #[derive(Clone)]
@@ -2186,6 +2359,10 @@ struct AbPlan {
 impl AbPlan {
     fn new(node: Option<AbNodeRef>) -> Self {
         Self { node }
+    }
+
+    fn deep_clone(&self) -> Self {
+        Self::new(self.node.as_ref().map(AbcdNode::deep_clone))
     }
 
     fn update(&mut self, gs: &GameState, max_player: i32, step_playout_time: i32) {
@@ -2278,6 +2455,9 @@ pub struct PuppetSearchAB {
     ct_hits: i32,
     ct_queries: i32,
     reached: bool,
+    /// Opt into the `PuppetSearchABFixed` corrections. The faithful
+    /// `PuppetSearchAB` is always constructed with `false`.
+    fixed: bool,
 
     all_leaves: i64,
     all_time: i64,
@@ -2327,6 +2507,7 @@ impl PuppetSearchAB {
             ct_hits: 0,
             ct_queries: 0,
             reached: false,
+            fixed: false,
             all_leaves: 0,
             all_time: 0,
             all_depth: 0,
@@ -2387,7 +2568,10 @@ impl PuppetSearchAB {
         self.all_time = 0;
         self.all_leaves = 0;
         self.all_depth = 0;
-        self.all_searches = -1;
+        // Java resets the counter to -1, so the first search makes it zero and
+        // statisticsString either divides by zero or prints "-". The fixed
+        // variant counts completed searches from zero.
+        self.all_searches = if self.fixed { 0 } else { -1 };
     }
 
     fn search_done(&self) -> bool {
@@ -2735,8 +2919,10 @@ impl PuppetSearchAB {
                     // Quirk: Java passes `current.nextPlayerInSimultaneousNode`
                     // unchanged here (it is not XORed with 1 like the first-side
                     // expansion), so depth 2 starts with the same player that
-                    // made the previous move. Preserved.
-                    let child = AbcdNode::new(gs2, None, alpha, beta, depth + 1, next_player);
+                    // made the previous move. Preserved in the faithful variant;
+                    // the fixed search advances to the other player.
+                    let child_next_player = next_after_second_move(self.fixed, next_player);
+                    let child = AbcdNode::new(gs2, None, alpha, beta, depth + 1, child_next_player);
                     self.stack.push(Rc::new(RefCell::new(child)));
                 } else {
                     // all children checked, return up
@@ -2803,9 +2989,39 @@ impl PuppetSearchAB {
             self.base.script.clone_script(),
             Arc::clone(&self.base.evaluation),
         );
-        clone.current_plan = self.current_plan.clone();
         clone.base.last_search_frame = self.base.last_search_frame;
         clone.base.last_search_time = self.base.last_search_time;
+        if !self.fixed {
+            clone.current_plan = self.current_plan.clone();
+            return clone;
+        }
+
+        // Corrected clone: a full snapshot that can continue the search.
+        clone.debug = self.debug;
+        clone.depth = self.depth;
+        clone.max_player = self.max_player;
+        clone.stack = self.stack.iter().map(AbcdNode::deep_clone).collect();
+        clone.head = self.head.as_ref().map(AbcdNode::deep_clone);
+        clone.last_finished_head = self.last_finished_head.as_ref().map(AbcdNode::deep_clone);
+        clone.current_plan = self.current_plan.deep_clone();
+        clone.tt_table = self.tt_table.clone();
+        clone.ct_table = self.ct_table.clone();
+        clone.tt_enabled = self.tt_enabled;
+        clone.ct_enabled = self.ct_enabled;
+        clone.tt_hits = self.tt_hits;
+        clone.tt_queries = self.tt_queries;
+        clone.ct_hits = self.ct_hits;
+        clone.ct_queries = self.ct_queries;
+        clone.reached = self.reached;
+        clone.all_leaves = self.all_leaves;
+        clone.all_time = self.all_time;
+        clone.all_depth = self.all_depth;
+        clone.all_searches = self.all_searches;
+        clone.base.frame_leaves = self.base.frame_leaves;
+        clone.base.total_leaves = self.base.total_leaves;
+        clone.base.frame_time = self.base.frame_time;
+        clone.base.total_time = self.base.total_time;
+        clone.fixed = true;
         clone
     }
 }
@@ -2899,7 +3115,13 @@ impl AI for PuppetSearchAB {
     fn statistics_string(&self) -> Option<String> {
         // Java divides by allSearches without a guard; after reset it starts at
         // -1 and the first search makes it 0, so statisticsString throws. Use "-"
-        // instead of panicking (documented adaptation).
+        // instead of panicking (documented adaptation). The fixed variant starts
+        // the counter at zero and reports zeroed averages until a search starts.
+        if self.fixed && self.all_searches == 0 {
+            return Some(
+                "Average Number of Leaves: 0, Average Depth: 0, Average Time: 0".to_string(),
+            );
+        }
         if self.all_searches > 0 {
             Some(format!(
                 "Average Number of Leaves: {}, Average Depth: {}, Average Time: {}",
@@ -3103,7 +3325,7 @@ impl PuppetMCTSNode {
 
     /// Java's `selectLeaf`. The receiver is an `Rc<RefCell<...>>` so children can
     /// be expanded and traversed recursively, exactly like Java object identity.
-    fn select_leaf(this: &MctsNodeRef, step: i32) -> Result<MctsNodeRef> {
+    fn select_leaf(this: &MctsNodeRef, step: i32, fixed: bool) -> Result<MctsNodeRef> {
         let (child_count, action_count) = {
             let node = this.borrow();
             (node.children.len(), node.actions.len())
@@ -3138,7 +3360,7 @@ impl PuppetMCTSNode {
                 );
                 let child = Rc::new(RefCell::new(child));
                 this.borrow_mut().children.push(Rc::clone(&child));
-                Self::select_leaf(&child, step)
+                Self::select_leaf(&child, step, fixed)
             } else {
                 // second player
                 if this.borrow().gs.gameover() {
@@ -3174,11 +3396,13 @@ impl PuppetMCTSNode {
                 )?;
                 // Same Java quirk as ABCD: the next simultaneous node keeps
                 // `next_player_in_simultaneous_node`, it is not flipped here.
+                // The fixed search advances to the other player.
+                let child_next_player = next_after_second_move(fixed, next_player);
                 let child = Self::with_parent(
                     Rc::new(gs2),
                     script,
                     c,
-                    next_player,
+                    child_next_player,
                     bound,
                     Some(Rc::downgrade(this)),
                     None,
@@ -3210,9 +3434,40 @@ impl PuppetMCTSNode {
                 Ok(Rc::clone(this))
             } else {
                 let child = Rc::clone(&this.borrow().children[best as usize]);
-                Self::select_leaf(&child, step)
+                Self::select_leaf(&child, step, fixed)
             }
         }
+    }
+
+    /// Independent copy of a search subtree for the corrected clone. Parent
+    /// links are rebuilt so the clone and the original cannot mutate each
+    /// other's statistics.
+    fn clone_tree(this: &MctsNodeRef) -> MctsNodeRef {
+        let cloned = Rc::new(RefCell::new({
+            let node = this.borrow();
+            Self {
+                gs: Rc::clone(&node.gs),
+                c: node.c,
+                parent: None,
+                script: Rc::clone(&node.script),
+                evaluation_bound: node.evaluation_bound,
+                children: Vec::with_capacity(node.children.len()),
+                prev_move: node.prev_move.clone(),
+                next_player_in_simultaneous_node: node.next_player_in_simultaneous_node,
+                actions: node.actions.clone(),
+                visit_count: node.visit_count.clone(),
+                accum_evaluation: node.accum_evaluation.clone(),
+                total_visit_count: node.total_visit_count,
+                index: node.index,
+            }
+        }));
+        let children = this.borrow().children.clone();
+        for child in children {
+            let child_clone = Self::clone_tree(&child);
+            child_clone.borrow_mut().parent = Some(Rc::downgrade(&cloned));
+            cloned.borrow_mut().children.push(child_clone);
+        }
+        cloned
     }
 
     fn update(&mut self, evaluation: f32, player: i32) {
@@ -3307,6 +3562,10 @@ impl MctsPlan {
         Self { node }
     }
 
+    fn deep_clone(&self) -> Self {
+        Self::new(self.node.as_ref().map(PuppetMCTSNode::clone_tree))
+    }
+
     fn update(&mut self, gs: &GameState, player: i32, step_playout_time: i32) {
         while let Some(node) = self.node.clone() {
             let best = node.borrow().best_child();
@@ -3365,6 +3624,8 @@ pub struct PuppetSearchMCTS {
     root: Option<MctsNodeRef>,
     current_plan: MctsPlan,
     c: f32,
+    /// Opt into the `PuppetSearchMCTSFixed` corrections.
+    fixed: bool,
 
     all_leaves: i64,
     all_time: i64,
@@ -3425,6 +3686,7 @@ impl PuppetSearchMCTS {
             root: None,
             current_plan: MctsPlan::new(None),
             c: 0.0,
+            fixed: false,
             all_leaves: 0,
             all_time: 0,
             all_searches: 0,
@@ -3474,7 +3736,7 @@ impl PuppetSearchMCTS {
     pub fn clear_stats(&mut self) {
         self.all_time = 0;
         self.all_leaves = 0;
-        self.all_searches = -1;
+        self.all_searches = if self.fixed { 0 } else { -1 };
     }
 
     pub fn get_eval_playout_time(&self) -> i32 {
@@ -3601,7 +3863,7 @@ impl PuppetSearchMCTS {
         let Some(root) = &self.root else {
             return Ok(());
         };
-        let leaf = PuppetMCTSNode::select_leaf(root, self.base.step_playout_time)?;
+        let leaf = PuppetMCTSNode::select_leaf(root, self.base.step_playout_time, self.fixed)?;
         let (gameover, leaf_player, parent_player, leaf_gs) = {
             let node = leaf.borrow();
             (
@@ -3654,9 +3916,25 @@ impl PuppetSearchMCTS {
             self.base.script.clone_script(),
             Arc::clone(&self.base.evaluation),
         );
-        clone.current_plan = self.current_plan.clone();
         clone.base.last_search_frame = self.base.last_search_frame;
         clone.base.last_search_time = self.base.last_search_time;
+        if !self.fixed {
+            clone.current_plan = self.current_plan.clone();
+            return clone;
+        }
+
+        clone.debug = self.debug;
+        clone.c = self.c;
+        clone.root = self.root.as_ref().map(PuppetMCTSNode::clone_tree);
+        clone.current_plan = self.current_plan.deep_clone();
+        clone.all_leaves = self.all_leaves;
+        clone.all_time = self.all_time;
+        clone.all_searches = self.all_searches;
+        clone.base.frame_leaves = self.base.frame_leaves;
+        clone.base.total_leaves = self.base.total_leaves;
+        clone.base.frame_time = self.base.frame_time;
+        clone.base.total_time = self.base.total_time;
+        clone.fixed = true;
         clone
     }
 }
@@ -3754,7 +4032,11 @@ impl AI for PuppetSearchMCTS {
 
     fn statistics_string(&self) -> Option<String> {
         // Java's allSearches is incremented from -1 after a reset, so the first
-        // completed search still reports "-". Preserved.
+        // completed search still reports "-". Preserved in the faithful variant;
+        // the fixed variant counters start at zero.
+        if self.fixed && self.all_searches == 0 {
+            return Some("Average Number of Leaves: 0, Average Time: 0".to_string());
+        }
         if self.all_searches > 0 {
             Some(format!(
                 "Average Number of Leaves: {}, Average Time: {}",
@@ -3863,5 +4145,538 @@ impl fmt::Display for PuppetSearchMCTS {
             self.policy1.name(),
             self.base.script.name()
         )
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Corrected controllers
+// ---------------------------------------------------------------------------
+
+/// Default script for the corrected controllers: [`BasicConfigurableScript`]
+/// with a cache-free [`FloodFillPathFinder`]. The `*Fixed` constructors wrap it
+/// in [`FixedChoicePointScript`] when the search is created.
+fn fixed_basic_script(utt: &UnitTypeTable) -> Box<dyn ConfigurableScript> {
+    Box::new(BasicConfigurableScript::with_path_finder(
+        utt,
+        Box::new(FloodFillPathFinder::default()),
+    ))
+}
+
+/// Corrected [`PuppetSearchAB`].
+///
+/// Wraps the faithful search with the corrections documented in this module:
+/// ordinal choice pairs, the simultaneous-node player fix, an independent
+/// clone and guarded statistics. The default script uses the cache-free
+/// [`FloodFillPathFinder`].
+pub struct PuppetSearchABFixed {
+    inner: PuppetSearchAB,
+}
+
+impl PuppetSearchABFixed {
+    pub fn new(utt: &UnitTypeTable) -> Self {
+        let evaluation = Arc::new(SimpleSqrtEvaluationFunction::number3());
+        Self::with_budgets(100, -1, 5000, -1, 100, fixed_basic_script(utt), evaluation)
+    }
+
+    /// Builds a fixed search around `script`. The script's choice pairs are
+    /// corrected automatically; a custom script that embeds its own pathfinder
+    /// is responsible for avoiding Java's stale flood-fill cache. The default
+    /// constructors use `fixed_basic_script`, which is cache-free.
+    #[allow(clippy::too_many_arguments)]
+    pub fn with_budgets(
+        max_time_per_frame: i32,
+        max_playouts_per_frame: i32,
+        max_plan_time: i32,
+        max_plan_playouts: i32,
+        playout_time: i32,
+        script: Box<dyn ConfigurableScript>,
+        evaluation: Arc<dyn EvaluationFunction>,
+    ) -> Self {
+        let script: Box<dyn ConfigurableScript> = Box::new(FixedChoicePointScript::new(script));
+        let mut inner = PuppetSearchAB::with_budgets(
+            max_time_per_frame,
+            max_playouts_per_frame,
+            max_plan_time,
+            max_plan_playouts,
+            playout_time,
+            script,
+            evaluation,
+        );
+        inner.fixed = true;
+        Self { inner }
+    }
+
+    pub fn inner(&self) -> &PuppetSearchAB {
+        &self.inner
+    }
+
+    pub fn inner_mut(&mut self) -> &mut PuppetSearchAB {
+        &mut self.inner
+    }
+
+    pub fn plan_choices(&self) -> ChoiceCombination {
+        self.inner.plan_choices()
+    }
+
+    pub fn clone_fixed(&self) -> Self {
+        Self {
+            inner: self.inner.clone_search(),
+        }
+    }
+}
+
+impl AI for PuppetSearchABFixed {
+    fn reset(&mut self) {
+        self.inner.reset();
+    }
+
+    fn get_action(&mut self, player: i32, gs: &GameState) -> Result<PlayerAction> {
+        self.inner.get_action(player, gs)
+    }
+
+    fn clone_box(&self) -> Box<dyn AI> {
+        Box::new(self.clone_fixed())
+    }
+
+    fn name(&self) -> &'static str {
+        "PuppetSearchABFixed"
+    }
+
+    fn statistics_string(&self) -> Option<String> {
+        self.inner.statistics_string()
+    }
+
+    fn get_parameters(&self) -> Vec<ParameterSpecification> {
+        self.inner.get_parameters()
+    }
+}
+
+impl AIWithComputationBudget for PuppetSearchABFixed {
+    fn time_budget(&self) -> i32 {
+        self.inner.time_budget()
+    }
+
+    fn set_time_budget(&mut self, milliseconds: i32) {
+        self.inner.set_time_budget(milliseconds);
+    }
+
+    fn iterations_budget(&self) -> i32 {
+        self.inner.iterations_budget()
+    }
+
+    fn set_iterations_budget(&mut self, iterations: i32) {
+        self.inner.set_iterations_budget(iterations);
+    }
+
+    fn clone_budgeted(&self) -> Box<dyn AIWithComputationBudget> {
+        Box::new(self.clone_fixed())
+    }
+}
+
+impl InterruptibleAI for PuppetSearchABFixed {
+    fn start_new_computation(&mut self, player: i32, gs: GameState) -> Result<()> {
+        self.inner.start_new_computation(player, gs);
+        Ok(())
+    }
+
+    fn compute_during_one_game_frame(&mut self) -> Result<()> {
+        self.inner.compute_during_one_game_frame()
+    }
+
+    fn get_best_action_so_far(&mut self) -> Result<PlayerAction> {
+        self.inner.get_best_action_so_far()
+    }
+
+    fn clone_interruptible(&self) -> Box<dyn InterruptibleAI> {
+        Box::new(self.clone_fixed())
+    }
+}
+
+impl PuppetAlgorithm for PuppetSearchABFixed {
+    fn start_new_computation_state(&mut self, player: i32, gs: &GameState) -> Result<()> {
+        PuppetAlgorithm::start_new_computation_state(&mut self.inner, player, gs)
+    }
+
+    fn compute_during_one_game_frame(&mut self) -> Result<()> {
+        PuppetAlgorithm::compute_during_one_game_frame(&mut self.inner)
+    }
+
+    fn get_best_action_so_far(&mut self) -> Result<PlayerAction> {
+        PuppetAlgorithm::get_best_action_so_far(&mut self.inner)
+    }
+
+    fn clone_puppet(&self) -> Box<dyn PuppetAlgorithm> {
+        Box::new(self.clone_fixed())
+    }
+
+    fn plan_choices(&self) -> ChoiceCombination {
+        self.inner.plan_choices()
+    }
+}
+
+impl fmt::Display for PuppetSearchABFixed {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "PuppetSearchABFixed({})", self.inner)
+    }
+}
+
+/// Corrected [`PuppetNoPlan`]. The default search is [`PuppetSearchABFixed`]
+/// with the same budgets as Java's `PuppetNoPlan`.
+pub struct PuppetNoPlanFixed {
+    inner: PuppetNoPlan,
+}
+
+impl PuppetNoPlanFixed {
+    pub fn new(utt: &UnitTypeTable) -> Self {
+        Self::with_script(fixed_basic_script(utt))
+    }
+
+    pub fn with_script(script: Box<dyn ConfigurableScript>) -> Self {
+        let evaluation = Arc::new(SimpleSqrtEvaluationFunction::number3());
+        let puppet = PuppetSearchABFixed::with_budgets(100, -1, -1, -1, 100, script, evaluation);
+        Self {
+            inner: PuppetNoPlan::with_puppet(Box::new(puppet)),
+        }
+    }
+
+    pub fn with_puppet(puppet: Box<dyn PuppetAlgorithm>) -> Self {
+        Self {
+            inner: PuppetNoPlan::with_puppet(puppet),
+        }
+    }
+
+    pub fn inner(&self) -> &PuppetNoPlan {
+        &self.inner
+    }
+
+    pub fn inner_mut(&mut self) -> &mut PuppetNoPlan {
+        &mut self.inner
+    }
+
+    pub fn puppet(&self) -> &dyn PuppetAlgorithm {
+        self.inner.puppet()
+    }
+
+    pub fn plan_choices(&self) -> ChoiceCombination {
+        self.inner.plan_choices()
+    }
+}
+
+impl AI for PuppetNoPlanFixed {
+    fn reset(&mut self) {
+        self.inner.reset();
+    }
+
+    fn get_action(&mut self, player: i32, gs: &GameState) -> Result<PlayerAction> {
+        self.inner.get_action(player, gs)
+    }
+
+    fn clone_box(&self) -> Box<dyn AI> {
+        Box::new(Self {
+            inner: self.inner.clone_no_plan(),
+        })
+    }
+
+    fn name(&self) -> &'static str {
+        "PuppetNoPlanFixed"
+    }
+
+    fn statistics_string(&self) -> Option<String> {
+        self.inner.statistics_string()
+    }
+
+    fn get_parameters(&self) -> Vec<ParameterSpecification> {
+        self.inner.get_parameters()
+    }
+}
+
+impl AIWithComputationBudget for PuppetNoPlanFixed {
+    fn time_budget(&self) -> i32 {
+        self.inner.time_budget()
+    }
+
+    fn set_time_budget(&mut self, milliseconds: i32) {
+        self.inner.set_time_budget(milliseconds);
+    }
+
+    fn iterations_budget(&self) -> i32 {
+        self.inner.iterations_budget()
+    }
+
+    fn set_iterations_budget(&mut self, iterations: i32) {
+        self.inner.set_iterations_budget(iterations);
+    }
+
+    fn clone_budgeted(&self) -> Box<dyn AIWithComputationBudget> {
+        Box::new(Self {
+            inner: self.inner.clone_no_plan(),
+        })
+    }
+}
+
+impl InterruptibleAI for PuppetNoPlanFixed {
+    fn start_new_computation(&mut self, player: i32, gs: GameState) -> Result<()> {
+        self.inner.start_new_computation(player, gs)
+    }
+
+    fn compute_during_one_game_frame(&mut self) -> Result<()> {
+        self.inner.compute_during_one_game_frame()
+    }
+
+    fn get_best_action_so_far(&mut self) -> Result<PlayerAction> {
+        self.inner.get_best_action_so_far()
+    }
+
+    fn clone_interruptible(&self) -> Box<dyn InterruptibleAI> {
+        Box::new(Self {
+            inner: self.inner.clone_no_plan(),
+        })
+    }
+}
+
+impl fmt::Display for PuppetNoPlanFixed {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "PuppetNoPlanFixed({})", self.inner)
+    }
+}
+
+/// Corrected [`PuppetSearchMCTS`]. Uses the fixed script, advances the player
+/// after a simultaneous cycle, keeps an independent search-tree clone and
+/// guards the statistics counter.
+pub struct PuppetSearchMCTSFixed {
+    inner: PuppetSearchMCTS,
+}
+
+impl PuppetSearchMCTSFixed {
+    pub fn new(iterations: i32) -> Self {
+        Self::with_utt(&UnitTypeTable::default(), iterations)
+    }
+
+    pub fn with_utt(utt: &UnitTypeTable, iterations: i32) -> Self {
+        Self::with_parameters(
+            100,
+            iterations,
+            5000,
+            -1,
+            100,
+            100,
+            Box::new(crate::ai::RandomBiasedAI::new(0)),
+            fixed_basic_script(utt),
+            Arc::new(SimpleSqrtEvaluationFunction::number3()),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn with_parameters(
+        max_time_per_frame: i32,
+        max_playouts_per_frame: i32,
+        max_plan_time: i32,
+        max_plan_playouts: i32,
+        step_playout_time: i32,
+        eval_playout_time: i32,
+        policy: Box<dyn AI>,
+        script: Box<dyn ConfigurableScript>,
+        evaluation: Arc<dyn EvaluationFunction>,
+    ) -> Self {
+        let script: Box<dyn ConfigurableScript> = Box::new(FixedChoicePointScript::new(script));
+        let mut inner = PuppetSearchMCTS::with_parameters(
+            max_time_per_frame,
+            max_playouts_per_frame,
+            max_plan_time,
+            max_plan_playouts,
+            step_playout_time,
+            eval_playout_time,
+            policy,
+            script,
+            evaluation,
+        );
+        inner.fixed = true;
+        Self { inner }
+    }
+
+    pub fn inner(&self) -> &PuppetSearchMCTS {
+        &self.inner
+    }
+
+    pub fn inner_mut(&mut self) -> &mut PuppetSearchMCTS {
+        &mut self.inner
+    }
+
+    pub fn plan_choices(&self) -> ChoiceCombination {
+        PuppetAlgorithm::plan_choices(&self.inner)
+    }
+
+    pub fn clone_fixed(&self) -> Self {
+        Self {
+            inner: self.inner.clone_search(),
+        }
+    }
+}
+
+impl AI for PuppetSearchMCTSFixed {
+    fn reset(&mut self) {
+        self.inner.reset();
+    }
+
+    fn get_action(&mut self, player: i32, gs: &GameState) -> Result<PlayerAction> {
+        self.inner.get_action(player, gs)
+    }
+
+    fn clone_box(&self) -> Box<dyn AI> {
+        Box::new(self.clone_fixed())
+    }
+
+    fn name(&self) -> &'static str {
+        "PuppetSearchMCTSFixed"
+    }
+
+    fn statistics_string(&self) -> Option<String> {
+        self.inner.statistics_string()
+    }
+
+    fn get_parameters(&self) -> Vec<ParameterSpecification> {
+        self.inner.get_parameters()
+    }
+}
+
+impl AIWithComputationBudget for PuppetSearchMCTSFixed {
+    fn time_budget(&self) -> i32 {
+        self.inner.time_budget()
+    }
+
+    fn set_time_budget(&mut self, milliseconds: i32) {
+        self.inner.set_time_budget(milliseconds);
+    }
+
+    fn iterations_budget(&self) -> i32 {
+        self.inner.iterations_budget()
+    }
+
+    fn set_iterations_budget(&mut self, iterations: i32) {
+        self.inner.set_iterations_budget(iterations);
+    }
+
+    fn clone_budgeted(&self) -> Box<dyn AIWithComputationBudget> {
+        Box::new(self.clone_fixed())
+    }
+}
+
+impl InterruptibleAI for PuppetSearchMCTSFixed {
+    fn start_new_computation(&mut self, player: i32, gs: GameState) -> Result<()> {
+        self.inner.start_new_computation(player, gs);
+        Ok(())
+    }
+
+    fn compute_during_one_game_frame(&mut self) -> Result<()> {
+        self.inner.compute_during_one_game_frame()
+    }
+
+    fn get_best_action_so_far(&mut self) -> Result<PlayerAction> {
+        self.inner.get_best_action_so_far()
+    }
+
+    fn clone_interruptible(&self) -> Box<dyn InterruptibleAI> {
+        Box::new(self.clone_fixed())
+    }
+}
+
+impl PuppetAlgorithm for PuppetSearchMCTSFixed {
+    fn start_new_computation_state(&mut self, player: i32, gs: &GameState) -> Result<()> {
+        PuppetAlgorithm::start_new_computation_state(&mut self.inner, player, gs)
+    }
+
+    fn compute_during_one_game_frame(&mut self) -> Result<()> {
+        PuppetAlgorithm::compute_during_one_game_frame(&mut self.inner)
+    }
+
+    fn get_best_action_so_far(&mut self) -> Result<PlayerAction> {
+        PuppetAlgorithm::get_best_action_so_far(&mut self.inner)
+    }
+
+    fn clone_puppet(&self) -> Box<dyn PuppetAlgorithm> {
+        Box::new(self.clone_fixed())
+    }
+
+    fn plan_choices(&self) -> ChoiceCombination {
+        PuppetAlgorithm::plan_choices(&self.inner)
+    }
+}
+
+impl fmt::Display for PuppetSearchMCTSFixed {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "PuppetSearchMCTSFixed({})", self.inner)
+    }
+}
+
+#[cfg(test)]
+mod fixed_tests {
+    use super::*;
+
+    fn two_player_state() -> (GameState, UnitTypeTable) {
+        let utt = UnitTypeTable::new(1, 1);
+        let mut pgs = PhysicalGameState::new(8, 8);
+        pgs.add_player(Player::new(0, 10)).unwrap();
+        pgs.add_player(Player::new(1, 10)).unwrap();
+        let worker = utt.index_of_name("Worker").unwrap();
+        let hp = utt.unit_types[worker].hp;
+        pgs.add_unit(Unit::new(0, worker, hp, 1, 1, 0)).unwrap();
+        pgs.add_unit(Unit::new(1, worker, hp, 6, 6, 0)).unwrap();
+        (GameState::new(pgs, utt.clone()), utt)
+    }
+
+    #[test]
+    fn mcts_second_move_advances_player_only_when_fixed() {
+        let (gs, utt) = two_player_state();
+        for (fixed, expected) in [(false, 1), (true, 0)] {
+            let root = Rc::new(RefCell::new(PuppetMCTSNode::new(
+                gs.clone(),
+                Box::new(BasicConfigurableScript::new(&utt)),
+                1.0,
+                0,
+                100.0,
+            )));
+            let leaf = PuppetMCTSNode::select_leaf(&root, 1, fixed).unwrap();
+            assert_eq!(leaf.borrow().next_player_in_simultaneous_node, expected);
+        }
+    }
+
+    #[test]
+    fn faithful_flood_fill_cache_keeps_stale_distances() {
+        let utt = UnitTypeTable::new(1, 1);
+        let mut pgs = PhysicalGameState::new(5, 3);
+        pgs.add_player(Player::new(0, 10)).unwrap();
+        pgs.add_player(Player::new(1, 10)).unwrap();
+        let worker = utt.index_of_name("Worker").unwrap();
+        let resource = utt.index_of_name("Resource").unwrap();
+        let worker_hp = utt.unit_types[worker].hp;
+        let resource_hp = utt.unit_types[resource].hp;
+        let start = Unit::new(0, worker, worker_hp, 0, 1, 0);
+        pgs.add_unit(start.clone()).unwrap();
+        for x in 1..=3 {
+            pgs.add_unit(Unit::new(-1, resource, resource_hp, x, 0, 10))
+                .unwrap();
+            pgs.add_unit(Unit::new(-1, resource, resource_hp, x, 2, 10))
+                .unwrap();
+        }
+        let mut gs = GameState::new(pgs, utt.clone());
+        let target = 4 + 1 * 5;
+
+        let mut faithful = PuppetFloodFillPathFinder::default();
+        let first = faithful.find_path_to_position_in_range(&start, target, 0, &gs, None);
+        assert_eq!(first.expect("path").parameter, DIRECTION_RIGHT);
+
+        // Block the corridor behind the first step. The cached action's
+        // immediate cell is still free, so Java's validation accepts the stale
+        // distance field.
+        gs.pgs_mut()
+            .add_unit(Unit::new(-1, resource, resource_hp, 2, 1, 10))
+            .unwrap();
+        let stale = faithful.find_path_to_position_in_range(&start, target, 0, &gs, None);
+        assert_eq!(stale.expect("stale cached path").parameter, DIRECTION_RIGHT);
+
+        let mut fresh = FloodFillPathFinder::default();
+        assert!(fresh
+            .find_path_to_position_in_range(&start, target, 0, &gs, None)
+            .is_none());
     }
 }

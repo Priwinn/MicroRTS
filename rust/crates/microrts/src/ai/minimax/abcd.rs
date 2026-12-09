@@ -67,6 +67,28 @@ fn deadline(start: Instant, milliseconds: i32) -> Instant {
     }
 }
 
+/// Advance the simultaneous-node player after a move.
+///
+/// Java only flips the flag when both players can execute in the same node.
+/// When only the player who is due can move (the other is still in a
+/// multi-cycle action), the flag must also advance; otherwise that player gets
+/// another move at the next simultaneous node. `next_player` is an absolute
+/// player id for [`ABCD`] and a relative 0=max/1=min tag for [`IDABCD`]; the
+/// rule is identical in both domains.
+#[inline]
+pub(crate) fn update_next_player_in_simultaneous_node(
+    next_player: i32,
+    to_move: i32,
+    both_can_execute: bool,
+    fixed: bool,
+) -> i32 {
+    if both_can_execute || (fixed && to_move == next_player) {
+        1 - next_player
+    } else {
+        next_player
+    }
+}
+
 /// `ABCD`: alpha-beta with durations and a WorkerRush playout at the leaves.
 pub struct ABCD {
     pub max_depth: i32,
@@ -87,6 +109,8 @@ pub struct ABCD {
     /// Concrete template for the built-in playout, used by the allocation-free
     /// playout loop (`get_action_into`). `None` for custom playout AIs.
     builtin_playout: Option<WorkerRushPlayout>,
+    /// Opt into the `ABCDFixed` simultaneous-player bookkeeping.
+    fixed: bool,
     // Statistics, reset per search in the same order as Java.
     pub n_leaves: i32,
     pub n_nodes: i32,
@@ -151,6 +175,7 @@ impl ABCD {
             playout_fills_actions: false,
             playout_state: None,
             builtin_playout: None,
+            fixed: false,
             n_leaves: 0,
             n_nodes: 0,
             max_depth_so_far: 0,
@@ -261,17 +286,23 @@ impl ABCD {
             return self.playout(gs, maxplayer, minplayer);
         }
 
+        let can_max = gs.can_execute_any_action(maxplayer);
+        let can_min = gs.can_execute_any_action(minplayer);
+        let both_can_execute = can_max && can_min;
         let mut to_move = -1;
-        if gs.can_execute_any_action(maxplayer) {
-            if gs.can_execute_any_action(minplayer) {
-                to_move = next_player_in_simultaneous_node;
-                next_player_in_simultaneous_node = 1 - next_player_in_simultaneous_node;
-            } else {
-                to_move = maxplayer;
-            }
-        } else if gs.can_execute_any_action(minplayer) {
+        if both_can_execute {
+            to_move = next_player_in_simultaneous_node;
+        } else if can_max {
+            to_move = maxplayer;
+        } else if can_min {
             to_move = minplayer;
         }
+        next_player_in_simultaneous_node = update_next_player_in_simultaneous_node(
+            next_player_in_simultaneous_node,
+            to_move,
+            both_can_execute,
+            self.fixed,
+        );
 
         if to_move == maxplayer {
             let mut actions = PlayerActionGenerator::new(gs, maxplayer, 10)
@@ -495,6 +526,8 @@ pub struct IDABCD {
     pub player_for_this_computation: i32,
     pub time_budget: i32,
     pub iterations_budget: i32,
+    /// Opt into the `IDABCDFixed` simultaneous-player bookkeeping.
+    fixed: bool,
 }
 
 impl IDABCD {
@@ -576,6 +609,7 @@ impl IDABCD {
             player_for_this_computation: 0,
             time_budget,
             iterations_budget,
+            fixed: false,
         }
     }
 
@@ -867,18 +901,25 @@ impl IDABCD {
                         stack.pop_front();
                     } else {
                         let node = stack.front_mut().unwrap();
-                        node.node_type = 2;
-                        if node.gs.can_execute_any_action(maxplayer) {
-                            if node.gs.can_execute_any_action(minplayer) {
-                                node.node_type = node.next_player_in_simultaneous_node;
-                                node.next_player_in_simultaneous_node =
-                                    1 - node.next_player_in_simultaneous_node;
-                            } else {
-                                node.node_type = 0;
-                            }
-                        } else if node.gs.can_execute_any_action(minplayer) {
-                            node.node_type = 1;
-                        }
+                        let can_max = node.gs.can_execute_any_action(maxplayer);
+                        let can_min = node.gs.can_execute_any_action(minplayer);
+                        let both_can_execute = can_max && can_min;
+                        node.node_type = if both_can_execute {
+                            node.next_player_in_simultaneous_node
+                        } else if can_max {
+                            0
+                        } else if can_min {
+                            1
+                        } else {
+                            2
+                        };
+                        node.next_player_in_simultaneous_node =
+                            update_next_player_in_simultaneous_node(
+                                node.next_player_in_simultaneous_node,
+                                node.node_type,
+                                both_can_execute,
+                                self.fixed,
+                            );
                     }
                 }
                 0 | 1 => {
@@ -1215,5 +1256,292 @@ impl InterruptibleAI for IDABCD {
             .as_ref()
             .map(|playout| playout.clone_playout());
         Box::new(ai)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Corrected minimax controllers
+// ---------------------------------------------------------------------------
+
+/// Corrected [`ABCD`]. The only behavioral correction is the
+/// simultaneous-node player bookkeeping: when only the player who is due can
+/// execute, that move also advances the next-player flag. Every other Java
+/// quirk (including the leaf playout and alpha/beta update order) is preserved.
+pub struct ABCDFixed {
+    inner: ABCD,
+}
+
+impl ABCDFixed {
+    pub fn new() -> Self {
+        let mut inner = ABCD::new();
+        inner.fixed = true;
+        Self { inner }
+    }
+
+    pub fn with_utt(utt: &UnitTypeTable) -> Self {
+        let mut inner = ABCD::with_utt(utt);
+        inner.fixed = true;
+        Self { inner }
+    }
+
+    pub fn with_limits(utt: &UnitTypeTable, max_depth: i32, max_playout_time: i32) -> Self {
+        let mut inner = ABCD::with_limits(utt, max_depth, max_playout_time);
+        inner.fixed = true;
+        Self { inner }
+    }
+
+    pub fn with_playout(
+        max_depth: i32,
+        playout_ai: Box<dyn AI>,
+        max_playout_time: i32,
+        evaluation: Arc<dyn EvaluationFunction>,
+    ) -> Self {
+        let mut inner = ABCD::with_playout(max_depth, playout_ai, max_playout_time, evaluation);
+        inner.fixed = true;
+        Self { inner }
+    }
+
+    pub fn inner(&self) -> &ABCD {
+        &self.inner
+    }
+
+    pub fn inner_mut(&mut self) -> &mut ABCD {
+        &mut self.inner
+    }
+
+    pub fn abcd_search(
+        &mut self,
+        player: i32,
+        gs: &GameState,
+        depth_left: i32,
+    ) -> Result<PlayerAction> {
+        self.inner.abcd_search(player, gs, depth_left)
+    }
+
+    pub fn clone_fixed(&self) -> Self {
+        let mut inner = ABCD::with_playout(
+            self.inner.max_depth,
+            self.inner.playout_ai.clone(),
+            self.inner.max_playout_time,
+            Arc::clone(&self.inner.evaluation),
+        );
+        inner.default_none_duration = self.inner.default_none_duration;
+        inner.playout_fills_actions = self.inner.playout_fills_actions;
+        inner.builtin_playout = self
+            .inner
+            .builtin_playout
+            .as_ref()
+            .map(|playout| playout.clone_playout());
+        inner.fixed = true;
+        Self { inner }
+    }
+}
+
+impl Default for ABCDFixed {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl AI for ABCDFixed {
+    fn reset(&mut self) {
+        self.inner.reset();
+    }
+
+    fn get_action(&mut self, player: i32, gs: &GameState) -> Result<PlayerAction> {
+        self.inner.get_action(player, gs)
+    }
+
+    fn clone_box(&self) -> Box<dyn AI> {
+        Box::new(self.clone_fixed())
+    }
+
+    fn name(&self) -> &'static str {
+        "ABCDFixed"
+    }
+
+    fn get_parameters(&self) -> Vec<ParameterSpecification> {
+        self.inner.get_parameters()
+    }
+}
+
+/// Corrected [`IDABCD`]. Besides the same simultaneous-node bookkeeping fix as
+/// [`ABCDFixed`], the clone preserves the configured maximum depth.
+pub struct IDABCDFixed {
+    inner: IDABCD,
+}
+
+impl IDABCDFixed {
+    pub fn new() -> Self {
+        let mut inner = IDABCD::new();
+        inner.fixed = true;
+        Self { inner }
+    }
+
+    pub fn with_utt(utt: &UnitTypeTable) -> Self {
+        let mut inner = IDABCD::with_utt(utt);
+        inner.fixed = true;
+        Self { inner }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn with_playout(
+        time_budget: i32,
+        iterations_budget: i32,
+        playout_ai: Box<dyn AI>,
+        max_playout_time: i32,
+        evaluation: Arc<dyn EvaluationFunction>,
+        perform_greedy_action_scan: bool,
+    ) -> Self {
+        let mut inner = IDABCD::with_playout(
+            time_budget,
+            iterations_budget,
+            playout_ai,
+            max_playout_time,
+            evaluation,
+            perform_greedy_action_scan,
+        );
+        inner.fixed = true;
+        Self { inner }
+    }
+
+    pub fn inner(&self) -> &IDABCD {
+        &self.inner
+    }
+
+    pub fn inner_mut(&mut self) -> &mut IDABCD {
+        &mut self.inner
+    }
+
+    pub fn clone_fixed(&self) -> Self {
+        let mut inner = IDABCD::with_playout(
+            self.inner.time_budget,
+            self.inner.iterations_budget,
+            self.inner.playout_ai.clone(),
+            self.inner.max_playout_time,
+            Arc::clone(&self.inner.evaluation),
+            self.inner.perform_greedy_action_scan,
+        );
+        inner.max_depth = self.inner.max_depth;
+        inner.playout_fills_actions = self.inner.playout_fills_actions;
+        inner.builtin_playout = self
+            .inner
+            .builtin_playout
+            .as_ref()
+            .map(|playout| playout.clone_playout());
+        inner.fixed = true;
+        Self { inner }
+    }
+}
+
+impl Default for IDABCDFixed {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl AI for IDABCDFixed {
+    fn reset(&mut self) {
+        self.inner.reset();
+    }
+
+    fn get_action(&mut self, player: i32, gs: &GameState) -> Result<PlayerAction> {
+        self.inner.get_action(player, gs)
+    }
+
+    fn clone_box(&self) -> Box<dyn AI> {
+        Box::new(self.clone_fixed())
+    }
+
+    fn name(&self) -> &'static str {
+        "IDABCDFixed"
+    }
+
+    fn get_parameters(&self) -> Vec<ParameterSpecification> {
+        self.inner.get_parameters()
+    }
+
+    fn statistics_string(&self) -> Option<String> {
+        self.inner.statistics_string()
+    }
+}
+
+impl AIWithComputationBudget for IDABCDFixed {
+    fn time_budget(&self) -> i32 {
+        self.inner.time_budget()
+    }
+
+    fn set_time_budget(&mut self, milliseconds: i32) {
+        self.inner.set_time_budget(milliseconds);
+    }
+
+    fn iterations_budget(&self) -> i32 {
+        self.inner.iterations_budget()
+    }
+
+    fn set_iterations_budget(&mut self, iterations: i32) {
+        self.inner.set_iterations_budget(iterations);
+    }
+
+    fn clone_budgeted(&self) -> Box<dyn AIWithComputationBudget> {
+        Box::new(self.clone_fixed())
+    }
+}
+
+impl InterruptibleAI for IDABCDFixed {
+    fn start_new_computation(&mut self, player: i32, gs: GameState) -> Result<()> {
+        self.inner.start_new_computation(player, gs)
+    }
+
+    fn compute_during_one_game_frame(&mut self) -> Result<()> {
+        self.inner.compute_during_one_game_frame()
+    }
+
+    fn get_best_action_so_far(&mut self) -> Result<PlayerAction> {
+        self.inner.get_best_action_so_far()
+    }
+
+    fn clone_interruptible(&self) -> Box<dyn InterruptibleAI> {
+        Box::new(self.clone_fixed())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::update_next_player_in_simultaneous_node;
+
+    #[test]
+    fn simultaneous_player_advances_when_the_due_player_moves_alone() {
+        // Faithful behavior: only a both-players node advances the flag.
+        assert_eq!(
+            update_next_player_in_simultaneous_node(0, 1, false, false),
+            0
+        );
+        assert_eq!(
+            update_next_player_in_simultaneous_node(0, 0, false, false),
+            0
+        );
+        assert_eq!(
+            update_next_player_in_simultaneous_node(0, 0, true, false),
+            1
+        );
+        // Fixed behavior: the player who is due also advances after a one-sided
+        // move; the non-due player does not take the designation.
+        assert_eq!(
+            update_next_player_in_simultaneous_node(0, 1, false, true),
+            0
+        );
+        assert_eq!(
+            update_next_player_in_simultaneous_node(0, 0, false, true),
+            1
+        );
+        assert_eq!(
+            update_next_player_in_simultaneous_node(1, 1, false, true),
+            0
+        );
+        assert_eq!(
+            update_next_player_in_simultaneous_node(1, 0, false, true),
+            1
+        );
     }
 }

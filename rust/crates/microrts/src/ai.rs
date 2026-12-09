@@ -358,12 +358,18 @@ pub fn make_ai_with_utt(name: &str, seed: i64, utt: &UnitTypeTable) -> Result<Bo
         TwoPhaseNaiveMCTS, TwoPhaseNaiveMCTSPerNode, UCTFirstPlayUrgency, UCTFixed, UCTUnitActions,
         UCTUnitActionsFixed, MLPSMCTS, UCT,
     };
-    use crate::ai::minimax::{IDRTMinimax, IDRTMinimaxRandomized, RTMinimax, ABCD, IDABCD};
+    use crate::ai::minimax::{
+        ABCDFixed, IDABCDFixed, IDRTMinimax, IDRTMinimaxRandomized, IDRTMinimaxRandomizedFixed,
+        RTMinimax, ABCD, IDABCD,
+    };
     use crate::ai::montecarlo::lsi::LSI;
     use crate::ai::montecarlo::MonteCarlo;
     use crate::ai::portfolio::portfoliogreedysearch::PGSAI;
     use crate::ai::portfolio::PortfolioAI;
-    use crate::ai::puppet::{PuppetNoPlan, PuppetSearchAB, PuppetSearchMCTS};
+    use crate::ai::puppet::{
+        PuppetNoPlan, PuppetNoPlanFixed, PuppetSearchAB, PuppetSearchABFixed, PuppetSearchMCTS,
+        PuppetSearchMCTSFixed,
+    };
     use crate::ai::stochastic::UnitActionProbabilityDistributionAI;
 
     match name {
@@ -486,6 +492,11 @@ pub fn make_ai_with_utt(name: &str, seed: i64, utt: &UnitTypeTable) -> Result<Bo
         "IDRTMinimaxRandomized"
         | "ai.minimax.RTMiniMax.IDRTMinimaxRandomized"
         | "RTMinimaxRandomized" => Ok(Box::new(IDRTMinimaxRandomized::with_utt(utt))),
+        "ABCDFixed" | "ai.fixed.minimax.ABCDFixed" => Ok(Box::new(ABCDFixed::with_utt(utt))),
+        "IDABCDFixed" | "ai.fixed.minimax.IDABCDFixed" => Ok(Box::new(IDABCDFixed::with_utt(utt))),
+        "IDRTMinimaxRandomizedFixed" | "ai.fixed.minimax.IDRTMinimaxRandomizedFixed" => {
+            Ok(Box::new(IDRTMinimaxRandomizedFixed::with_utt(utt)))
+        }
         "UCT" | "ai.mcts.uct.UCT" => Ok(Box::new(UCT::java_default_with_seed(seed))),
         "NaiveMCTS" | "ai.mcts.naivemcts.NaiveMCTS" => {
             Ok(Box::new(NaiveMCTS::java_default_with_seed(seed)))
@@ -560,6 +571,15 @@ pub fn make_ai_with_utt(name: &str, seed: i64, utt: &UnitTypeTable) -> Result<Bo
             // The Java constructor takes the table; `new(iterations)` would
             // silently fall back to `UnitTypeTable::default()`.
             Ok(Box::new(PuppetSearchMCTS::with_utt(utt, 100)))
+        }
+        "PuppetNoPlanFixed" | "ai.fixed.puppet.PuppetNoPlanFixed" => {
+            Ok(Box::new(PuppetNoPlanFixed::new(utt)))
+        }
+        "PuppetSearchABFixed" | "ai.fixed.puppet.PuppetSearchABFixed" => {
+            Ok(Box::new(PuppetSearchABFixed::new(utt)))
+        }
+        "PuppetSearchMCTSFixed" | "ai.fixed.puppet.PuppetSearchMCTSFixed" => {
+            Ok(Box::new(PuppetSearchMCTSFixed::with_utt(utt, 100)))
         }
         "MonteCarlo" | "ai.montecarlo.MonteCarlo" => {
             Ok(Box::new(MonteCarlo::java_default_with_seed(seed)))

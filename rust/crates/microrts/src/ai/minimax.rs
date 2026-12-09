@@ -12,16 +12,31 @@
 //! non-randomized search method, so the randomized variant silently behaves
 //! exactly like its parent. The randomized stack search is exposed for
 //! completeness and tests, but is never invoked by `getAction`.
+//!
+//! # Corrected variants
+//!
+//! [`ABCDFixed`] and [`IDABCDFixed`] fix the simultaneous-node player
+//! bookkeeping: Java advances `nextPlayerInSimultaneousNode` only when both
+//! players can execute, so a due player that moves alone can move again at the
+//! next simultaneous node. [`IDRTMinimaxRandomizedFixed`] actually runs the
+//! randomized-root search during normal play instead of inheriting the
+//! non-randomized `computeDuringOneGameFrame`, and labels the result with the
+//! root action (the port previously kept a child action).
+//!
+//! All other Java quirks (leaf playout policy, alpha/beta update order,
+//! `IDRTMinimax`'s consecutive-frame statistic and the IDABCD NaN averages
+//! after reset) are preserved. Corrected controllers must not be added to the
+//! Java-exact equivalence matrix.
 
 pub mod abcd;
 pub mod java_evaluation;
 pub mod rt_minimax;
 pub mod worker_rush_playout;
 
-pub use abcd::{ABCDNode, ABCD, IDABCD};
+pub use abcd::{ABCDFixed, ABCDNode, IDABCDFixed, ABCD, IDABCD};
 pub use rt_minimax::{
-    IDRTMinimax, IDRTMinimaxRandomized, RTMiniMaxNode, RTMiniMaxRandomizedRootNode, RTMinimax,
-    RTMinimaxRandomized,
+    IDRTMinimax, IDRTMinimaxRandomized, IDRTMinimaxRandomizedFixed, RTMiniMaxNode,
+    RTMiniMaxRandomizedRootNode, RTMinimax, RTMinimaxRandomized,
 };
 
 use crate::state::GameState;
