@@ -211,8 +211,10 @@ impl AI for JavaWorkerRush {
     }
 
     fn get_action(&mut self, player: i32, gs: &GameState) -> Result<PlayerAction> {
-        let units = gs.pgs().units.clone();
-        for unit in &units {
+        // Iterate the live unit list; mutating `self` does not conflict with
+        // borrowing `gs`, and this is called once per simulated game cycle.
+        let units = &gs.pgs().units;
+        for unit in units {
             if unit.type_id == self.base_type
                 && unit.player == player
                 && gs.get_action_assignment(unit).is_none()
@@ -220,7 +222,7 @@ impl AI for JavaWorkerRush {
                 self.base_behavior(gs, player, unit);
             }
         }
-        for unit in &units {
+        for unit in units {
             let can_attack = self
                 .utt
                 .get_unit_type(unit.type_id)
@@ -238,7 +240,7 @@ impl AI for JavaWorkerRush {
             }
         }
         let mut workers = Vec::new();
-        for unit in &units {
+        for unit in units {
             let can_harvest = self
                 .utt
                 .get_unit_type(unit.type_id)

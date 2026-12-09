@@ -57,6 +57,9 @@ pub struct Clause {
     pub clauses: Option<Vec<Clause>>,
 
     matches_left: Option<Vec<Vec<Binding>>>,
+    /// Cursor into `matches_left` for `CLAUSE_TERM`. Java uses a `LinkedList`
+    /// and `remove(0)`; indexing avoids shifting the remaining matches.
+    matches_index: usize,
     matches_current: i32,
     matches_previous: i32,
     matches_l: Vec<Binding>,
@@ -71,6 +74,7 @@ impl Clause {
             term: None,
             clauses: None,
             matches_left: None,
+            matches_index: 0,
             matches_current: 0,
             matches_previous: -1,
             matches_l: Vec::new(),
@@ -123,6 +127,7 @@ impl Clause {
             term: self.term.clone(),
             clauses: self.clauses.clone(),
             matches_left: None,
+            matches_index: 0,
             matches_current: 0,
             matches_previous: -1,
             matches_l: Vec::new(),
@@ -204,13 +209,15 @@ impl Clause {
                 let term = self.term.as_ref()?;
                 // Java would dereference null if the predicate were undefined.
                 // Shipped domains only use defined predicates.
-                let mut matches = PredefinedPredicates::all_matches(term, gs).unwrap_or_default();
+                let matches = PredefinedPredicates::all_matches(term, gs).unwrap_or_default();
                 if matches.is_empty() {
                     self.matches_left = Some(Vec::new());
+                    self.matches_index = 0;
                     return None;
                 }
-                let first = matches.remove(0);
+                let first = matches[0].clone();
                 self.matches_left = Some(matches);
+                self.matches_index = 1;
                 Some(first)
             }
             CLAUSE_AND => {
@@ -243,8 +250,14 @@ impl Clause {
                 None
             }
             CLAUSE_NOT => {
-                let mut clause = self.clauses.as_ref().and_then(|c| c.first().cloned())?;
-                let matches = clause.first_match(gs);
+                // Java calls `firstMatch` on the live child clause. Its state
+                // is never reused by NOT's `nextMatch`, so mutating it in place
+                // avoids cloning the child's term structure.
+                let matches = self
+                    .clauses
+                    .as_mut()
+                    .and_then(|clauses| clauses.first_mut())
+                    .map(|clause| clause.first_match(gs))?;
                 self.matches_left = Some(Vec::new());
                 if matches.is_none() {
                     Some(Vec::new())
@@ -272,14 +285,17 @@ impl Clause {
 
         match self.clause_type {
             CLAUSE_TERM => {
-                let Some(matches) = &mut self.matches_left else {
+                let Some(matches) = &self.matches_left else {
                     return None;
                 };
-                if matches.is_empty() {
+                if self.matches_index >= matches.len() {
                     self.matches_left = None;
+                    self.matches_index = 0;
                     None
                 } else {
-                    Some(matches.remove(0))
+                    let next = matches[self.matches_index].clone();
+                    self.matches_index += 1;
+                    Some(next)
                 }
             }
             CLAUSE_AND => {
@@ -324,8 +340,11 @@ impl Clause {
             let current = self.matches_current;
             let clause_count = self.clauses.as_ref().map_or(0, Vec::len) as i32;
             let resolved = if self.matches_previous < current {
-                let clause = self.clauses.as_ref().unwrap()[current as usize].clone();
-                let resolved_clause = clause.resolve(&self.matches_l, gs);
+                // `Clause.resolve` already produces an owned copy (and Java's
+                // version returns `this` only when there are no bindings), so
+                // cloning the child first would duplicate the whole clause.
+                let resolved_clause =
+                    self.clauses.as_ref().unwrap()[current as usize].resolve(&self.matches_l, gs);
                 self.matches_resolved[current as usize] = Some(resolved_clause);
                 self.matches_resolved[current as usize]
                     .as_mut()
@@ -976,7 +995,7 @@ impl fmt::Display for HtnMethod {
 
 /// Java `MethodDecomposition.renameVariables`.
 pub fn rename_decomposition_variables(md: &MdRef, renaming: i32) {
-    let subelements = {
+    let (subelement_count, method) = {
         let mut decomposition = md.borrow_mut();
         if let Some(clause) = &mut decomposition.clause {
             clause.rename_variables(renaming);
@@ -987,18 +1006,20 @@ pub fn rename_decomposition_variables(md: &MdRef, renaming: i32) {
         if let Some(term) = &mut decomposition.updated_term {
             term.rename_variables(renaming);
         }
-        decomposition.subelements.as_ref().map(|subs| subs.to_vec())
+        (
+            decomposition.subelements.as_ref().map(Vec::len),
+            decomposition
+                .method
+                .as_ref()
+                .map(|method| method.decomposition.clone()),
+        )
     };
-    if let Some(subelements) = subelements {
-        for subelement in subelements {
+    if let Some(count) = subelement_count {
+        for index in 0..count {
+            let subelement = md.borrow().subelements.as_ref().expect("subelements")[index].clone();
             rename_decomposition_variables(&subelement, renaming);
         }
     }
-    let method = md
-        .borrow()
-        .method
-        .as_ref()
-        .map(|method| method.decomposition.clone());
     if let Some(method_decomposition) = method {
         rename_decomposition_variables(&method_decomposition, renaming);
     }
@@ -1006,7 +1027,12 @@ pub fn rename_decomposition_variables(md: &MdRef, renaming: i32) {
 
 /// Java `MethodDecomposition.applyBindings`.
 pub fn apply_bindings_to_decomposition(md: &MdRef, bindings: &[Binding]) {
-    let subelements = {
+    // Every mutation below is a no-op for an empty list, so skip the whole
+    // traversal (Java still walks the tree node by node).
+    if bindings.is_empty() {
+        return;
+    }
+    let (subelement_count, method) = {
         let mut decomposition = md.borrow_mut();
         if let Some(clause) = &mut decomposition.clause {
             clause.apply_bindings(bindings);
@@ -1017,18 +1043,20 @@ pub fn apply_bindings_to_decomposition(md: &MdRef, bindings: &[Binding]) {
         if let Some(term) = &mut decomposition.updated_term {
             term.apply_bindings(bindings);
         }
-        decomposition.subelements.as_ref().map(|subs| subs.to_vec())
+        (
+            decomposition.subelements.as_ref().map(Vec::len),
+            decomposition
+                .method
+                .as_ref()
+                .map(|method| method.decomposition.clone()),
+        )
     };
-    if let Some(subelements) = subelements {
-        for subelement in subelements {
+    if let Some(count) = subelement_count {
+        for index in 0..count {
+            let subelement = md.borrow().subelements.as_ref().expect("subelements")[index].clone();
             apply_bindings_to_decomposition(&subelement, bindings);
         }
     }
-    let method = md
-        .borrow()
-        .method
-        .as_ref()
-        .map(|method| method.decomposition.clone());
     if let Some(method_decomposition) = method {
         apply_bindings_to_decomposition(&method_decomposition, bindings);
     }
@@ -1039,7 +1067,7 @@ pub fn count_decomposition_variable_appearances(
     md: &MdRef,
     appearances: &mut HashMap<Symbol, usize>,
 ) {
-    let subelements = {
+    let subelement_count = {
         let decomposition = md.borrow();
         if let Some(clause) = &decomposition.clause {
             clause.count_variable_appearances(appearances);
@@ -1047,10 +1075,11 @@ pub fn count_decomposition_variable_appearances(
         if let Some(term) = &decomposition.term {
             term.count_variable_appearances(appearances);
         }
-        decomposition.subelements.as_ref().map(|subs| subs.to_vec())
+        decomposition.subelements.as_ref().map(Vec::len)
     };
-    if let Some(subelements) = subelements {
-        for subelement in subelements {
+    if let Some(count) = subelement_count {
+        for index in 0..count {
+            let subelement = md.borrow().subelements.as_ref().expect("subelements")[index].clone();
             count_decomposition_variable_appearances(&subelement, appearances);
         }
     }
@@ -1058,7 +1087,7 @@ pub fn count_decomposition_variable_appearances(
 
 /// Java `MethodDecomposition.replaceSingletonsByWildcards`.
 pub fn replace_decomposition_singletons(md: &MdRef, singletons: &[Symbol]) {
-    let subelements = {
+    let subelement_count = {
         let mut decomposition = md.borrow_mut();
         if let Some(clause) = &mut decomposition.clause {
             clause.replace_singletons_by_wildcards(singletons);
@@ -1066,10 +1095,11 @@ pub fn replace_decomposition_singletons(md: &MdRef, singletons: &[Symbol]) {
         if let Some(term) = &mut decomposition.term {
             term.replace_singletons_by_wildcards(singletons);
         }
-        decomposition.subelements.as_ref().map(|subs| subs.to_vec())
+        decomposition.subelements.as_ref().map(Vec::len)
     };
-    if let Some(subelements) = subelements {
-        for subelement in subelements {
+    if let Some(count) = subelement_count {
+        for index in 0..count {
+            let subelement = md.borrow().subelements.as_ref().expect("subelements")[index].clone();
             replace_decomposition_singletons(&subelement, singletons);
         }
     }
@@ -1077,23 +1107,25 @@ pub fn replace_decomposition_singletons(md: &MdRef, singletons: &[Symbol]) {
 
 /// Java `MethodDecomposition.executionReset`.
 pub fn execution_reset(md: &MdRef) {
-    let subelements = {
+    let (subelement_count, method) = {
         let mut decomposition = md.borrow_mut();
         decomposition.execution_state = 0;
         decomposition.operator_executing_state = 0;
         decomposition.operators_being_executed = None;
-        decomposition.subelements.as_ref().map(|subs| subs.to_vec())
+        (
+            decomposition.subelements.as_ref().map(Vec::len),
+            decomposition
+                .method
+                .as_ref()
+                .map(|method| method.decomposition.clone()),
+        )
     };
-    if let Some(subelements) = subelements {
-        for subelement in subelements {
+    if let Some(count) = subelement_count {
+        for index in 0..count {
+            let subelement = md.borrow().subelements.as_ref().expect("subelements")[index].clone();
             execution_reset(&subelement);
         }
     }
-    let method = md
-        .borrow()
-        .method
-        .as_ref()
-        .map(|method| method.decomposition.clone());
     if let Some(method_decomposition) = method {
         execution_reset(&method_decomposition);
     }
@@ -1101,18 +1133,19 @@ pub fn execution_reset(md: &MdRef) {
 
 /// Java `MethodDecomposition.getLeaves`.
 pub fn decomposition_leaves(md: &MdRef, leaves: &mut Vec<MdRef>) {
-    let (subelements, method) = {
+    let (subelement_count, method) = {
         let decomposition = md.borrow();
         (
-            decomposition.subelements.as_ref().map(|subs| subs.to_vec()),
+            decomposition.subelements.as_ref().map(Vec::len),
             decomposition
                 .method
                 .as_ref()
                 .map(|method| method.decomposition.clone()),
         )
     };
-    if let Some(subelements) = subelements {
-        for subelement in subelements {
+    if let Some(count) = subelement_count {
+        for index in 0..count {
+            let subelement = md.borrow().subelements.as_ref().expect("subelements")[index].clone();
             decomposition_leaves(&subelement, leaves);
         }
     } else if let Some(method) = method {
@@ -1127,20 +1160,30 @@ pub fn decomposition_leaves(md: &MdRef, leaves: &mut Vec<MdRef>) {
 /// The list is sorted by cycle with a stable sort, exactly like Java's
 /// `List.sort` on the cycle field.
 pub fn convert_to_operator_list(md: &MdRef) -> Vec<(i32, Vec<Term>)> {
-    let mut operators: Vec<(i32, Vec<Term>)> = Vec::new();
-    convert_to_operator_list_inner(md, &mut operators);
+    let mut operators = convert_to_operator_list_unsorted(md);
     operators.sort_by_key(|(cycle, _)| *cycle);
     operators
 }
 
+/// Same traversal as `convert_to_operator_list` but without the final sort.
+/// Groups are exactly the runs of equal cycles produced in traversal order, so
+/// rebuilding a tree from this list and then calling
+/// `convert_to_operator_list` reproduces Java's sorted output (including
+/// separate equal-cycle groups that become adjacent after sorting).
+pub fn convert_to_operator_list_unsorted(md: &MdRef) -> Vec<(i32, Vec<Term>)> {
+    let mut operators: Vec<(i32, Vec<Term>)> = Vec::new();
+    convert_to_operator_list_inner(md, &mut operators);
+    operators
+}
+
 fn convert_to_operator_list_inner(md: &MdRef, operators: &mut Vec<(i32, Vec<Term>)>) {
-    let (md_type, updated_term, updated_term_cycle, subelements, method) = {
+    let (md_type, updated_term, updated_term_cycle, subelement_count, method) = {
         let decomposition = md.borrow();
         (
             decomposition.md_type,
             decomposition.updated_term.clone(),
             decomposition.updated_term_cycle,
-            decomposition.subelements.as_ref().map(|subs| subs.to_vec()),
+            decomposition.subelements.as_ref().map(Vec::len),
             decomposition
                 .method
                 .as_ref()
@@ -1168,8 +1211,10 @@ fn convert_to_operator_list_inner(md: &MdRef, operators: &mut Vec<(i32, Vec<Term
             }
         }
         METHOD_SEQUENCE | METHOD_PARALLEL => {
-            if let Some(subelements) = subelements {
-                for subelement in subelements {
+            if let Some(count) = subelement_count {
+                for index in 0..count {
+                    let subelement =
+                        md.borrow().subelements.as_ref().expect("subelements")[index].clone();
                     convert_to_operator_list_inner(&subelement, operators);
                 }
             }

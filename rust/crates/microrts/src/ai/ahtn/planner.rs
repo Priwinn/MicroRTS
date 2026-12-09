@@ -11,6 +11,7 @@
 
 use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
+use std::hash::{BuildHasherDefault, Hasher};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::Mutex;
@@ -22,7 +23,7 @@ use crate::error::{Error, Result};
 use crate::state::GameState;
 
 use super::domain::{
-    clone_decomposition, clone_decomposition_tracking_descendants, Domain, MdRef,
+    clone_decomposition_tracking_descendants, convert_to_operator_list_unsorted, Domain, MdRef,
     EXECUTION_ACTION_ISSUE, EXECUTION_CHOICE_POINT, EXECUTION_FAILURE, EXECUTION_SUCCESS,
     EXECUTION_WAITING_FOR_ACTION, METHOD_CONDITION, METHOD_METHOD, METHOD_NON_BRANCHING_CONDITION,
     METHOD_OPERATOR, METHOD_PARALLEL, METHOD_SEQUENCE,
@@ -38,6 +39,36 @@ pub static SIMULATE_UNTIL_NEXT_CHOICEPOINT: AtomicBool = AtomicBool::new(true);
 pub const MAX_TREE_DEPTH: i32 = 25;
 
 static N_PLAYOUTS: AtomicI32 = AtomicI32::new(0);
+
+/// Identity hash for the planner's `u64` decomposition IDs. The map is tiny
+/// (a handful of saved nodes), so skipping SipHash is a measurable win on the
+/// hottest capture/restore path.
+#[derive(Default)]
+struct IdHasher(u64);
+
+impl Hasher for IdHasher {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        for byte in bytes {
+            self.0 = self.0.wrapping_mul(31).wrapping_add(u64::from(*byte));
+        }
+    }
+
+    fn write_u64(&mut self, value: u64) {
+        // SplitMix64 finalizer keeps sequential IDs spread across the whole
+        // word (hashbrown uses the top bits for its control bytes too).
+        let mut z = value.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        self.0 = z ^ (z >> 31);
+    }
+}
+
+type ExecutionStateMap =
+    HashMap<u64, (MdRef, MethodDecompositionState), BuildHasherDefault<IdHasher>>;
 
 #[derive(Clone, Debug)]
 struct PlannerStatistics {
@@ -157,6 +188,66 @@ impl MethodDecompositionState {
     }
 }
 
+/// A frozen plan captured at a leaf evaluation.
+///
+/// Java snapshots a leaf plan with `MethodDecomposition.clone()`, which deep
+/// copies every node (including unexecuted methods and conditions). The only
+/// consumer of a best plan is `convertToOperatorList` (at the root, and in
+/// callers of `get_best_plan`), so a snapshot can store exactly that list and
+/// rebuild an equivalent operator tree once at the end. This is observationally
+/// identical for AHTN's plan output while avoiding thousands of deep node
+/// clones per decision.
+#[derive(Clone, Debug)]
+pub struct PlanSnapshot {
+    operators: Rc<Vec<(i32, Vec<Term>)>>,
+}
+
+/// A plan argument to `processEvaluation`: either an already frozen snapshot
+/// (propagated from a child) or the live plan root (a leaf), which is only
+/// captured when the evaluation is actually stored. Java clones at the leaf
+/// before calling `processEvaluation`; deferring the copy to the store branch
+/// is observationally identical and avoids cloning plans that lose alpha-beta.
+#[derive(Clone, Copy)]
+enum PlanArg<'a> {
+    Frozen(&'a PlanSnapshot),
+    Root(&'a MdRef),
+}
+
+impl PlanArg<'_> {
+    fn into_snapshot(self) -> PlanSnapshot {
+        match self {
+            PlanArg::Frozen(snapshot) => snapshot.clone(),
+            PlanArg::Root(root) => PlanSnapshot::capture(root),
+        }
+    }
+}
+
+impl PlanSnapshot {
+    fn capture(decomposition: &MdRef) -> Self {
+        PlanSnapshot {
+            operators: Rc::new(convert_to_operator_list_unsorted(decomposition)),
+        }
+    }
+
+    /// Rebuilds a `(:sequence <operator> ...)` decomposition whose
+    /// `convert_to_operator_list` output is exactly the captured list.
+    fn to_decomposition(&self) -> MdRef {
+        let mut sequence = super::domain::MethodDecomposition::new_empty();
+        sequence.md_type = METHOD_SEQUENCE;
+        let mut children = Vec::new();
+        for (cycle, terms) in self.operators.iter() {
+            for term in terms {
+                let mut operator = super::domain::MethodDecomposition::new_operator(term.clone());
+                operator.updated_term = Some(term.clone());
+                operator.updated_term_cycle = *cycle;
+                children.push(Rc::new(RefCell::new(operator)));
+            }
+        }
+        sequence.subelements = Some(children);
+        Rc::new(RefCell::new(sequence))
+    }
+}
+
 /// `ai.ahtn.planner.AdversarialChoicePoint`.
 pub struct AdversarialChoicePoint {
     pub max_plan_root: MdRef,
@@ -172,12 +263,12 @@ pub struct AdversarialChoicePoint {
     updated_clause_had_any_matches: bool,
     last_bindings: Option<Vec<Binding>>,
 
-    execution_state: HashMap<u64, (MdRef, MethodDecompositionState)>,
+    execution_state: ExecutionStateMap,
 
     pub minimax_type: i32,
     pub best_evaluation: f32,
-    pub best_max_plan: Option<MdRef>,
-    pub best_min_plan: Option<MdRef>,
+    pub best_max_plan: Option<PlanSnapshot>,
+    pub best_min_plan: Option<PlanSnapshot>,
     alpha: f32,
     beta: f32,
 }
@@ -204,7 +295,7 @@ impl AdversarialChoicePoint {
             updated_clause: None,
             updated_clause_had_any_matches: false,
             last_bindings: None,
-            execution_state: HashMap::new(),
+            execution_state: ExecutionStateMap::default(),
             minimax_type: -1,
             best_evaluation: 0.0,
             best_max_plan: None,
@@ -242,7 +333,7 @@ impl AdversarialChoicePoint {
             updated_clause: None,
             updated_clause_had_any_matches: false,
             last_bindings: None,
-            execution_state: HashMap::new(),
+            execution_state: ExecutionStateMap::default(),
             minimax_type: -1,
             best_evaluation: 0.0,
             best_max_plan: None,
@@ -295,7 +386,7 @@ impl AdversarialChoicePoint {
             updated_clause: None,
             updated_clause_had_any_matches: false,
             last_bindings: None,
-            execution_state: HashMap::new(),
+            execution_state: ExecutionStateMap::default(),
             minimax_type: -1,
             best_evaluation: 0.0,
             best_max_plan: None,
@@ -341,17 +432,23 @@ impl AdversarialChoicePoint {
                 MethodDecompositionState::new(decomposition),
             ),
         );
-        let (subelements, method) = {
+        let (subelement_count, method) = {
             let node = decomposition.borrow();
             (
-                node.subelements.as_ref().map(|subs| subs.to_vec()),
+                node.subelements.as_ref().map(Vec::len),
                 node.method
                     .as_ref()
                     .map(|method| method.decomposition.clone()),
             )
         };
-        if let Some(subelements) = subelements {
-            for subelement in subelements {
+        if let Some(count) = subelement_count {
+            for index in 0..count {
+                let subelement = decomposition
+                    .borrow()
+                    .subelements
+                    .as_ref()
+                    .expect("subelements")[index]
+                    .clone();
                 self.capture_execution_state(&subelement);
             }
         }
@@ -525,51 +622,60 @@ impl AdversarialChoicePoint {
         bindings: &[Binding],
         renaming_index: i32,
     ) -> Result<()> {
-        let goal_term = choice_point
-            .borrow()
-            .term
-            .clone()
-            .ok_or_else(|| Error::Invalid("method choice point has no term".to_string()))?;
-
         let mut method = original.clone();
-        // Java would throw a NullPointerException if unification returned null;
-        // shipped domains only contain unifiable methods, so treating it as an
-        // empty binding list keeps behavior identical there.
-        let method_bindings = method
-            .head
-            .simple_unification_destructive_no_shared_variables(&goal_term, &self.gs)
-            .unwrap_or_default();
-        method.apply_bindings(&method_bindings);
-        method.apply_bindings(bindings);
+        {
+            let node = choice_point.borrow();
+            let goal_term = node
+                .term
+                .as_ref()
+                .ok_or_else(|| Error::Invalid("method choice point has no term".to_string()))?;
+            // Java would throw a NullPointerException if unification returned
+            // null; shipped domains only contain unifiable methods, so
+            // treating it as an empty binding list keeps behavior identical.
+            let mut method_bindings = method
+                .head
+                .simple_unification_destructive_no_shared_variables(goal_term, &self.gs)
+                .unwrap_or_default();
+            // Applying the two lists back-to-back (method unification first,
+            // then the planner's bindings) is exactly one ordered scan, so
+            // concatenate them and walk the decomposition once.
+            method_bindings.extend_from_slice(bindings);
+            method.apply_bindings(&method_bindings);
+        }
         method.rename_variables(renaming_index);
         choice_point.borrow_mut().set_method(Some(method));
         Ok(())
     }
 
     /// Java `processEvaluation`.
-    #[allow(clippy::collapsible_match)]
+    ///
+    /// Plans are compact `PlanSnapshot`s; cloning one only bumps an `Rc`.
     pub fn process_evaluation(
         &mut self,
         evaluation: f32,
-        max_plan: Option<&MdRef>,
-        min_plan: Option<&MdRef>,
-        clone: bool,
+        max_plan: Option<&PlanSnapshot>,
+        min_plan: Option<&PlanSnapshot>,
     ) -> bool {
-        let clone_plan = |plan: Option<&MdRef>| -> Option<MdRef> {
-            plan.map(|plan| {
-                if clone {
-                    clone_decomposition(plan)
-                } else {
-                    plan.clone()
-                }
-            })
-        };
+        self.process_evaluation_args(
+            evaluation,
+            max_plan.map(PlanArg::Frozen),
+            min_plan.map(PlanArg::Frozen),
+        )
+    }
 
+    /// `processEvaluation` with lazy plan capture for leaf callers.
+    #[allow(clippy::collapsible_match)]
+    fn process_evaluation_args(
+        &mut self,
+        evaluation: f32,
+        max_plan: Option<PlanArg<'_>>,
+        min_plan: Option<PlanArg<'_>>,
+    ) -> bool {
         match self.minimax_type {
             -1 => {
                 self.best_evaluation = evaluation;
-                self.best_max_plan = clone_plan(max_plan);
-                self.best_min_plan = clone_plan(min_plan);
+                self.best_max_plan = max_plan.map(PlanArg::into_snapshot);
+                self.best_min_plan = min_plan.map(PlanArg::into_snapshot);
                 self.minimax_type = if self.choice_point_player_max.is_some() {
                     0
                 } else {
@@ -584,8 +690,8 @@ impl AdversarialChoicePoint {
                         && evaluation > self.best_evaluation)
                 {
                     self.best_evaluation = evaluation;
-                    self.best_max_plan = clone_plan(max_plan);
-                    self.best_min_plan = clone_plan(min_plan);
+                    self.best_max_plan = max_plan.map(PlanArg::into_snapshot);
+                    self.best_min_plan = min_plan.map(PlanArg::into_snapshot);
                 }
             }
             1 => {
@@ -596,8 +702,8 @@ impl AdversarialChoicePoint {
                         && evaluation < self.best_evaluation)
                 {
                     self.best_evaluation = evaluation;
-                    self.best_max_plan = clone_plan(max_plan);
-                    self.best_min_plan = clone_plan(min_plan);
+                    self.best_max_plan = max_plan.map(PlanArg::into_snapshot);
+                    self.best_min_plan = min_plan.map(PlanArg::into_snapshot);
                 }
             }
             _ => {}
@@ -767,21 +873,24 @@ fn execution_cycle_inner(
             }
         }
         METHOD_SEQUENCE => loop {
-            let (execution_state, subelements) = {
+            // Java indexes the live `subelements` array. Clone only the one
+            // child we descend into instead of copying the whole list on every
+            // execution step (this is one of the hottest simulation paths).
+            let next = {
                 let node = decomposition.borrow();
+                let Some(subelements) = node.subelements.as_ref() else {
+                    return EXECUTION_SUCCESS;
+                };
+                if node.execution_state as usize >= subelements.len() {
+                    return EXECUTION_SUCCESS;
+                }
                 (
                     node.execution_state,
-                    node.subelements.as_ref().map(|subs| subs.to_vec()),
+                    subelements[node.execution_state as usize].clone(),
                 )
             };
-            let Some(subelements) = subelements else {
-                return EXECUTION_SUCCESS;
-            };
-            if execution_state as usize >= subelements.len() {
-                return EXECUTION_SUCCESS;
-            }
             let result = execution_cycle_inner(
-                &subelements[execution_state as usize],
+                &next.1,
                 _gs,
                 actions,
                 choice_points,
@@ -797,17 +906,18 @@ fn execution_cycle_inner(
             }
         },
         METHOD_PARALLEL => {
-            let subelements = decomposition
-                .borrow()
-                .subelements
-                .as_ref()
-                .map(|subs| subs.to_vec());
-            let Some(subelements) = subelements else {
+            let Some(count) = decomposition.borrow().subelements.as_ref().map(Vec::len) else {
                 return EXECUTION_SUCCESS;
             };
             let mut all_success = true;
             let mut any_action_issue = false;
-            for subelement in subelements {
+            for index in 0..count {
+                let subelement = decomposition
+                    .borrow()
+                    .subelements
+                    .as_ref()
+                    .expect("subelements")[index]
+                    .clone();
                 let result = execution_cycle_inner(
                     &subelement,
                     _gs,
@@ -1039,11 +1149,10 @@ impl<'a> AdversarialBoundedDepthPlannerAlphaBeta<'a> {
                             self.last_tree_leaves += 1.0;
                             let max_plan_root = choice_point.max_plan_root.clone();
                             let min_plan_root = choice_point.min_plan_root.clone();
-                            let alpha_beta_test = choice_point.process_evaluation(
+                            let alpha_beta_test = choice_point.process_evaluation_args(
                                 evaluation,
-                                Some(&max_plan_root),
-                                Some(&min_plan_root),
-                                true,
+                                Some(PlanArg::Root(&max_plan_root)),
+                                Some(PlanArg::Root(&min_plan_root)),
                             );
                             let alpha_beta_test =
                                 alpha_beta_test && ALPHA_BETA_CUT.load(Ordering::Relaxed);
@@ -1112,11 +1221,10 @@ impl<'a> AdversarialBoundedDepthPlannerAlphaBeta<'a> {
                             .as_mut()
                             .and_then(|stack| stack.front_mut())
                             .expect("stack is non-empty");
-                        should_pop = parent.process_evaluation(
+                        should_pop = parent.process_evaluation_args(
                             child.best_evaluation,
-                            child.best_max_plan.as_ref(),
-                            child.best_min_plan.as_ref(),
-                            false,
+                            child.best_max_plan.as_ref().map(PlanArg::Frozen),
+                            child.best_min_plan.as_ref().map(PlanArg::Frozen),
                         );
                         if !ALPHA_BETA_CUT.load(Ordering::Relaxed) {
                             should_pop = false;
@@ -1144,7 +1252,15 @@ impl<'a> AdversarialBoundedDepthPlannerAlphaBeta<'a> {
             println!("No AHTN can be found for situation:");
             println!("{}", self.gs);
         }
-        Ok(Some((root.best_max_plan, root.best_min_plan)))
+        let best_max_plan = root
+            .best_max_plan
+            .as_ref()
+            .map(PlanSnapshot::to_decomposition);
+        let best_min_plan = root
+            .best_min_plan
+            .as_ref()
+            .map(PlanSnapshot::to_decomposition);
+        Ok(Some((best_max_plan, best_min_plan)))
     }
 
     fn stack_pop(&mut self) -> Option<AdversarialChoicePoint> {
@@ -1211,6 +1327,14 @@ fn simulate_until_next_choice_point(
     let mut last_time_operators_issued = previous_cp.get_last_time_operators_issued();
     let mut operator_depth = previous_cp.get_operator_depth();
 
+    // Reused across simulation steps; Java allocates fresh ArrayLists inside
+    // the loop, but clearing is observationally identical and removes four
+    // allocations per simulated game cycle.
+    let mut actions1 = Vec::new();
+    let mut actions2 = Vec::new();
+    let mut choice_points1 = Vec::new();
+    let mut choice_points2 = Vec::new();
+
     loop {
         let simulate_until = SIMULATE_UNTIL_NEXT_CHOICEPOINT.load(Ordering::Relaxed);
         if !simulate_until
@@ -1226,10 +1350,10 @@ fn simulate_until_next_choice_point(
             )));
         }
 
-        let mut actions1 = Vec::new();
-        let mut actions2 = Vec::new();
-        let mut choice_points1 = Vec::new();
-        let mut choice_points2 = Vec::new();
+        actions1.clear();
+        actions2.clear();
+        choice_points1.clear();
+        choice_points2.clear();
         let max_plan_root = previous_cp.max_plan_root.clone();
         let min_plan_root = previous_cp.min_plan_root.clone();
         let result1 = execution_cycle_with_previous(
@@ -1316,71 +1440,20 @@ fn simulate_until_next_choice_point(
                 )));
             }
 
-            let max_operators = previous_cp
-                .max_plan_root
-                .borrow()
-                .operators_being_executed
-                .as_ref()
-                .map(|operators| operators.to_vec());
-            if let Some(operators) = max_operators {
-                let mut to_delete = Vec::new();
-                for operator in operators {
-                    previous_cp.capture_execution_state_non_recursive(&operator);
-                    let mut complete = PredefinedOperators::execute(&operator, &mut gs2)?;
-                    let updated_term_cycle = operator.borrow().updated_term_cycle;
-                    if !complete && gs2.get_time() > updated_term_cycle + operator_execution_timeout
-                    {
-                        complete = true;
-                    }
-                    if complete {
-                        operator.borrow_mut().set_execution_state(2);
-                        to_delete.push(operator);
-                    } else {
-                        operator.borrow_mut().set_execution_state(1);
-                    }
-                }
-                let mut root = previous_cp.max_plan_root.borrow_mut();
-                if let Some(operators) = root.operators_being_executed.as_mut() {
-                    operators.retain(|operator| {
-                        !to_delete
-                            .iter()
-                            .any(|deleted| Rc::ptr_eq(deleted, operator))
-                    });
-                }
-            }
-
-            let min_operators = previous_cp
-                .min_plan_root
-                .borrow()
-                .operators_being_executed
-                .as_ref()
-                .map(|operators| operators.to_vec());
-            if let Some(operators) = min_operators {
-                let mut to_delete = Vec::new();
-                for operator in operators {
-                    previous_cp.capture_execution_state_non_recursive(&operator);
-                    let mut complete = PredefinedOperators::execute(&operator, &mut gs2)?;
-                    let updated_term_cycle = operator.borrow().updated_term_cycle;
-                    if !complete && gs2.get_time() > updated_term_cycle + operator_execution_timeout
-                    {
-                        complete = true;
-                    }
-                    if complete {
-                        operator.borrow_mut().set_execution_state(2);
-                        to_delete.push(operator);
-                    } else {
-                        operator.borrow_mut().set_execution_state(1);
-                    }
-                }
-                let mut root = previous_cp.min_plan_root.borrow_mut();
-                if let Some(operators) = root.operators_being_executed.as_mut() {
-                    operators.retain(|operator| {
-                        !to_delete
-                            .iter()
-                            .any(|deleted| Rc::ptr_eq(deleted, operator))
-                    });
-                }
-            }
+            let max_root = previous_cp.max_plan_root.clone();
+            execute_pending_operators(
+                &max_root,
+                previous_cp,
+                &mut gs2,
+                operator_execution_timeout,
+            )?;
+            let min_root = previous_cp.min_plan_root.clone();
+            execute_pending_operators(
+                &min_root,
+                previous_cp,
+                &mut gs2,
+                operator_execution_timeout,
+            )?;
         }
 
         if (result1 == EXECUTION_ACTION_ISSUE || result2 == EXECUTION_ACTION_ISSUE)
@@ -1391,7 +1464,7 @@ fn simulate_until_next_choice_point(
         }
 
         if result1 == EXECUTION_ACTION_ISSUE {
-            for action in actions1 {
+            for action in actions1.drain(..) {
                 issue_simulated_operator(
                     previous_cp,
                     &previous_cp.max_plan_root.clone(),
@@ -1402,7 +1475,7 @@ fn simulate_until_next_choice_point(
             }
         }
         if result2 == EXECUTION_ACTION_ISSUE {
-            for action in actions2 {
+            for action in actions2.drain(..) {
                 issue_simulated_operator(
                     previous_cp,
                     &previous_cp.min_plan_root.clone(),
@@ -1413,6 +1486,50 @@ fn simulate_until_next_choice_point(
             }
         }
     }
+}
+
+/// Java's `operatorsBeingExecuted` loop inside `simulateUntilNextChoicePoint`.
+fn execute_pending_operators(
+    root: &MdRef,
+    previous_cp: &mut AdversarialChoicePoint,
+    gs: &mut GameState,
+    operator_execution_timeout: i32,
+) -> Result<()> {
+    let count = root
+        .borrow()
+        .operators_being_executed
+        .as_ref()
+        .map_or(0, Vec::len);
+    let mut to_delete = Vec::new();
+    for index in 0..count {
+        let operator = root
+            .borrow()
+            .operators_being_executed
+            .as_ref()
+            .expect("operators")[index]
+            .clone();
+        previous_cp.capture_execution_state_non_recursive(&operator);
+        let mut complete = PredefinedOperators::execute(&operator, gs)?;
+        let updated_term_cycle = operator.borrow().updated_term_cycle;
+        if !complete && gs.get_time() > updated_term_cycle + operator_execution_timeout {
+            complete = true;
+        }
+        if complete {
+            operator.borrow_mut().set_execution_state(2);
+            to_delete.push(operator);
+        } else {
+            operator.borrow_mut().set_execution_state(1);
+        }
+    }
+    let mut node = root.borrow_mut();
+    if let Some(operators) = node.operators_being_executed.as_mut() {
+        operators.retain(|operator| {
+            !to_delete
+                .iter()
+                .any(|deleted| Rc::ptr_eq(deleted, operator))
+        });
+    }
+    Ok(())
 }
 
 /// The `actions` loop of `simulateUntilNextChoicePoint`.

@@ -7,6 +7,8 @@
 //! `direction`'s `firstMatch` building an unused binding list and returning
 //! `null`). Those quirks are reproduced and commented below.
 
+use std::cell::RefCell;
+
 use crate::action::{
     PlayerAction, UnitAction, DIRECTION_DOWN, DIRECTION_LEFT, DIRECTION_OFFSET_X,
     DIRECTION_OFFSET_Y, DIRECTION_RIGHT, DIRECTION_UP, TYPE_HARVEST, TYPE_PRODUCE, TYPE_RETURN,
@@ -18,6 +20,21 @@ use crate::units::{Unit, UnitTypeId};
 use super::domain::MdRef;
 use super::symbol::Symbol;
 use super::term::{Binding, Function, Parameter, Term, Variable};
+
+thread_local! {
+    /// Java's `PredefinedPredicates.pf` / `PredefinedOperators.pf` are shared
+    /// static path finders. Reusing the Rust finder keeps its scratch buffers
+    /// alive instead of reallocating them on every predicate/operator call.
+    static A_STAR_PATH_FINDER: RefCell<AStarPathFinder> =
+        RefCell::new(AStarPathFinder::default());
+}
+
+fn with_astar_path_finder<R>(f: impl FnOnce(&mut AStarPathFinder) -> R) -> R {
+    A_STAR_PATH_FINDER.with(|finder| {
+        let mut finder = finder.borrow_mut();
+        f(&mut finder)
+    })
+}
 
 /// `ai.ahtn.domain.PredefinedFunctions`.
 pub struct PredefinedFunctions;
@@ -290,14 +307,15 @@ impl PredefinedPredicates {
             }
             "path" => {
                 let (u1, u2) = two_units(term, gs)?;
-                let mut finder = AStarPathFinder::default();
-                if finder.path_to_position_in_range_exists(
-                    u1,
-                    u2.get_position(gs.pgs().width()) as usize,
-                    1,
-                    gs,
-                    None,
-                ) {
+                if with_astar_path_finder(|finder| {
+                    finder.path_to_position_in_range_exists(
+                        u1,
+                        u2.get_position(gs.pgs().width()) as usize,
+                        1,
+                        gs,
+                        None,
+                    )
+                }) {
                     Some(Vec::new())
                 } else {
                     None
@@ -320,14 +338,15 @@ impl PredefinedPredicates {
                     .get_unit_type(u1.type_id)
                     .map(|unit_type| unit_type.attack_range)
                     .unwrap_or(1);
-                let mut finder = AStarPathFinder::default();
-                if finder.path_to_position_in_range_exists(
-                    u1,
-                    u2.get_position(gs.pgs().width()) as usize,
-                    attack_range,
-                    gs,
-                    None,
-                ) {
+                if with_astar_path_finder(|finder| {
+                    finder.path_to_position_in_range_exists(
+                        u1,
+                        u2.get_position(gs.pgs().width()) as usize,
+                        attack_range,
+                        gs,
+                        None,
+                    )
+                }) {
                     Some(Vec::new())
                 } else {
                     None
@@ -498,12 +517,12 @@ fn unit_attribute_matches(
 ) -> Option<Vec<Binding>> {
     let mut bindings = term.parameters.get(start)?.match_int(unit.id as i32)?;
 
-    let type_name = gs.utt().get_unit_type(unit.type_id)?.name.clone();
+    let type_name = gs.utt().get_unit_type(unit.type_id)?.name.as_str();
     let parameter = term
         .parameters
         .get(start + 1)?
         .resolve_parameter(Some(&bindings), gs);
-    bindings.extend(parameter.match_symbol(&Symbol::new(type_name))?);
+    bindings.extend(parameter.match_symbol(&Symbol::from(type_name))?);
 
     let parameter = term
         .parameters
@@ -573,14 +592,14 @@ fn can_produce_first_match(term: &Term, gs: &GameState) -> Option<Vec<Binding>> 
                         } else {
                             vec![Binding::new(
                                 variable1.clone(),
-                                Parameter::SymbolConstant(Symbol::new(unit_type.name.clone())),
+                                Parameter::SymbolConstant(Symbol::from(unit_type.name.as_str())),
                             )]
                         };
                         if !variable2.ignore() {
                             bindings.push(Binding::new(
                                 variable2.clone(),
-                                Parameter::SymbolConstant(Symbol::new(
-                                    gs.utt().unit_types[*produced].name.clone(),
+                                Parameter::SymbolConstant(Symbol::from(
+                                    gs.utt().unit_types[*produced].name.as_str(),
                                 )),
                             ));
                         }
@@ -651,14 +670,14 @@ fn can_produce_all_matches(term: &Term, gs: &GameState) -> Vec<Vec<Binding>> {
                         } else {
                             vec![Binding::new(
                                 variable1.clone(),
-                                Parameter::SymbolConstant(Symbol::new(unit_type.name.clone())),
+                                Parameter::SymbolConstant(Symbol::from(unit_type.name.as_str())),
                             )]
                         };
                         if !variable2.ignore() {
                             bindings.push(Binding::new(
                                 variable2.clone(),
-                                Parameter::SymbolConstant(Symbol::new(
-                                    gs.utt().unit_types[*produced].name.clone(),
+                                Parameter::SymbolConstant(Symbol::from(
+                                    gs.utt().unit_types[*produced].name.as_str(),
                                 )),
                             ));
                         }
@@ -678,7 +697,7 @@ fn bind_variable_to_type(variable: &Variable, type_id: UnitTypeId, gs: &GameStat
     } else {
         vec![Binding::new(
             variable.clone(),
-            Parameter::SymbolConstant(Symbol::new(gs.utt().unit_types[type_id].name.clone())),
+            Parameter::SymbolConstant(Symbol::from(gs.utt().unit_types[type_id].name.as_str())),
         )]
     }
 }
@@ -925,9 +944,9 @@ impl PredefinedOperators {
                     Some(Parameter::IntegerConstant(position)) => position,
                     _ => return Ok(true),
                 };
-                let mut finder = AStarPathFinder::default();
-                let action =
-                    finder.find_path(&unit, target_position as usize, gs, Some(&resource_usage));
+                let action = with_astar_path_finder(|finder| {
+                    finder.find_path(&unit, target_position as usize, gs, Some(&resource_usage))
+                });
                 match action {
                     Some(action) => {
                         match pa.as_deref_mut() {
@@ -975,14 +994,15 @@ impl PredefinedOperators {
                 } else {
                     1
                 };
-                let mut finder = AStarPathFinder::default();
-                let action = finder.find_path_to_position_in_range(
-                    &unit,
-                    target.get_position(gs.pgs().width()) as usize,
-                    range,
-                    gs,
-                    Some(&resource_usage),
-                );
+                let action = with_astar_path_finder(|finder| {
+                    finder.find_path_to_position_in_range(
+                        &unit,
+                        target.get_position(gs.pgs().width()) as usize,
+                        range,
+                        gs,
+                        Some(&resource_usage),
+                    )
+                });
                 match action {
                     Some(action) => {
                         match pa {

@@ -405,7 +405,7 @@ impl Term {
         let Some(LispElement::Atom(functor)) = children.first() else {
             return Err(Error::Invalid("term has no functor".to_string()));
         };
-        let functor = Symbol::new(functor.clone());
+        let functor = Symbol::from(functor.as_str());
         let mut parameters = Vec::with_capacity(children.len().saturating_sub(1));
         for child in children.iter().skip(1) {
             parameters.push(Self::parameter_from_lisp_element(child)?);
@@ -427,7 +427,7 @@ impl Term {
                 } else if let Ok(value) = text.parse::<i32>() {
                     Ok(Parameter::IntegerConstant(value))
                 } else {
-                    Ok(Parameter::SymbolConstant(Symbol::new(text.clone())))
+                    Ok(Parameter::SymbolConstant(Symbol::from(text.as_str())))
                 }
             }
         }

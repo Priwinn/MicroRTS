@@ -74,7 +74,7 @@ pub use lisp::{LispElement, LispParser, LispTokenizer};
 pub use planner::{
     clear_statistics, execution_cycle, execution_cycle_with_previous,
     get_best_plan_iterative_deepening, statistics_string, AdversarialBoundedDepthPlannerAlphaBeta,
-    AdversarialChoicePoint, MethodDecompositionState, ALPHA_BETA_CUT, MAX_TREE_DEPTH,
+    AdversarialChoicePoint, MethodDecompositionState, PlanSnapshot, ALPHA_BETA_CUT, MAX_TREE_DEPTH,
     SIMULATE_UNTIL_NEXT_CHOICEPOINT,
 };
 pub use predefined::{PredefinedFunctions, PredefinedOperators, PredefinedPredicates};
@@ -236,8 +236,16 @@ impl AI for AHTNAI {
     }
 
     fn get_action(&mut self, player: i32, gs: &GameState) -> Result<PlayerAction> {
-        let goal1 = Term::from_string(&format!("(destroy-player {player} {})", 1 - player))?;
-        let goal2 = Term::from_string(&format!("(destroy-player {} {player})", 1 - player))?;
+        // Equivalent to `Term::fromString("(destroy-player ...)")` but without
+        // tokenizing/parsing two tiny strings on every decision.
+        let goal1 = Term::with_parameters(
+            "destroy-player",
+            vec![Parameter::integer(player), Parameter::integer(1 - player)],
+        );
+        let goal2 = Term::with_parameters(
+            "destroy-player",
+            vec![Parameter::integer(1 - player), Parameter::integer(player)],
+        );
 
         if !gs.can_execute_any_action(player) {
             return Ok(PlayerAction::new());
@@ -287,7 +295,11 @@ impl AI for AHTNAI {
         // call the faithful mutable-state operator implementation.
         let mut execution_gs = gs.clone();
 
-        for decomposition in self.actions_being_executed.clone() {
+        // Clone only the individual `MdRef`s instead of the whole list, so a
+        // failure still leaves `actions_being_executed` intact.
+        let mut decomposition_index = 0;
+        while decomposition_index < self.actions_being_executed.len() {
+            let decomposition = self.actions_being_executed[decomposition_index].clone();
             if PredefinedOperators::execute_with_player_action(
                 &decomposition,
                 &mut execution_gs,
@@ -297,21 +309,19 @@ impl AI for AHTNAI {
             }
 
             // Java removes actions whose unit died, after every operator.
-            let actions = player_action.actions.clone();
-            for (unit, action) in actions {
-                if gs.get_unit(unit.id).is_none() {
-                    if let Some(position) =
-                        player_action
-                            .actions
-                            .iter()
-                            .position(|(candidate, candidate_action)| {
-                                candidate.slot == unit.slot && *candidate_action == action
-                            })
-                    {
-                        player_action.actions.remove(position);
-                    }
+            let mut action_index = 0;
+            while action_index < player_action.actions.len() {
+                let dead = {
+                    let (unit, _) = &player_action.actions[action_index];
+                    gs.get_unit(unit.id).is_none()
+                };
+                if dead {
+                    player_action.actions.remove(action_index);
+                } else {
+                    action_index += 1;
                 }
             }
+            decomposition_index += 1;
         }
 
         self.actions_being_executed.retain(|decomposition| {
