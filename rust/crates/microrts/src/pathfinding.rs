@@ -499,22 +499,18 @@ impl AStarPathFinder {
             }
         }
 
-        self.scratch.open.push(start_position);
-        self.scratch
-            .heuristic
-            .push(manhattan(unit.x, unit.y, target_x, target_y));
-        self.scratch.parents.push(start_position);
+        self.scratch.open.push(OpenEntry {
+            position: start_position,
+            heuristic: manhattan(unit.x, unit.y, target_x, target_y),
+            parent: start_position,
+        });
         self.scratch.queued[start_position] = true;
         self.scratch.cost[start_position] = 0;
 
         let squared_range = (range as i64) * (range as i64);
-        while let Some(position) = self.scratch.open.pop() {
-            let parent = self.scratch.parents.pop().expect("parent slot is aligned");
-            let _priority = self
-                .scratch
-                .heuristic
-                .pop()
-                .expect("heuristic slot is aligned");
+        while let Some(entry) = self.scratch.open.pop() {
+            let position = entry.position;
+            let parent = entry.parent;
             if self.scratch.closed[position] != usize::MAX {
                 continue;
             }
@@ -550,9 +546,6 @@ impl AStarPathFinder {
                 let heuristic = manhattan(next_x, next_y, target_x, target_y);
                 self.scratch.add_to_open(next, position, heuristic);
             }
-
-            debug_assert_eq!(self.scratch.open.len(), self.scratch.heuristic.len());
-            debug_assert_eq!(self.scratch.open.len(), self.scratch.parents.len());
         }
         None
     }
@@ -589,21 +582,27 @@ impl PathFinder for AStarPathFinder {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+struct OpenEntry {
+    position: usize,
+    heuristic: i32,
+    parent: usize,
+}
+
 #[derive(Clone, Debug, Default)]
 struct SearchScratch {
     free: Vec<bool>,
     closed: Vec<usize>,
-    open: Vec<usize>,
-    heuristic: Vec<i32>,
-    parents: Vec<usize>,
+    open: Vec<OpenEntry>,
     cost: Vec<i32>,
     queued: Vec<bool>,
 }
 
 impl SearchScratch {
     fn reset(&mut self, size: usize) {
+        // `free` is fully overwritten by `fill_all_free`, so it only needs the
+        // resize here.
         self.free.resize(size, false);
-        self.free.fill(false);
         self.closed.resize(size, usize::MAX);
         self.closed.fill(usize::MAX);
         self.cost.resize(size, 0);
@@ -611,8 +610,6 @@ impl SearchScratch {
         self.queued.resize(size, false);
         self.queued.fill(false);
         self.open.clear();
-        self.heuristic.clear();
-        self.parents.clear();
     }
 
     fn add_to_open(&mut self, new_position: usize, old_position: usize, heuristic: i32) {
@@ -621,14 +618,20 @@ impl SearchScratch {
         let insertion = (0..self.open.len())
             .rev()
             .find(|&index| {
-                self.heuristic[index].saturating_add(self.cost[self.open[index]]) >= new_score
+                let entry = self.open[index];
+                entry.heuristic.saturating_add(self.cost[entry.position]) >= new_score
             })
             .map(|index| index + 1)
             .unwrap_or(0);
 
-        self.open.insert(insertion, new_position);
-        self.heuristic.insert(insertion, heuristic);
-        self.parents.insert(insertion, old_position);
+        self.open.insert(
+            insertion,
+            OpenEntry {
+                position: new_position,
+                heuristic,
+                parent: old_position,
+            },
+        );
         self.queued[new_position] = true;
     }
 }

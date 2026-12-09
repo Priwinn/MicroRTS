@@ -48,7 +48,125 @@ pub struct UnitAction {
     pub unit_type: Option<UnitTypeId>,
 }
 
+/// The map cell and resource totals reserved by one unit action.
+///
+/// `UnitAction::resource_usage` returns a `ResourceUsage`, whose
+/// `positions_used: Vec<usize>` heap-allocates for every move/produce action.
+/// Simulation hot loops only need the values, so they build this stack form
+/// instead and avoid the allocation. At most one cell is ever reserved by one
+/// action, which is what makes the compact representation possible.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ActionReservation {
+    pub position: Option<usize>,
+    pub resources_used: [i32; 2],
+}
+
+impl ActionReservation {
+    /// Equivalent to `ResourceUsage::consistent_with` when both sides are
+    /// single-action reservations. `self` plays the role of the accumulated
+    /// usage and `another` of the candidate action.
+    pub fn consistent_with(&self, another: &ActionReservation, pgs: &PhysicalGameState) -> bool {
+        if self.position.is_some() && self.position == another.position {
+            return false;
+        }
+        for i in 0..2 {
+            if another.resources_used[i] == 0 {
+                continue;
+            }
+            let total = self.resources_used[i] + another.resources_used[i];
+            let available = pgs.players.get(i).map(|p| p.resources).unwrap_or(0);
+            if total > 0 && total > available {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Equivalent to `ResourceUsage::consistent_with` with this reservation as
+    /// `self` and an accumulated usage as `another`.
+    #[inline]
+    pub fn consistent_with_usage(
+        &self,
+        accumulated: &ResourceUsage,
+        pgs: &PhysicalGameState,
+    ) -> bool {
+        if let Some(position) = self.position {
+            if accumulated.positions_used.contains(&position) {
+                return false;
+            }
+        }
+        for i in 0..2 {
+            if accumulated.resources_used[i] == 0 {
+                continue;
+            }
+            let total = self.resources_used[i] + accumulated.resources_used[i];
+            let available = pgs.players.get(i).map(|p| p.resources).unwrap_or(0);
+            if total > 0 && total > available {
+                return false;
+            }
+        }
+        true
+    }
+}
+
 impl UnitAction {
+    /// Earliest legal actions include a `.max(0)` clamp on the moved-to cell,
+    /// so both this and `resource_usage` share the same position computation.
+    #[inline]
+    fn reserved_position(unit: &Unit, parameter: i32, pgs: &PhysicalGameState) -> usize {
+        let mut pos = unit.x + unit.y * pgs.width();
+        match parameter {
+            DIRECTION_UP => pos -= pgs.width(),
+            DIRECTION_RIGHT => pos += 1,
+            DIRECTION_DOWN => pos += pgs.width(),
+            DIRECTION_LEFT => pos -= 1,
+            _ => {}
+        }
+        pos.max(0) as usize
+    }
+
+    /// Stack form of `resource_usage`, used by allocation-sensitive callers.
+    #[inline]
+    pub fn reservation(
+        &self,
+        unit: &Unit,
+        pgs: &PhysicalGameState,
+        utt: &UnitTypeTable,
+    ) -> ActionReservation {
+        let mut reservation = ActionReservation::default();
+        match self.action_type {
+            TYPE_MOVE => {
+                reservation.position = Some(Self::reserved_position(unit, self.parameter, pgs));
+            }
+            TYPE_PRODUCE => {
+                let tid = self.unit_type.expect("produce action without unit type");
+                reservation.resources_used[unit.player as usize] += utt.unit_types[tid].cost;
+                reservation.position = Some(Self::reserved_position(unit, self.parameter, pgs));
+            }
+            _ => {}
+        }
+        reservation
+    }
+
+    /// Java caches this in `r_cache`. The value is a pure function of the action,
+    /// unit and map, so Rust recomputes it and avoids mutable aliasing.
+    pub fn resource_usage(
+        &self,
+        unit: &Unit,
+        pgs: &PhysicalGameState,
+        utt: &UnitTypeTable,
+    ) -> ResourceUsage {
+        let reservation = self.reservation(unit, pgs, utt);
+        let mut ru = ResourceUsage {
+            positions_used: Vec::new(),
+            resources_used: reservation.resources_used,
+        };
+        if let Some(position) = reservation.position {
+            ru.positions_used.push(position);
+        }
+        ru
+    }
+
     pub fn new(action_type: i32) -> Self {
         UnitAction {
             action_type,
@@ -139,45 +257,6 @@ impl UnitAction {
             }
             _ => 0,
         }
-    }
-
-    /// Java caches this in `r_cache`. The value is a pure function of the action,
-    /// unit and map, so Rust recomputes it and avoids mutable aliasing.
-    pub fn resource_usage(
-        &self,
-        unit: &Unit,
-        pgs: &PhysicalGameState,
-        utt: &UnitTypeTable,
-    ) -> ResourceUsage {
-        let mut ru = ResourceUsage::default();
-        match self.action_type {
-            TYPE_MOVE => {
-                let mut pos = unit.x + unit.y * pgs.width();
-                match self.parameter {
-                    DIRECTION_UP => pos -= pgs.width(),
-                    DIRECTION_RIGHT => pos += 1,
-                    DIRECTION_DOWN => pos += pgs.width(),
-                    DIRECTION_LEFT => pos -= 1,
-                    _ => {}
-                }
-                ru.positions_used.push(pos.max(0) as usize);
-            }
-            TYPE_PRODUCE => {
-                let tid = self.unit_type.expect("produce action without unit type");
-                ru.resources_used[unit.player as usize] += utt.unit_types[tid].cost;
-                let mut pos = unit.x + unit.y * pgs.width();
-                match self.parameter {
-                    DIRECTION_UP => pos -= pgs.width(),
-                    DIRECTION_RIGHT => pos += 1,
-                    DIRECTION_DOWN => pos += pgs.width(),
-                    DIRECTION_LEFT => pos -= 1,
-                    _ => {}
-                }
-                ru.positions_used.push(pos.max(0) as usize);
-            }
-            _ => {}
-        }
-        ru
     }
 
     /// Executes the action on a unit that has already been detached from `pgs`.
@@ -618,30 +697,30 @@ impl Unit {
             }
         }
 
+        let tup = if self.y > 0 {
+            pgs.get_terrain(self.x, self.y - 1)
+        } else {
+            TERRAIN_WALL
+        };
+        let tright = if self.x < pgs.width() - 1 {
+            pgs.get_terrain(self.x + 1, self.y)
+        } else {
+            TERRAIN_WALL
+        };
+        let tdown = if self.y < pgs.height() - 1 {
+            pgs.get_terrain(self.x, self.y + 1)
+        } else {
+            TERRAIN_WALL
+        };
+        let tleft = if self.x > 0 {
+            pgs.get_terrain(self.x - 1, self.y)
+        } else {
+            TERRAIN_WALL
+        };
+
         for target_id in &ut.produces {
             let target = &utt.unit_types[*target_id];
             if player.resources >= target.cost {
-                let tup = if self.y > 0 {
-                    pgs.get_terrain(self.x, self.y - 1)
-                } else {
-                    TERRAIN_WALL
-                };
-                let tright = if self.x < pgs.width() - 1 {
-                    pgs.get_terrain(self.x + 1, self.y)
-                } else {
-                    TERRAIN_WALL
-                };
-                let tdown = if self.y < pgs.height() - 1 {
-                    pgs.get_terrain(self.x, self.y + 1)
-                } else {
-                    TERRAIN_WALL
-                };
-                let tleft = if self.x > 0 {
-                    pgs.get_terrain(self.x - 1, self.y)
-                } else {
-                    TERRAIN_WALL
-                };
-
                 if tup == TERRAIN_NONE && uup.is_none() {
                     actions.push(UnitAction::with_unit_type(
                         TYPE_PRODUCE,
@@ -674,27 +753,6 @@ impl Unit {
         }
 
         if ut.can_move {
-            let tup = if self.y > 0 {
-                pgs.get_terrain(self.x, self.y - 1)
-            } else {
-                TERRAIN_WALL
-            };
-            let tright = if self.x < pgs.width() - 1 {
-                pgs.get_terrain(self.x + 1, self.y)
-            } else {
-                TERRAIN_WALL
-            };
-            let tdown = if self.y < pgs.height() - 1 {
-                pgs.get_terrain(self.x, self.y + 1)
-            } else {
-                TERRAIN_WALL
-            };
-            let tleft = if self.x > 0 {
-                pgs.get_terrain(self.x - 1, self.y)
-            } else {
-                TERRAIN_WALL
-            };
-
             if tup == TERRAIN_NONE && uup.is_none() {
                 actions.push(UnitAction::with_parameter(TYPE_MOVE, DIRECTION_UP));
             }
@@ -766,9 +824,35 @@ pub struct ResourceUsage {
 }
 
 impl ResourceUsage {
+    #[inline]
     pub fn consistent_with(&self, another: &ResourceUsage, pgs: &PhysicalGameState) -> bool {
         for pos in &another.positions_used {
             if self.positions_used.contains(pos) {
+                return false;
+            }
+        }
+        for i in 0..2 {
+            if another.resources_used[i] == 0 {
+                continue;
+            }
+            let total = self.resources_used[i] + another.resources_used[i];
+            let available = pgs.players.get(i).map(|p| p.resources).unwrap_or(0);
+            if total > 0 && total > available {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Allocation-free equivalent of `consistent_with` for a candidate action.
+    #[inline]
+    pub fn consistent_with_reservation(
+        &self,
+        another: &ActionReservation,
+        pgs: &PhysicalGameState,
+    ) -> bool {
+        if let Some(position) = another.position {
+            if self.positions_used.contains(&position) {
                 return false;
             }
         }
@@ -790,7 +874,12 @@ impl ResourceUsage {
     }
 
     pub fn merge_into_new(&self, other: &ResourceUsage) -> ResourceUsage {
-        let mut ru = ResourceUsage::default();
+        let mut ru = ResourceUsage {
+            positions_used: Vec::with_capacity(
+                self.positions_used.len() + other.positions_used.len(),
+            ),
+            resources_used: [0; 2],
+        };
         ru.positions_used.extend_from_slice(&self.positions_used);
         ru.positions_used.extend_from_slice(&other.positions_used);
         for i in 0..2 {
@@ -799,6 +888,37 @@ impl ResourceUsage {
         ru
     }
 
+    /// Appends the reservation of a single action without a temporary
+    /// `ResourceUsage` allocation.
+    #[inline]
+    pub fn merge_reservation(&mut self, other: &ActionReservation) {
+        if let Some(position) = other.position {
+            self.positions_used.push(position);
+        }
+        for i in 0..2 {
+            self.resources_used[i] += other.resources_used[i];
+        }
+    }
+
+    /// `merge_reservation` into a fresh usage with one exact-size allocation.
+    pub fn merge_reservation_into_new(&self, other: &ActionReservation) -> ResourceUsage {
+        let mut ru = ResourceUsage {
+            positions_used: Vec::with_capacity(
+                self.positions_used.len() + usize::from(other.position.is_some()),
+            ),
+            resources_used: [0; 2],
+        };
+        ru.positions_used.extend_from_slice(&self.positions_used);
+        if let Some(position) = other.position {
+            ru.positions_used.push(position);
+        }
+        for i in 0..2 {
+            ru.resources_used[i] = self.resources_used[i] + other.resources_used[i];
+        }
+        ru
+    }
+
+    #[inline]
     pub fn merge(&mut self, other: &ResourceUsage) {
         self.positions_used.extend_from_slice(&other.positions_used);
         for i in 0..2 {
@@ -889,17 +1009,33 @@ impl PlayerAction {
         utt: &UnitTypeTable,
     ) -> Vec<PlayerAction> {
         let mut out = Vec::new();
+        self.cartesian_product_into(lu, u, pgs, utt, &mut out);
+        out
+    }
+
+    /// Same result as `cartesian_product`, appended to an existing vector so
+    /// enumeration loops do not allocate a temporary vector per prefix.
+    pub fn cartesian_product_into(
+        &self,
+        lu: &[UnitAction],
+        u: &Unit,
+        pgs: &PhysicalGameState,
+        utt: &UnitTypeTable,
+        out: &mut Vec<PlayerAction>,
+    ) {
+        out.reserve(lu.len());
         for ua in lu {
-            let r2 = ua.resource_usage(u, pgs, utt);
-            if self.r.consistent_with(&r2, pgs) {
-                let mut a = PlayerAction::new();
-                a.r = self.r.merge_into_new(&r2);
+            let reservation = ua.reservation(u, pgs, utt);
+            if self.r.consistent_with_reservation(&reservation, pgs) {
+                let mut a = PlayerAction {
+                    actions: Vec::with_capacity(self.actions.len() + 1),
+                    r: self.r.merge_reservation_into_new(&reservation),
+                };
                 a.actions.extend_from_slice(&self.actions);
                 a.add_unit_action(u.clone(), ua.clone());
                 out.push(a);
             }
         }
-        out
     }
 
     pub fn consistent_with(&self, u: &ResourceUsage, pgs: &PhysicalGameState) -> bool {
@@ -907,11 +1043,16 @@ impl PlayerAction {
     }
 
     pub fn fill_with_nones(&mut self, gs: &GameState, p_id: i32, duration: i32) {
-        for u in gs.pgs().units.clone() {
-            if u.player == p_id && gs.get_action_assignment(&u).is_none() {
+        let assigned = gs.assignment_slot_filter();
+        for u in &gs.pgs().units {
+            let is_assigned = match &assigned {
+                Some(filter) => filter.contains(u.slot),
+                None => gs.get_action_assignment(u).is_some(),
+            };
+            if u.player == p_id && !is_assigned {
                 let found = self.actions.iter().any(|(unit, _)| unit.slot == u.slot);
                 if !found {
-                    self.add_unit_action(u, UnitAction::none(duration));
+                    self.add_unit_action(u.clone(), UnitAction::none(duration));
                 }
             }
         }
@@ -1020,7 +1161,9 @@ impl std::fmt::Display for PlayerAction {
 
 /// Enumerates player actions (`rts.PlayerActionGenerator`).
 pub struct PlayerActionGenerator {
-    pub physical_game_state: PhysicalGameState,
+    /// Shared with the game state: the generator never mutates the map, so it
+    /// can keep an `Arc` instead of cloning units/players per construction.
+    pub physical_game_state: std::sync::Arc<PhysicalGameState>,
     pub utt: std::sync::Arc<UnitTypeTable>,
     pub base_ru: ResourceUsage,
     pub choices: Vec<(Unit, Vec<UnitAction>)>,
@@ -1034,19 +1177,18 @@ pub struct PlayerActionGenerator {
 
 impl PlayerActionGenerator {
     pub fn new(gs: &GameState, p_id: i32, none_duration: i32) -> Result<Self> {
-        let pgs = gs.pgs().clone();
-        let mut base_ru = ResourceUsage::default();
-        for u in &pgs.units {
-            if let Some(uaa) = gs.get_action_assignment(u) {
-                let ru = uaa.action.resource_usage(u, &pgs, gs.utt());
-                base_ru.merge(&ru);
-            }
-        }
+        let pgs = gs.pgs_arc();
+        let base_ru = gs.get_resource_usage();
+        let assigned = gs.assignment_slot_filter();
 
         let mut choices = Vec::new();
         let mut size: i64 = 1;
         for u in &pgs.units {
-            if u.player == p_id && gs.get_action_assignment(u).is_none() {
+            let is_assigned = match &assigned {
+                Some(filter) => filter.contains(u.slot),
+                None => gs.get_action_assignment(u).is_some(),
+            };
+            if u.player == p_id && !is_assigned {
                 let l = u.get_unit_actions(&pgs, gs.utt(), none_duration);
                 let tmp = l.len() as i64;
                 if i64::MAX / size <= tmp {
@@ -1129,12 +1271,12 @@ impl PlayerActionGenerator {
                 let (unit, actions) = &self.choices[i];
                 let choice = self.current_choice[i] as usize;
                 let ua = &actions[choice];
-                let r2 = ua.resource_usage(unit, &self.physical_game_state, &self.utt);
+                let reservation = ua.reservation(unit, &self.physical_game_state, &self.utt);
                 if pa
                     .resource_usage()
-                    .consistent_with(&r2, &self.physical_game_state)
+                    .consistent_with_reservation(&reservation, &self.physical_game_state)
                 {
-                    pa.r.merge(&r2);
+                    pa.r.merge_reservation(&reservation);
                     pa.add_unit_action(unit.clone(), ua.clone());
                 } else {
                     consistent = false;
@@ -1167,21 +1309,23 @@ impl PlayerActionGenerator {
     pub fn get_random_with(&self, random: &mut crate::rng::JavaRandom) -> PlayerAction {
         let mut pa = PlayerAction::new();
         pa.set_resource_usage(self.base_ru.clone());
+        let mut remaining = Vec::new();
         for (unit, choices) in &self.choices {
-            let mut l = choices.clone();
+            remaining.clear();
+            remaining.extend_from_slice(choices);
             loop {
-                let idx = random.next_int(l.len() as i32) as usize;
-                let ua = l.remove(idx);
-                let r2 = ua.resource_usage(unit, &self.physical_game_state, &self.utt);
+                let idx = random.next_int(remaining.len() as i32) as usize;
+                let ua = remaining.remove(idx);
+                let reservation = ua.reservation(unit, &self.physical_game_state, &self.utt);
                 if pa
                     .resource_usage()
-                    .consistent_with(&r2, &self.physical_game_state)
+                    .consistent_with_reservation(&reservation, &self.physical_game_state)
                 {
-                    pa.r.merge(&r2);
+                    pa.r.merge_reservation(&reservation);
                     pa.add_unit_action(unit.clone(), ua);
                     break;
                 }
-                assert!(!l.is_empty(), "no consistent action found");
+                assert!(!remaining.is_empty(), "no consistent action found");
             }
         }
         pa

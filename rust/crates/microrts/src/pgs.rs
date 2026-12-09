@@ -13,13 +13,36 @@ pub const TERRAIN_WALL: i32 = 1;
 
 /// The map and its mutable entities. Cloning shares the terrain array, matching
 /// `PhysicalGameState.clone()` in Java.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct PhysicalGameState {
     width: i32,
     height: i32,
     terrain: Arc<Vec<i32>>,
     pub players: Vec<Player>,
     pub units: Vec<Unit>,
+}
+
+impl Clone for PhysicalGameState {
+    fn clone(&self) -> Self {
+        PhysicalGameState {
+            width: self.width,
+            height: self.height,
+            terrain: Arc::clone(&self.terrain),
+            players: self.players.clone(),
+            units: self.units.clone(),
+        }
+    }
+
+    /// Reuses the destination's unit/player allocations. Callers that keep a
+    /// scratch state (MCTS rollouts) can use `clone_from` instead of `clone` to
+    /// avoid two heap allocations per rollout.
+    fn clone_from(&mut self, source: &Self) {
+        self.width = source.width;
+        self.height = source.height;
+        self.terrain = Arc::clone(&source.terrain);
+        self.players.clone_from(&source.players);
+        self.units.clone_from(&source.units);
+    }
 }
 
 impl PhysicalGameState {
@@ -114,6 +137,7 @@ impl PhysicalGameState {
         }
     }
 
+    #[inline]
     pub fn index_of_slot(&self, slot: u64) -> Option<usize> {
         self.units.iter().position(|u| u.slot == slot)
     }
@@ -136,10 +160,12 @@ impl PhysicalGameState {
         self.units.iter_mut().find(|u| u.id == id)
     }
 
+    #[inline]
     pub fn get_unit_at(&self, x: i32, y: i32) -> Option<&Unit> {
         self.units.iter().find(|u| u.x == x && u.y == y)
     }
 
+    #[inline]
     pub fn get_player(&self, id: i32) -> Option<&Player> {
         if id < 0 {
             None
@@ -187,50 +213,44 @@ impl PhysicalGameState {
     }
 
     pub fn winner(&self) -> i32 {
-        let mut unit_counts = vec![0i32; self.players.len()];
-        for u in &self.units {
-            if u.player >= 0 {
-                if let Some(c) = unit_counts.get_mut(u.player as usize) {
-                    *c += 1;
-                }
-            }
-        }
+        // Allocation-free equivalent of Java's `int[players.size()]` tally:
+        // only in-range player ids are counted, and any second player with a
+        // unit makes the result a draw (-1).
+        let player_count = self.players.len();
         let mut winner = -1;
-        for (i, count) in unit_counts.iter().enumerate() {
-            if *count > 0 {
-                if winner == -1 {
-                    winner = i as i32;
-                } else {
-                    return -1;
-                }
+        for u in &self.units {
+            if u.player < 0 || (u.player as usize) >= player_count {
+                continue;
+            }
+            if winner == -1 {
+                winner = u.player;
+            } else if winner != u.player {
+                return -1;
             }
         }
         winner
     }
 
     pub fn gameover(&self) -> bool {
-        let mut unit_counts = vec![0i32; self.players.len()];
+        let player_count = self.players.len();
         let mut total_units = 0;
+        let mut winner = -1;
         for u in &self.units {
-            if u.player >= 0 {
-                if let Some(c) = unit_counts.get_mut(u.player as usize) {
-                    *c += 1;
-                }
-                total_units += 1;
+            if u.player < 0 {
+                continue;
+            }
+            total_units += 1;
+            if (u.player as usize) >= player_count {
+                continue;
+            }
+            if winner == -1 {
+                winner = u.player;
+            } else if winner != u.player {
+                return false;
             }
         }
         if total_units == 0 {
             return true;
-        }
-        let mut winner = -1;
-        for (i, count) in unit_counts.iter().enumerate() {
-            if *count > 0 {
-                if winner == -1 {
-                    winner = i as i32;
-                } else {
-                    return false;
-                }
-            }
         }
         winner != -1
     }

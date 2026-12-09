@@ -6,7 +6,8 @@
 
 use crate::action::{
     PlayerAction, ResourceUsage, UnitAction, DIRECTION_DOWN, DIRECTION_LEFT, DIRECTION_OFFSET_X,
-    DIRECTION_OFFSET_Y, DIRECTION_RIGHT, DIRECTION_UP, TYPE_MOVE, TYPE_NONE, TYPE_PRODUCE,
+    DIRECTION_OFFSET_Y, DIRECTION_RIGHT, DIRECTION_UP, TYPE_ATTACK_LOCATION, TYPE_HARVEST,
+    TYPE_MOVE, TYPE_NONE, TYPE_PRODUCE, TYPE_RETURN,
 };
 use crate::error::{Error, Result};
 use crate::pgs::{PhysicalGameState, TERRAIN_NONE, TERRAIN_WALL};
@@ -30,6 +31,124 @@ impl UnitActionAssignment {
 }
 
 pub type ObservationCache = [RefCell<Option<Vec<Vec<Vec<i32>>>>>; 2];
+
+/// Small open-addressed set used by `is_complete` / `can_execute_any_action`.
+///
+/// Those predicates are called every simulated cycle and the naive form scans
+/// all assignments for every unit (O(units * assignments)). The slot ids are
+/// unique `u64`s, so a 128-entry stack table gives expected O(1) membership
+/// without allocating. States with more than 64 assignments fall back to the
+/// original scan.
+const SLOT_FILTER_CAP: usize = 128;
+const SLOT_FILTER_MASK: usize = SLOT_FILTER_CAP - 1;
+
+pub(crate) struct SlotFilter {
+    slots: [u64; SLOT_FILTER_CAP],
+}
+
+impl SlotFilter {
+    #[inline]
+    pub(crate) fn build(assignments: &[UnitActionAssignment]) -> Option<Self> {
+        Self::build_from_slots(assignments.iter().map(|a| a.slot), assignments.len())
+    }
+
+    pub(crate) fn build_from_slots(
+        slots: impl Iterator<Item = u64>,
+        count: usize,
+    ) -> Option<Self> {
+        if count * 2 > SLOT_FILTER_CAP {
+            return None;
+        }
+        let mut table = [u64::MAX; SLOT_FILTER_CAP];
+        for slot in slots {
+            let mut index = slot as usize & SLOT_FILTER_MASK;
+            while table[index] != u64::MAX && table[index] != slot {
+                index = (index + 1) & SLOT_FILTER_MASK;
+            }
+            table[index] = slot;
+        }
+        Some(SlotFilter { slots: table })
+    }
+
+    #[inline]
+    pub(crate) fn contains(&self, slot: u64) -> bool {
+        let mut index = slot as usize & SLOT_FILTER_MASK;
+        loop {
+            let value = self.slots[index];
+            if value == slot {
+                return true;
+            }
+            if value == u64::MAX {
+                return false;
+            }
+            index = (index + 1) & SLOT_FILTER_MASK;
+        }
+    }
+}
+
+/// Lazy stack map from unit slot to unit index for the larger maps.
+///
+/// The paths that iterate `unit_actions` and need each assignment's unit would
+/// otherwise scan `pgs.units` per assignment (O(assignments * units)). The map
+/// is only built when that product is large enough to pay for clearing the
+/// 128-entry table, so the small 8x8 states keep using the plain linear scan.
+const UNIT_SLOT_MAP_CAP: usize = 128;
+const UNIT_SLOT_MAP_MASK: usize = UNIT_SLOT_MAP_CAP - 1;
+
+#[derive(Clone, Copy)]
+struct UnitSlotEntry {
+    slot: u64,
+    index: u32,
+}
+
+const EMPTY_UNIT_SLOT_ENTRY: UnitSlotEntry = UnitSlotEntry {
+    slot: u64::MAX,
+    index: 0,
+};
+
+struct UnitSlotMap {
+    entries: [UnitSlotEntry; UNIT_SLOT_MAP_CAP],
+}
+
+impl UnitSlotMap {
+    fn build(units: &[Unit]) -> Option<Self> {
+        if units.len() * 2 > UNIT_SLOT_MAP_CAP {
+            return None;
+        }
+        let mut entries = [EMPTY_UNIT_SLOT_ENTRY; UNIT_SLOT_MAP_CAP];
+        for (index, unit) in units.iter().enumerate() {
+            let mut slot_index = unit.slot as usize & UNIT_SLOT_MAP_MASK;
+            while entries[slot_index].slot != u64::MAX
+                && entries[slot_index].slot != unit.slot
+            {
+                slot_index = (slot_index + 1) & UNIT_SLOT_MAP_MASK;
+            }
+            // Keep the first occurrence, matching `get_unit_by_slot`.
+            if entries[slot_index].slot == u64::MAX {
+                entries[slot_index] = UnitSlotEntry {
+                    slot: unit.slot,
+                    index: index as u32,
+                };
+            }
+        }
+        Some(UnitSlotMap { entries })
+    }
+
+    #[inline]
+    fn index_of(&self, slot: u64) -> Option<usize> {
+        let mut slot_index = slot as usize & UNIT_SLOT_MAP_MASK;
+        loop {
+            let entry = self.entries[slot_index];
+            if entry.slot == slot {
+                return Some(entry.index as usize);
+            }
+            if entry.slot == u64::MAX {
+                return None;
+            }
+            slot_index = (slot_index + 1) & UNIT_SLOT_MAP_MASK;
+        }
+    }
+}
 
 /// A fully observable game state (`rts.GameState`).
 #[derive(Debug)]
@@ -55,6 +174,22 @@ impl Clone for GameState {
     /// immutable unit type table, and keep assignment order/slots aligned.
     fn clone(&self) -> Self {
         self.deep_clone()
+    }
+
+    /// Reuses this state's assignment vector and (when uniquely owned) the
+    /// physical-state unit/player allocations. The MCTS rollout loop can keep
+    /// one scratch `GameState` and `clone_from` the leaf state into it each
+    /// iteration instead of allocating a new state graph.
+    fn clone_from(&mut self, source: &Self) {
+        self.time = source.time;
+        if !Arc::ptr_eq(&self.pgs, &source.pgs) {
+            Arc::make_mut(&mut self.pgs).clone_from(source.pgs.as_ref());
+        }
+        self.utt = Arc::clone(&source.utt);
+        self.unit_actions.clone_from(&source.unit_actions);
+        self.unit_cancellation_counter = source.unit_cancellation_counter;
+        self.vector_observation = [RefCell::new(None), RefCell::new(None)];
+        self.observer = source.observer;
     }
 }
 
@@ -117,6 +252,34 @@ impl GameState {
         &self.pgs.units
     }
 
+    /// Builds the slot→unit-index map only when the linear scans it replaces
+    /// are larger than the fixed table clear. See [`UnitSlotMap`].
+    #[inline]
+    fn unit_slot_map(&self) -> Option<UnitSlotMap> {
+        let unit_count = self.pgs.units.len();
+        if unit_count >= 24
+            && unit_count.saturating_mul(self.unit_actions.len()) >= 512
+        {
+            UnitSlotMap::build(&self.pgs.units)
+        } else {
+            None
+        }
+    }
+
+    /// Assignment membership filter, but only when the scan it replaces is
+    /// larger than the table clear. Used by the player-action generator.
+    #[inline]
+    pub(crate) fn assignment_slot_filter(&self) -> Option<SlotFilter> {
+        let unit_count = self.pgs.units.len();
+        if unit_count >= 24
+            && unit_count.saturating_mul(self.unit_actions.len()) >= 512
+        {
+            SlotFilter::build(&self.unit_actions)
+        } else {
+            None
+        }
+    }
+
     pub fn get_unit(&self, id: u64) -> Option<&Unit> {
         self.pgs.get_unit(id)
     }
@@ -125,10 +288,12 @@ impl GameState {
         self.pgs.get_player(id)
     }
 
+    #[inline]
     pub fn get_action_assignment(&self, u: &Unit) -> Option<&UnitActionAssignment> {
         self.unit_actions.iter().find(|a| a.slot == u.slot)
     }
 
+    #[inline]
     pub fn get_action_assignment_by_slot(&self, slot: u64) -> Option<&UnitActionAssignment> {
         self.unit_actions.iter().find(|a| a.slot == slot)
     }
@@ -142,6 +307,17 @@ impl GameState {
     }
 
     pub fn is_complete(&self) -> bool {
+        match self.assignment_slot_filter() {
+            Some(assigned) => self
+                .pgs
+                .units
+                .iter()
+                .all(|u| u.player == -1 || assigned.contains(u.slot)),
+            None => self.is_complete_by_scan(),
+        }
+    }
+
+    fn is_complete_by_scan(&self) -> bool {
         for u in &self.pgs.units {
             if u.player != -1 && self.get_action_assignment(u).is_none() {
                 return false;
@@ -159,6 +335,17 @@ impl GameState {
     }
 
     pub fn can_execute_any_action(&self, p_id: i32) -> bool {
+        match self.assignment_slot_filter() {
+            Some(assigned) => self
+                .pgs
+                .units
+                .iter()
+                .any(|u| u.player == p_id && !assigned.contains(u.slot)),
+            None => self.can_execute_any_action_by_scan(p_id),
+        }
+    }
+
+    fn can_execute_any_action_by_scan(&self, p_id: i32) -> bool {
         self.pgs
             .units
             .iter()
@@ -171,17 +358,18 @@ impl GameState {
     }
 
     pub fn integrity_check(&self) -> bool {
-        let mut used: Vec<u64> = Vec::new();
-        for a in &self.unit_actions {
-            if self.pgs.index_of_slot(a.slot).is_none() {
+        for (index, assignment) in self.unit_actions.iter().enumerate() {
+            if self.pgs.index_of_slot(assignment.slot).is_none() {
                 eprintln!("integrityCheck: unit does not exist!");
                 return false;
             }
-            if used.contains(&a.slot) {
+            if self.unit_actions[..index]
+                .iter()
+                .any(|previous| previous.slot == assignment.slot)
+            {
                 eprintln!("integrityCheck: two actions to the same unit!");
                 return false;
             }
-            used.push(a.slot);
         }
         true
     }
@@ -222,85 +410,118 @@ impl GameState {
     /// issued action, matching Java's `issue(PlayerAction)`.
     pub fn issue(&mut self, pa: &mut PlayerAction) -> bool {
         let mut return_value = false;
+        if pa.actions.is_empty() {
+            return return_value;
+        }
+        let unit_map = self.unit_slot_map();
 
         for i in 0..pa.actions.len() {
-            let stored_unit = pa.actions[i].0.clone();
+            let stored_slot = pa.actions[i].0.slot;
             let mut new_action = pa.actions[i].1.clone();
             // Java uses the Unit reference from the action. If it is still in the
             // state, live fields are visible; otherwise the action's snapshot is
             // the best equivalent.
-            let unit = self
-                .pgs
-                .get_unit_by_slot(stored_unit.slot)
-                .cloned()
-                .unwrap_or_else(|| stored_unit.clone());
-            let ru = new_action.resource_usage(&unit, &self.pgs, &self.utt);
-
-            let assignment_count = self.unit_actions.len();
-            for j in 0..assignment_count {
-                let (old_slot, old_time) = {
-                    let a = &self.unit_actions[j];
-                    (a.slot, a.time)
-                };
-                let Some(old_unit) = self.pgs.get_unit_by_slot(old_slot).cloned() else {
-                    continue;
-                };
-                let old_action = self.unit_actions[j].action.clone();
-                let old_ru = old_action.resource_usage(&old_unit, &self.pgs, &self.utt);
-                if old_ru.consistent_with(&ru, &self.pgs) {
-                    continue;
+            let new_reservation = {
+                let unit = match &unit_map {
+                    Some(map) => map
+                        .index_of(stored_slot)
+                        .map(|index| &self.pgs.units[index]),
+                    None => self.pgs.get_unit_by_slot(stored_slot),
                 }
+                .unwrap_or(&pa.actions[i].0);
+                new_action.reservation(unit, &self.pgs, &self.utt)
+            };
 
-                if old_time == self.time {
-                    let mut cancel_old = false;
-                    let mut cancel_new = false;
-                    match self.utt.move_conflict_resolution_strategy {
-                        crate::units::MOVE_CONFLICT_RESOLUTION_CANCEL_RANDOM => {
-                            if rng::conflict_next_int(2) == 0 {
-                                cancel_new = true;
-                            } else {
+            // A non-move/produce action reserves nothing, so it is consistent
+            // with every existing assignment. A move can only conflict through
+            // its target cell, which non-move/produce assignments never reserve.
+            // A produce must still be compared against *every* assignment: Java's
+            // `consistentWith` checks the new action's resource cost against the
+            // player balance even when the old usage is empty.
+            if new_action.action_type == TYPE_MOVE || new_action.action_type == TYPE_PRODUCE {
+                let skip_empty_old = new_action.action_type == TYPE_MOVE;
+                let assignment_count = self.unit_actions.len();
+                for j in 0..assignment_count {
+                    if skip_empty_old
+                        && self.unit_actions[j].action.action_type != TYPE_MOVE
+                        && self.unit_actions[j].action.action_type != TYPE_PRODUCE
+                    {
+                        continue;
+                    }
+                    let old_slot = self.unit_actions[j].slot;
+                    let old_time = self.unit_actions[j].time;
+                    let old_unit = match &unit_map {
+                        Some(map) => map
+                            .index_of(old_slot)
+                            .map(|index| &self.pgs.units[index]),
+                        None => self.pgs.get_unit_by_slot(old_slot),
+                    };
+                    let Some(old_unit) = old_unit else {
+                        continue;
+                    };
+                    let old_reservation = self.unit_actions[j]
+                        .action
+                        .reservation(old_unit, &self.pgs, &self.utt);
+                    if old_reservation.consistent_with(&new_reservation, &self.pgs) {
+                        continue;
+                    }
+
+                    if old_time == self.time {
+                        let mut cancel_old = false;
+                        let mut cancel_new = false;
+                        match self.utt.move_conflict_resolution_strategy {
+                            crate::units::MOVE_CONFLICT_RESOLUTION_CANCEL_RANDOM => {
+                                if rng::conflict_next_int(2) == 0 {
+                                    cancel_new = true;
+                                } else {
+                                    cancel_old = true;
+                                }
+                            }
+                            crate::units::MOVE_CONFLICT_RESOLUTION_CANCEL_ALTERNATING => {
+                                if self.unit_cancellation_counter % 2 == 0 {
+                                    cancel_new = true;
+                                } else {
+                                    cancel_old = true;
+                                }
+                                self.unit_cancellation_counter += 1;
+                            }
+                            // MOVE_CONFLICT_RESOLUTION_CANCEL_BOTH and unknown values.
+                            _ => {
                                 cancel_old = true;
+                                cancel_new = true;
                             }
                         }
-                        crate::units::MOVE_CONFLICT_RESOLUTION_CANCEL_ALTERNATING => {
-                            if self.unit_cancellation_counter % 2 == 0 {
-                                cancel_new = true;
-                            } else {
-                                cancel_old = true;
+                        let duration1 = self.unit_actions[j].action.eta(old_unit, &self.utt);
+                        let duration2 = {
+                            let unit = match &unit_map {
+                                Some(map) => map
+                                    .index_of(stored_slot)
+                                    .map(|index| &self.pgs.units[index]),
+                                None => self.pgs.get_unit_by_slot(stored_slot),
                             }
-                            self.unit_cancellation_counter += 1;
+                            .unwrap_or(&pa.actions[i].0);
+                            new_action.eta(unit, &self.utt)
+                        };
+                        let duration = duration1.min(duration2);
+                        if cancel_old {
+                            self.unit_actions[j].action = UnitAction::none(duration);
                         }
-                        // MOVE_CONFLICT_RESOLUTION_CANCEL_BOTH and unknown values.
-                        _ => {
-                            cancel_old = true;
-                            cancel_new = true;
+                        if cancel_new {
+                            new_action = UnitAction::none(duration);
                         }
+                    } else {
+                        eprintln!("Inconsistent actions were executed!");
+                        // Only the newly issued action is cancelled.
+                        new_action = UnitAction::new(TYPE_NONE);
                     }
-                    let duration1 = old_action.eta(&old_unit, &self.utt);
-                    let duration2 = new_action.eta(&unit, &self.utt);
-                    let duration = duration1.min(duration2);
-                    if cancel_old {
-                        self.unit_actions[j].action = UnitAction::none(duration);
-                    }
-                    if cancel_new {
-                        new_action = UnitAction::none(duration);
-                    }
-                } else {
-                    eprintln!("Inconsistent actions were executed!");
-                    // Only the newly issued action is cancelled.
-                    new_action = UnitAction::new(TYPE_NONE);
                 }
             }
 
-            pa.actions[i].1 = new_action.clone();
             if new_action.action_type != TYPE_NONE {
                 return_value = true;
             }
-            self.put_assignment(UnitActionAssignment::new(
-                stored_unit.slot,
-                new_action,
-                self.time,
-            ));
+            pa.actions[i].1 = new_action.clone();
+            self.put_assignment(UnitActionAssignment::new(stored_slot, new_action, self.time));
         }
         return_value
     }
@@ -391,76 +612,289 @@ impl GameState {
 
         // Collect first, exactly like Java: actions are references, and a unit
         // killed by an earlier action still gets to execute its collected action.
+        let unit_map = self.unit_slot_map();
         let mut ready: Vec<(u64, Unit, UnitAction)> = Vec::new();
         for a in &self.unit_actions {
-            if let Some(u) = self.pgs.get_unit_by_slot(a.slot) {
+            let unit = match &unit_map {
+                Some(map) => map.index_of(a.slot).map(|index| &self.pgs.units[index]),
+                None => self.pgs.get_unit_by_slot(a.slot),
+            };
+            if let Some(u) = unit {
                 if a.action.eta(u, &self.utt) + a.time <= self.time {
                     ready.push((a.slot, u.clone(), a.action.clone()));
                 }
             }
         }
 
-        for (slot, fallback, action) in ready {
-            self.remove_assignment(slot);
-            self.execute_one(slot, fallback, &action)?;
-        }
+        self.execute_ready(ready)?;
         Ok(self.gameover())
     }
 
     /// Forces execution of every assigned action, regardless of ETA.
     pub fn force_execute_all_actions(&mut self) -> Result<()> {
+        let unit_map = self.unit_slot_map();
         let mut ready: Vec<(u64, Unit, UnitAction)> = Vec::new();
         for a in &self.unit_actions {
-            if let Some(u) = self.pgs.get_unit_by_slot(a.slot) {
+            let unit = match &unit_map {
+                Some(map) => map.index_of(a.slot).map(|index| &self.pgs.units[index]),
+                None => self.pgs.get_unit_by_slot(a.slot),
+            };
+            if let Some(u) = unit {
                 ready.push((a.slot, u.clone(), a.action.clone()));
             }
         }
-        for (slot, fallback, action) in ready {
-            self.remove_assignment(slot);
-            self.execute_one(slot, fallback, &action)?;
-        }
-        Ok(())
+        self.execute_ready(ready)
     }
 
-    fn execute_one(&mut self, slot: u64, fallback: Unit, action: &UnitAction) -> Result<()> {
-        let active_index = self.pgs.index_of_slot(slot);
-        let mut unit = if let Some(index) = active_index {
-            Arc::make_mut(&mut self.pgs).units.remove(index)
-        } else {
-            fallback
-        };
+    fn execute_ready(&mut self, ready: Vec<(u64, Unit, UnitAction)>) -> Result<()> {
+        let mut removed_any = false;
+        let mut error = None;
+        for (slot, fallback, action) in ready {
+            self.remove_assignment(slot);
+            match self.execute_one(slot, fallback, &action) {
+                Ok(removed) => removed_any |= removed,
+                Err(e) => {
+                    error = Some(e);
+                    break;
+                }
+            }
+        }
+        // Java's `UnitAction.execute` calls `GameState.removeUnit`, which drops
+        // the assignment of a killed unit. `execute_in_place` only knows the
+        // physical state, so clean up here once per batch: nothing executed
+        // between actions reads assignments, and the ready list already holds
+        // the actions that must still run for units killed earlier in the cycle.
+        if removed_any || error.is_some() {
+            let units = &self.pgs.units;
+            let unit_filter = if units.len().saturating_mul(self.unit_actions.len()) >= 512 {
+                SlotFilter::build_from_slots(units.iter().map(|u| u.slot), units.len())
+            } else {
+                None
+            };
+            match unit_filter {
+                Some(filter) => self.unit_actions.retain(|a| filter.contains(a.slot)),
+                None => {
+                    let pgs = &self.pgs;
+                    self.unit_actions
+                        .retain(|a| pgs.index_of_slot(a.slot).is_some());
+                }
+            }
+        }
+        match error {
+            Some(e) => Err(e),
+            None => Ok(()),
+        }
+    }
 
+    /// Executes one collected action. Returns whether a different unit was
+    /// removed from the map (which invalidates its assignment).
+    fn execute_one(&mut self, slot: u64, fallback: Unit, action: &UnitAction) -> Result<bool> {
+        if self.pgs.index_of_slot(slot).is_some() {
+            // A produce with an out-of-range direction targets the unit's own
+            // cell. The historical code detached the source first, which let the
+            // new unit occupy that cell, so keep the detached path for exactly
+            // this edge case to avoid changing behavior.
+            if action.action_type == TYPE_PRODUCE && !(0..4).contains(&action.parameter) {
+                return self.execute_detached(slot, action);
+            }
+            // The acting unit is still in the map, so execute against it in
+            // place. This avoids detaching/reinserting it for every action
+            // (a Vec memmove of all units in the larger maps).
+            let pgs = Arc::make_mut(&mut self.pgs);
+            return Self::execute_in_place(pgs, slot, action, &self.utt);
+        }
+
+        // The unit was killed earlier in this cycle. Java still executes the
+        // withheld object reference; do the same on its snapshot.
+        let mut unit = fallback;
         let execution = {
             let pgs = Arc::make_mut(&mut self.pgs);
             action.execute_on(&mut unit, pgs, &self.utt)
         };
-        let result = match &execution {
-            Ok(_) => Ok(()),
-            Err(e) => Err(e.clone()),
-        };
-        let removed_index = execution.ok().flatten();
+        match execution {
+            Ok(removed) => Ok(removed.is_some()),
+            Err(e) => Err(e),
+        }
+    }
 
-        if let Some(index) = active_index {
-            // Removing the source before executing shifts the list. Compensate if
-            // the executed action removed a unit that was before the source.
-            let mut insert_at = index;
-            if let Some(removed) = removed_index {
-                if removed < insert_at {
-                    insert_at -= 1;
+    /// The pre-optimization detach/execute/reinsert path, kept for the
+    /// out-of-range produce case described in `execute_one`.
+    fn execute_detached(&mut self, slot: u64, action: &UnitAction) -> Result<bool> {
+        let index = self
+            .pgs
+            .index_of_slot(slot)
+            .expect("execute_detached requires a present unit");
+        let units = &mut Arc::make_mut(&mut self.pgs).units;
+        let mut unit = units.remove(index);
+        let execution = {
+            let pgs = Arc::make_mut(&mut self.pgs);
+            action.execute_on(&mut unit, pgs, &self.utt)
+        };
+        let removed_index = execution.as_ref().ok().copied().flatten();
+        let mut insert_at = index;
+        if let Some(removed) = removed_index {
+            if removed < insert_at {
+                insert_at -= 1;
+            }
+        }
+        let units = &mut Arc::make_mut(&mut self.pgs).units;
+        units.insert(insert_at.min(units.len()), unit);
+        match execution {
+            Ok(removed) => Ok(removed.is_some()),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// In-place equivalent of `UnitAction::execute_on` for a unit that is still
+    /// present in `pgs`. Keeping the unit in the list preserves the final unit
+    /// order and is what makes the hot cycle path allocation- and memmove-free.
+    fn execute_in_place(
+        pgs: &mut PhysicalGameState,
+        slot: u64,
+        action: &UnitAction,
+        utt: &UnitTypeTable,
+    ) -> Result<bool> {
+        let Some(index) = pgs.index_of_slot(slot) else {
+            return Ok(false);
+        };
+        match action.action_type {
+            TYPE_NONE => {}
+            TYPE_MOVE => {
+                let unit = &mut pgs.units[index];
+                match action.parameter {
+                    DIRECTION_UP => unit.y -= 1,
+                    DIRECTION_RIGHT => unit.x += 1,
+                    DIRECTION_DOWN => unit.y += 1,
+                    DIRECTION_LEFT => unit.x -= 1,
+                    _ => {}
                 }
             }
-            let units = &mut Arc::make_mut(&mut self.pgs).units;
-            units.insert(insert_at.min(units.len()), unit);
+            TYPE_ATTACK_LOCATION => {
+                let Some(target_slot) = pgs.get_unit_at(action.x, action.y).map(|u| u.slot) else {
+                    return Ok(false);
+                };
+                if target_slot == slot {
+                    // The detached path removes the source before looking up the
+                    // target, so it can never hit the acting unit itself.
+                    return Ok(false);
+                }
+                let source_type = &utt.unit_types[pgs.units[index].type_id];
+                let damage = if source_type.min_damage == source_type.max_damage {
+                    source_type.min_damage
+                } else {
+                    source_type.min_damage
+                        + rng::damage_next_int(1 + (source_type.max_damage - source_type.min_damage))
+                };
+                let target_index = pgs.index_of_slot(target_slot).unwrap();
+                pgs.units[target_index].hitpoints -= damage;
+                if pgs.units[target_index].hitpoints <= 0 {
+                    pgs.remove_unit(target_slot);
+                    return Ok(true);
+                }
+            }
+            TYPE_HARVEST => {
+                let (unit_x, unit_y, source_type_id, source_resources) = {
+                    let unit = &pgs.units[index];
+                    (unit.x, unit.y, unit.type_id, unit.resources)
+                };
+                let target_position = match action.parameter {
+                    DIRECTION_UP => Some((unit_x, unit_y - 1)),
+                    DIRECTION_RIGHT => Some((unit_x + 1, unit_y)),
+                    DIRECTION_DOWN => Some((unit_x, unit_y + 1)),
+                    DIRECTION_LEFT => Some((unit_x - 1, unit_y)),
+                    _ => None,
+                };
+                let Some((x, y)) = target_position else {
+                    return Ok(false);
+                };
+                let Some(target_slot) = pgs.get_unit_at(x, y).map(|u| u.slot) else {
+                    return Ok(false);
+                };
+                if target_slot == slot {
+                    return Ok(false);
+                }
+                let target_index = pgs.index_of_slot(target_slot).unwrap();
+                let target_type_id = pgs.units[target_index].type_id;
+                let target_is_resource = utt.unit_types[target_type_id].is_resource;
+                let source_type = &utt.unit_types[source_type_id];
+                if target_is_resource && source_type.can_harvest && source_resources == 0 {
+                    let amount = source_type.harvest_amount;
+                    pgs.units[target_index].resources -= amount;
+                    if pgs.units[target_index].resources <= 0 {
+                        pgs.remove_unit(target_slot);
+                        let source_index = if target_index < index { index - 1 } else { index };
+                        pgs.units[source_index].resources = amount;
+                        return Ok(true);
+                    }
+                    pgs.units[index].resources = amount;
+                }
+            }
+            TYPE_RETURN => {
+                let (unit_x, unit_y, source_resources, source_player) = {
+                    let unit = &pgs.units[index];
+                    (unit.x, unit.y, unit.resources, unit.player)
+                };
+                let base_position = match action.parameter {
+                    DIRECTION_UP => Some((unit_x, unit_y - 1)),
+                    DIRECTION_RIGHT => Some((unit_x + 1, unit_y)),
+                    DIRECTION_DOWN => Some((unit_x, unit_y + 1)),
+                    DIRECTION_LEFT => Some((unit_x - 1, unit_y)),
+                    _ => None,
+                };
+                let Some((x, y)) = base_position else {
+                    return Ok(false);
+                };
+                let Some(base_slot) = pgs.get_unit_at(x, y).map(|u| u.slot) else {
+                    return Ok(false);
+                };
+                if base_slot == slot {
+                    return Ok(false);
+                }
+                let base_index = pgs.index_of_slot(base_slot).unwrap();
+                let is_stockpile = utt.unit_types[pgs.units[base_index].type_id].is_stockpile;
+                if is_stockpile && source_resources > 0 {
+                    if let Some(p) = pgs.get_player_mut(source_player) {
+                        p.resources += source_resources;
+                    }
+                    pgs.units[index].resources = 0;
+                }
+            }
+            TYPE_PRODUCE => {
+                let tid = action.unit_type.expect("produce action without unit type");
+                let (unit_x, unit_y, player) = {
+                    let unit = &pgs.units[index];
+                    (unit.x, unit.y, unit.player)
+                };
+                let mut target_x = unit_x;
+                let mut target_y = unit_y;
+                match action.parameter {
+                    DIRECTION_UP => target_y -= 1,
+                    DIRECTION_RIGHT => target_x += 1,
+                    DIRECTION_DOWN => target_y += 1,
+                    DIRECTION_LEFT => target_x -= 1,
+                    _ => {}
+                }
+                let type_hp = utt.unit_types[tid].hp;
+                // Java constructs the unit first, which consumes an ID even when
+                // the production is rejected.
+                let new_unit = Unit::new(player, tid, type_hp, target_x, target_y, 0);
+                let cost = utt.unit_types[new_unit.type_id].cost;
+                let player_resources = pgs.get_player(player).map(|p| p.resources).unwrap_or(0);
+                if player_resources - cost >= 0 {
+                    pgs.add_unit(new_unit)?;
+                    if let Some(p) = pgs.get_player_mut(player) {
+                        p.resources -= cost;
+                    }
+                } else {
+                    // Java prints to stderr and leaves the state untouched.
+                    eprintln!(
+                        "Illegal action attempted ({action})! Resources of player {player} would have been negative!"
+                    );
+                }
+            }
+            _ => {}
         }
-
-        // Java's UnitAction.execute calls GameState.removeUnit, which drops the
-        // assignment of a killed unit. execute_on only knows the physical state,
-        // so clean up the corresponding assignments here. Actions that were
-        // already collected for this cycle still execute from the ready list.
-        let pgs = &self.pgs;
-        self.unit_actions
-            .retain(|a| pgs.index_of_slot(a.slot).is_some());
-        result
+        Ok(false)
     }
 
     /// Java's `cloneIssue`: share the physical state and copy only assignments,
@@ -504,11 +938,18 @@ impl GameState {
 
     pub fn get_resource_usage(&self) -> ResourceUsage {
         let mut base = ResourceUsage::default();
-        for u in &self.pgs.units {
-            if let Some(a) = self.get_action_assignment(u) {
-                let ru = a.action.resource_usage(u, &self.pgs, &self.utt);
-                base.merge(&ru);
-            }
+        let unit_map = self.unit_slot_map();
+        for assignment in &self.unit_actions {
+            let unit = match &unit_map {
+                Some(map) => map
+                    .index_of(assignment.slot)
+                    .map(|index| &self.pgs.units[index]),
+                None => self.pgs.get_unit_by_slot(assignment.slot),
+            };
+            let Some(unit) = unit else {
+                continue;
+            };
+            base.merge_reservation(&assignment.action.reservation(unit, &self.pgs, &self.utt));
         }
         base
     }
@@ -519,9 +960,14 @@ impl GameState {
                 return self.time;
             }
         }
+        let unit_map = self.unit_slot_map();
         let mut next = -1;
         for a in &self.unit_actions {
-            if let Some(u) = self.pgs.get_unit_by_slot(a.slot) {
+            let unit = match &unit_map {
+                Some(map) => map.index_of(a.slot).map(|index| &self.pgs.units[index]),
+                None => self.pgs.get_unit_by_slot(a.slot),
+            };
+            if let Some(u) = unit {
                 let t = a.time + a.action.eta(u, &self.utt);
                 if next == -1 || t < next {
                     next = t;
@@ -547,6 +993,7 @@ impl GameState {
         if self.pgs.get_unit_at(x, y).is_some() {
             return false;
         }
+        let unit_map = self.unit_slot_map();
         for assignment in &self.unit_actions {
             if assignment.action.action_type != TYPE_MOVE
                 && assignment.action.action_type != TYPE_PRODUCE
@@ -557,7 +1004,13 @@ impl GameState {
             if !(0..4).contains(&direction) {
                 continue;
             }
-            let Some(unit) = self.pgs.get_unit_by_slot(assignment.slot) else {
+            let unit = match &unit_map {
+                Some(map) => map
+                    .index_of(assignment.slot)
+                    .map(|index| &self.pgs.units[index]),
+                None => self.pgs.get_unit_by_slot(assignment.slot),
+            };
+            let Some(unit) = unit else {
                 continue;
             };
             let target_x = unit.x + DIRECTION_OFFSET_X[direction as usize];
@@ -575,6 +1028,7 @@ impl GameState {
         self.pgs.fill_all_free(free)?;
         let width = self.pgs.width();
         let height = self.pgs.height();
+        let unit_map = self.unit_slot_map();
         for assignment in &self.unit_actions {
             if assignment.action.action_type != TYPE_MOVE
                 && assignment.action.action_type != TYPE_PRODUCE
@@ -585,7 +1039,13 @@ impl GameState {
             if !(0..4).contains(&direction) {
                 continue;
             }
-            let Some(unit) = self.pgs.get_unit_by_slot(assignment.slot) else {
+            let unit = match &unit_map {
+                Some(map) => map
+                    .index_of(assignment.slot)
+                    .map(|index| &self.pgs.units[index]),
+                None => self.pgs.get_unit_by_slot(assignment.slot),
+            };
+            let Some(unit) = unit else {
                 continue;
             };
             let x = unit.x + DIRECTION_OFFSET_X[direction as usize];
@@ -599,9 +1059,14 @@ impl GameState {
 
     pub fn get_all_free(&self) -> Vec<Vec<bool>> {
         let mut free = self.pgs.get_all_free();
+        let unit_map = self.unit_slot_map();
         for a in &self.unit_actions {
             if a.action.action_type == TYPE_MOVE || a.action.action_type == TYPE_PRODUCE {
-                let Some(u) = self.pgs.get_unit_by_slot(a.slot) else {
+                let unit = match &unit_map {
+                    Some(map) => map.index_of(a.slot).map(|index| &self.pgs.units[index]),
+                    None => self.pgs.get_unit_by_slot(a.slot),
+                };
+                let Some(u) = unit else {
                     continue;
                 };
                 match a.action.parameter {
@@ -617,7 +1082,6 @@ impl GameState {
     }
 
     pub fn is_unit_action_allowed(&self, u: &Unit, ua: &UnitAction) -> bool {
-        let mut empty = PlayerAction::new();
         if ua.action_type == TYPE_MOVE {
             let x2 = u.x + crate::action::DIRECTION_OFFSET_X[ua.parameter as usize];
             let y2 = u.y + crate::action::DIRECTION_OFFSET_Y[ua.parameter as usize];
@@ -631,24 +1095,14 @@ impl GameState {
                 return false;
             }
         }
-        for u2 in &self.pgs.units {
-            if let Some(a) = self.get_action_assignment(u2) {
-                let ru = a.action.resource_usage(u2, &self.pgs, &self.utt);
-                empty.r.merge(&ru);
-            }
-        }
-        ua.resource_usage(u, &self.pgs, &self.utt)
-            .consistent_with(&empty.r, &self.pgs)
+        let empty = self.get_resource_usage();
+        ua.reservation(u, &self.pgs, &self.utt)
+            .consistent_with_usage(&empty, &self.pgs)
     }
 
     pub fn get_player_actions_single_unit(&self, unit: &Unit) -> Vec<PlayerAction> {
         let mut empty = PlayerAction::new();
-        for u in &self.pgs.units {
-            if let Some(a) = self.get_action_assignment(u) {
-                let ru = a.action.resource_usage(u, &self.pgs, &self.utt);
-                empty.r.merge(&ru);
-            }
-        }
+        empty.r = self.get_resource_usage();
         if self.get_action_assignment(unit).is_some() {
             return vec![empty];
         }
@@ -658,19 +1112,19 @@ impl GameState {
 
     pub fn get_player_actions(&self, player_id: i32) -> Vec<PlayerAction> {
         let mut empty = PlayerAction::new();
-        for u in &self.pgs.units {
-            if let Some(a) = self.get_action_assignment(u) {
-                let ru = a.action.resource_usage(u, &self.pgs, &self.utt);
-                empty.r.merge(&ru);
-            }
-        }
+        empty.r = self.get_resource_usage();
+        let assigned = self.assignment_slot_filter();
         let mut l = vec![empty];
         for u in &self.pgs.units {
-            if u.player == player_id && self.get_action_assignment(u).is_none() {
+            let is_assigned = match &assigned {
+                Some(filter) => filter.contains(u.slot),
+                None => self.get_action_assignment(u).is_some(),
+            };
+            if u.player == player_id && !is_assigned {
                 let actions = u.get_unit_actions(&self.pgs, &self.utt, 10);
-                let mut l2 = Vec::new();
+                let mut l2 = Vec::with_capacity(l.len().saturating_mul(actions.len()));
                 for pa in &l {
-                    l2.extend(pa.cartesian_product(&actions, u, &self.pgs, &self.utt));
+                    pa.cartesian_product_into(&actions, u, &self.pgs, &self.utt, &mut l2);
                 }
                 l = l2;
             }
@@ -846,14 +1300,7 @@ impl PlayerAction {
         max_attack_radius: i32,
     ) -> PlayerAction {
         let mut pa = PlayerAction::new();
-        let mut base_ru = ResourceUsage::default();
-        for u in &gs.pgs.units {
-            if let Some(a) = gs.get_action_assignment(u) {
-                let ru = a.action.resource_usage(u, &gs.pgs, utt);
-                base_ru.merge(&ru);
-            }
-        }
-        pa.set_resource_usage(base_ru);
+        pa.set_resource_usage(gs.get_resource_usage());
 
         for action in actions {
             let pos = action[0];
@@ -866,9 +1313,9 @@ impl PlayerAction {
                 continue;
             }
             let ua = UnitAction::from_vector_action(action, utt, &u, max_attack_radius);
-            let ru = ua.resource_usage(&u, &gs.pgs, utt);
-            if ru.consistent_with(pa.resource_usage(), &gs.pgs) {
-                pa.r.merge(&ru);
+            let reservation = ua.reservation(&u, &gs.pgs, utt);
+            if reservation.consistent_with_usage(pa.resource_usage(), &gs.pgs) {
+                pa.r.merge_reservation(&reservation);
                 pa.add_unit_action(u, ua);
             }
         }

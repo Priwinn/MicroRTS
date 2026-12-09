@@ -38,7 +38,9 @@ impl GameState {
         let obs =
             cache.get_or_insert_with(|| zeros(NUM_VECTOR_OBSERVATION_FEATURE_MAPS, width, height));
 
-        for layer in obs.iter_mut() {
+        // Layer 5 is the terrain layer and is fully overwritten below, so only
+        // the unit/action layers need clearing.
+        for layer in &mut obs[..NUM_VECTOR_OBSERVATION_FEATURE_MAPS - 1] {
             for row in layer.iter_mut() {
                 row.fill(0);
             }
@@ -121,15 +123,17 @@ impl PartiallyObservableGameState {
             observer: Some(player),
         };
 
-        let mut to_delete = Vec::new();
-        for u in &state.pgs().units {
-            if u.player != player && !state.observable_in_po(player, u.x, u.y) {
-                to_delete.push(u.slot);
-            }
-        }
-        for slot in to_delete {
-            state.remove_unit(slot);
-        }
+        // Java's POGS constructor removes every hidden unit (and its assignment)
+        // from the cloned state. Retain in place instead of calling
+        // `remove_unit` once per hidden unit, which shifted the unit vector and
+        // rescanned the assignment list each time.
+        let pgs = std::sync::Arc::make_mut(&mut state.pgs);
+        pgs.units
+            .retain(|u| u.player == player || gs.observable_in_po(player, u.x, u.y));
+        let pgs = &state.pgs;
+        state
+            .unit_actions
+            .retain(|assignment| pgs.index_of_slot(assignment.slot).is_some());
 
         PartiallyObservableGameState {
             state,
@@ -159,7 +163,8 @@ impl PartiallyObservableGameState {
                 height,
             )
         });
-        for layer in obs.iter_mut() {
+        // Layers 5 (terrain), 6 and 7 (visibility) are fully replaced below.
+        for layer in &mut obs[..5] {
             for row in layer.iter_mut() {
                 row.fill(0);
             }
@@ -194,8 +199,8 @@ impl PartiallyObservableGameState {
             wall[y].copy_from_slice(&terrain[y * width..(y + 1) * width]);
         }
 
-        obs[6] = calculate_visibility(&friendly_units, width, height);
-        obs[7] = calculate_visibility(&enemy_units, width, height);
+        fill_visibility_rows(&mut obs[6], &friendly_units, width, height);
+        fill_visibility_rows(&mut obs[7], &enemy_units, width, height);
 
         RefMut::map(cache, |c| c.as_mut().unwrap())
     }
@@ -235,8 +240,10 @@ impl PartiallyObservableGameState {
             }
         }
         obs[5].copy_from_slice(pgs.terrain());
-        obs[6] = visibility_flat(&friendly_units, width, height);
-        obs[7] = visibility_flat(&enemy_units, width, height);
+        // Fill the two visibility planes in place instead of replacing them
+        // with freshly allocated row vectors on every call.
+        fill_visibility_flat(&mut obs[6], &friendly_units, width, height);
+        fill_visibility_flat(&mut obs[7], &enemy_units, width, height);
         obs
     }
 
@@ -266,15 +273,41 @@ impl DerefMut for PartiallyObservableGameState {
     }
 }
 
-fn calculate_visibility(units: &[(i32, i32, i32)], width: usize, height: usize) -> Vec<Vec<i32>> {
-    visibility_flat(units, width, height)
-        .chunks(width)
-        .map(|row| row.to_vec())
-        .collect()
+fn fill_visibility_rows(
+    rows: &mut [Vec<i32>],
+    units: &[(i32, i32, i32)],
+    width: usize,
+    height: usize,
+) {
+    for row in rows.iter_mut() {
+        row.fill(0);
+    }
+    for (ux, uy, sight_radius) in units {
+        let r2 = sight_radius * sight_radius;
+        for dy in -*sight_radius..=*sight_radius {
+            for dx in -*sight_radius..=*sight_radius {
+                let x = *ux + dx;
+                let y = *uy + dy;
+                if x >= 0
+                    && y >= 0
+                    && (x as usize) < width
+                    && (y as usize) < height
+                    && dx * dx + dy * dy <= r2
+                {
+                    rows[y as usize][x as usize] = 1;
+                }
+            }
+        }
+    }
 }
 
-fn visibility_flat(units: &[(i32, i32, i32)], width: usize, height: usize) -> Vec<i32> {
-    let mut visibility = vec![0i32; width * height];
+fn fill_visibility_flat(
+    visibility: &mut [i32],
+    units: &[(i32, i32, i32)],
+    width: usize,
+    height: usize,
+) {
+    visibility.fill(0);
     for (ux, uy, sight_radius) in units {
         let r2 = sight_radius * sight_radius;
         for dy in -*sight_radius..=*sight_radius {
@@ -292,7 +325,6 @@ fn visibility_flat(units: &[(i32, i32, i32)], width: usize, height: usize) -> Ve
             }
         }
     }
-    visibility
 }
 
 // Helper used by the partial-state constructor while `Unit` stays a plain data
