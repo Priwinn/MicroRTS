@@ -340,7 +340,7 @@ pub fn make_ai_with_utt(name: &str, seed: i64, utt: &UnitTypeTable) -> Result<Bo
         POLightRush, PORangedRush, POWorkerRush, RangedDefense, RangedRush, SimpleEconomyRush,
         WorkerDefense, WorkerRush, WorkerRushPlusPlus,
     };
-    use crate::ai::ahtn::AHTNAI;
+    use crate::ai::ahtn::{AHTNAIFixed, AHTNAI};
     use crate::ai::bots::grojoa3n::{GuidedA3NW, GuidedRojoA3N, Rojo};
     use crate::ai::bots::izanagi::Izanagi;
     use crate::ai::bots::mayari::Mayari;
@@ -465,6 +465,9 @@ pub fn make_ai_with_utt(name: &str, seed: i64, utt: &UnitTypeTable) -> Result<Bo
             Ok(Box::new(UCTFirstPlayUrgency::java_default_with_seed(seed)))
         }
         "AHTNAI" | "ai.ahtn.AHTNAI" => Ok(Box::new(AHTNAI::new(utt.clone())?)),
+        "AHTNAIFixed" | "ai.fixed.ahtn.AHTNAIFixed" => {
+            Ok(Box::new(AHTNAIFixed::new(utt.clone())?))
+        }
         "GuidedRojoA3N" | "ai.competition.GRojoA3N.GuidedRojoA3N" => {
             Ok(Box::new(GuidedRojoA3N::with_seed(utt, seed)))
         }

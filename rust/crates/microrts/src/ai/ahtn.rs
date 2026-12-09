@@ -39,8 +39,38 @@
 //!   integers before `sqrt`; the shared Rust evaluation now reproduces that,
 //!   so AHTN's default leaf evaluation delegates to
 //!   `ai::evaluation::SimpleSqrtEvaluationFunction::number3()`.
+//!
+//! # Quirk audit and corrected variant
+//!
+//! `AHTNAI` is unchanged and remains the faithful reference. `AHTNAIFixed`
+//! (registry names `AHTNAIFixed` and `ai.fixed.ahtn.AHTNAIFixed`) is a separate
+//! wrapper that enables the corrections classified as **Bug**:
+//!
+//! | Documented behavior | Class | `AHTNAIFixed` |
+//! | --- | --- | --- |
+//! | `can-produce` uses `p1` for the `p2` lookup | Bug | corrected |
+//! | `direction.firstMatch` returns null for a variable | Bug | corrected |
+//! | `!wait` uses `updatedTermCycle == -1` for operator-only nodes | Bug | corrected |
+//! | `SimpleSqrtEvaluationFunction3` integer HP division | Bug | corrected (separate evaluator) |
+//! | sequence bindings prepended / failed-expansion rollback | Quirk* | preserved |
+//! | `next-available-unit` binds `?_` | Quirk | preserved |
+//! | public unit IDs vs stable slots | Safety/implementation | preserved |
+//! | NPE/ClassCastException paths | Safety deviation | `None`/`Result` |
+//!
+//! *The failed-expansion rollback path (planner.rs:1165) looks like a genuine
+//! search bug, but it is preserved for now: changing it alters plan
+//! enumeration and needs its own differential study.
+//!
+//! Safety deviations cover the `LispTokenizer` EOF `NullPointerException`,
+//! undefined predicates and malformed terms: Java throws, Rust returns
+//! `None`/`Result`.
+//!
+//! Corrected evaluation lives in `ai::evaluation::SimpleSqrtEvaluationFunction3Fixed`;
+//! the faithful evaluators are untouched. The fixed controller must not be
+//! added to the Java-exact equivalence matrix.
 
 mod domain;
+mod fixed;
 mod lisp;
 mod planner;
 mod playout;
@@ -70,6 +100,7 @@ pub use domain::{
     METHOD_CONDITION, METHOD_METHOD, METHOD_NON_BRANCHING_CONDITION, METHOD_OPERATOR,
     METHOD_PARALLEL, METHOD_SEQUENCE,
 };
+pub use fixed::{AHTNAIFixed, AHTNFixes};
 pub use lisp::{LispElement, LispParser, LispTokenizer};
 pub use planner::{
     clear_statistics, execution_cycle, execution_cycle_with_previous,
@@ -219,6 +250,25 @@ impl AHTNAI {
 
     pub fn actions_being_executed(&self) -> &[MdRef] {
         &self.actions_being_executed
+    }
+}
+
+impl Clone for AHTNAI {
+    /// Same semantics as `clone_box`: a fresh controller with no in-flight
+    /// plan. Used by `AHTNAIFixed`, which wraps a faithful `AHTNAI`.
+    fn clone(&self) -> Self {
+        AHTNAI {
+            domain_file_name: self.domain_file_name.clone(),
+            domain: self.domain.clone(),
+            utt: self.utt.clone(),
+            evaluation_function: Arc::clone(&self.evaluation_function),
+            playout_ai: self.playout_ai.clone_box(),
+            time_budget: self.time_budget,
+            iterations_budget: self.iterations_budget,
+            playout_lookahead: self.playout_lookahead,
+            actions_being_executed: Vec::new(),
+            last_plan_operators: 0,
+        }
     }
 }
 

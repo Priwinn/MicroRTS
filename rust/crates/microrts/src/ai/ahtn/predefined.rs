@@ -6,8 +6,14 @@
 //! `can-produce` looking up `p1` where it should look up `p2`, and
 //! `direction`'s `firstMatch` building an unused binding list and returning
 //! `null`). Those quirks are reproduced and commented below.
+//!
+//! `AHTNAIFixed` switches the predicate/operator corrections through the
+//! thread-local `FIXES` set, scoped by `enter_fixes`. The `*_with_fixes`
+//! entry points take an explicit [`AHTNFixes`] for tests and tools; the plain
+//! entry points read the thread-local set, which is `AHTNFixes::NONE` unless a
+//! fixed controller is running, so faithful callers are unaffected.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 
 use crate::action::{
     PlayerAction, UnitAction, DIRECTION_DOWN, DIRECTION_LEFT, DIRECTION_OFFSET_X,
@@ -18,6 +24,7 @@ use crate::state::GameState;
 use crate::units::{Unit, UnitTypeId};
 
 use super::domain::MdRef;
+use super::fixed::AHTNFixes;
 use super::symbol::Symbol;
 use super::term::{Binding, Function, Parameter, Term, Variable};
 
@@ -27,6 +34,31 @@ thread_local! {
     /// alive instead of reallocating them on every predicate/operator call.
     static A_STAR_PATH_FINDER: RefCell<AStarPathFinder> =
         RefCell::new(AStarPathFinder::default());
+
+    /// Corrections requested by the controller currently running on this
+    /// thread. `AHTNAIFixed` scopes this around each `get_action` call; the
+    /// faithful `AHTNAI` never changes it, so its behavior is untouched.
+    static FIXES: Cell<AHTNFixes> = Cell::new(AHTNFixes::NONE);
+}
+
+pub(crate) fn current_fixes() -> AHTNFixes {
+    FIXES.with(|cell| cell.get())
+}
+
+/// Scoped thread-local correction set. The previous value is restored on drop.
+pub(crate) struct FixesGuard {
+    previous: AHTNFixes,
+}
+
+impl Drop for FixesGuard {
+    fn drop(&mut self) {
+        FIXES.with(|fixes| fixes.set(self.previous));
+    }
+}
+
+pub(crate) fn enter_fixes(fixes: AHTNFixes) -> FixesGuard {
+    let previous = FIXES.with(|cell| cell.replace(fixes));
+    FixesGuard { previous }
 }
 
 fn with_astar_path_finder<R>(f: impl FnOnce(&mut AStarPathFinder) -> R) -> R {
@@ -91,6 +123,16 @@ pub struct PredefinedPredicates;
 
 impl PredefinedPredicates {
     pub fn first_match(term: &Term, gs: &GameState) -> Option<Vec<Binding>> {
+        Self::first_match_with_fixes(term, gs, current_fixes())
+    }
+
+    /// `first_match` with an explicit correction set. The public wrapper uses
+    /// the thread-local set installed by the active controller.
+    pub fn first_match_with_fixes(
+        term: &Term,
+        gs: &GameState,
+        fixes: AHTNFixes,
+    ) -> Option<Vec<Binding>> {
         match term.functor.get() {
             "=" => {
                 let p1 = term.parameters.first()?.resolve_parameter(None, gs);
@@ -144,7 +186,7 @@ impl PredefinedPredicates {
             "can-move" => can_do(term, gs, |unit_type| unit_type.can_move),
             "can-attack" => can_do(term, gs, |unit_type| unit_type.can_attack),
             "can-harvest" => can_do(term, gs, |unit_type| unit_type.can_harvest),
-            "can-produce" => can_produce_first_match(term, gs),
+            "can-produce" => can_produce_first_match(term, gs, fixes),
             "in-attack-range" => {
                 let (u1, u2) = two_units(term, gs)?;
                 let attack_range = gs
@@ -192,18 +234,30 @@ impl PredefinedPredicates {
                     None
                 }
             }
-            "direction" => {
-                // Java bug: for a variable this builds a binding list but then
-                // returns null anyway (`return null` is outside the else).
-                let Some(Parameter::IntegerConstant(direction)) = term.parameters.first() else {
-                    return None;
-                };
-                if (DIRECTION_UP..=DIRECTION_LEFT).contains(direction) {
-                    Some(Vec::new())
-                } else {
-                    None
+            "direction" => match term.parameters.first() {
+                Some(Parameter::IntegerConstant(direction)) => {
+                    if (DIRECTION_UP..=DIRECTION_LEFT).contains(direction) {
+                        Some(Vec::new())
+                    } else {
+                        None
+                    }
                 }
-            }
+                Some(Parameter::Variable(variable)) if fixes.direction_first_match => {
+                    // Java builds this binding and then discards it (`return
+                    // null` sits outside the else). The corrected enumeration
+                    // returns the first direction, matching `all_matches[0]`.
+                    Some(if variable.ignore() {
+                        Vec::new()
+                    } else {
+                        vec![Binding::new(
+                            variable.clone(),
+                            Parameter::IntegerConstant(DIRECTION_UP),
+                        )]
+                    })
+                }
+                // Faithful path: Java returns null for variables.
+                _ => None,
+            },
             "free-building-position" => {
                 let Some(Parameter::IntegerConstant(position)) = term.parameters.first() else {
                     return None;
@@ -360,6 +414,15 @@ impl PredefinedPredicates {
     }
 
     pub fn all_matches(term: &Term, gs: &GameState) -> Option<Vec<Vec<Binding>>> {
+        Self::all_matches_with_fixes(term, gs, current_fixes())
+    }
+
+    /// `all_matches` with an explicit correction set.
+    pub fn all_matches_with_fixes(
+        term: &Term,
+        gs: &GameState,
+        fixes: AHTNFixes,
+    ) -> Option<Vec<Vec<Binding>>> {
         match term.functor.get() {
             "="
             | "closest-unit-to"
@@ -374,7 +437,9 @@ impl PredefinedPredicates {
             | "next-available-unit"
             | "no-more-available-units"
             | "path"
-            | "path-to-attack" => Some(Self::first_match(term, gs).into_iter().collect()),
+            | "path-to-attack" => {
+                Some(Self::first_match_with_fixes(term, gs, fixes).into_iter().collect())
+            }
             "unit" => {
                 let mut all = Vec::new();
                 for unit in gs.get_units() {
@@ -384,7 +449,7 @@ impl PredefinedPredicates {
                 }
                 Some(all)
             }
-            "can-produce" => Some(can_produce_all_matches(term, gs)),
+            "can-produce" => Some(can_produce_all_matches(term, gs, fixes)),
             "direction" => {
                 let mut all = Vec::new();
                 match term.parameters.first() {
@@ -545,8 +610,14 @@ fn unit_attribute_matches(
     Some(bindings)
 }
 
-/// Java's `can-produce.firstMatch`, including its two argument-lookup bugs.
-fn can_produce_first_match(term: &Term, gs: &GameState) -> Option<Vec<Binding>> {
+/// Java's `can-produce.firstMatch`. With
+/// [`AHTNFixes::can_produce_parameters`] the second parameter is resolved
+/// correctly; otherwise the faithful Java lookup (`p1` again) is preserved.
+fn can_produce_first_match(
+    term: &Term,
+    gs: &GameState,
+    fixes: AHTNFixes,
+) -> Option<Vec<Binding>> {
     let p1 = term.parameters.first()?;
     let p2 = term.parameters.get(1)?;
 
@@ -554,9 +625,13 @@ fn can_produce_first_match(term: &Term, gs: &GameState) -> Option<Vec<Binding>> 
         let unit_type1_id = gs.utt().index_of_name(type_name1.get())?;
         let unit_type1 = &gs.utt().unit_types[unit_type1_id];
         match p2 {
-            Parameter::SymbolConstant(_) => {
-                // Java bug: it looks up `p1` again instead of `p2`.
-                let unit_type2_id = gs.utt().index_of_name(type_name1.get())?;
+            Parameter::SymbolConstant(type_name2) => {
+                let unit_type2_id = if fixes.can_produce_parameters {
+                    gs.utt().index_of_name(type_name2.get())?
+                } else {
+                    // Java bug: it looks up `p1` again instead of `p2`.
+                    gs.utt().index_of_name(type_name1.get())?
+                };
                 if unit_type1.produces.contains(&unit_type2_id) {
                     Some(Vec::new())
                 } else {
@@ -571,12 +646,15 @@ fn can_produce_first_match(term: &Term, gs: &GameState) -> Option<Vec<Binding>> 
         }
     } else if let Parameter::Variable(variable1) = p1 {
         match p2 {
-            Parameter::SymbolConstant(_) => {
-                // Java bug: it looks up `p1` (a variable) rather than `p2`.
-                let unit_type2_id = gs
-                    .utt()
-                    .get_unit_type_by_name(&p1.to_string())
-                    .and_then(|unit_type| gs.utt().index_of_name(&unit_type.name))?;
+            Parameter::SymbolConstant(type_name2) => {
+                let unit_type2_id = if fixes.can_produce_parameters {
+                    gs.utt().index_of_name(type_name2.get())?
+                } else {
+                    // Java bug: it looks up `p1` (a variable) rather than `p2`.
+                    gs.utt()
+                        .get_unit_type_by_name(&p1.to_string())
+                        .and_then(|unit_type| gs.utt().index_of_name(&unit_type.name))?
+                };
                 for (index, unit_type) in gs.utt().unit_types.iter().enumerate() {
                     if unit_type.produces.contains(&unit_type2_id) {
                         return Some(bind_variable_to_type(variable1, index, gs));
@@ -615,8 +693,10 @@ fn can_produce_first_match(term: &Term, gs: &GameState) -> Option<Vec<Binding>> 
     }
 }
 
-/// Java's `can-produce.allMatches`, including its two argument-lookup bugs.
-fn can_produce_all_matches(term: &Term, gs: &GameState) -> Vec<Vec<Binding>> {
+/// Java's `can-produce.allMatches`. With
+/// [`AHTNFixes::can_produce_parameters`] the second parameter is resolved
+/// correctly; otherwise the faithful Java lookup (`p1` again) is preserved.
+fn can_produce_all_matches(term: &Term, gs: &GameState, fixes: AHTNFixes) -> Vec<Vec<Binding>> {
     let mut all = Vec::new();
     let Some(p1) = term.parameters.first() else {
         return all;
@@ -631,9 +711,14 @@ fn can_produce_all_matches(term: &Term, gs: &GameState) -> Vec<Vec<Binding>> {
         };
         let unit_type1 = &gs.utt().unit_types[unit_type1_id];
         match p2 {
-            Parameter::SymbolConstant(_) => {
-                // Same Java bug as firstMatch: uses p1 for both lookups.
-                if let Some(unit_type2_id) = gs.utt().index_of_name(type_name1.get()) {
+            Parameter::SymbolConstant(type_name2) => {
+                let unit_type2_id = if fixes.can_produce_parameters {
+                    gs.utt().index_of_name(type_name2.get())
+                } else {
+                    // Same Java bug as firstMatch: uses p1 for both lookups.
+                    gs.utt().index_of_name(type_name1.get())
+                };
+                if let Some(unit_type2_id) = unit_type2_id {
                     if unit_type1.produces.contains(&unit_type2_id) {
                         all.push(Vec::new());
                     }
@@ -648,12 +733,15 @@ fn can_produce_all_matches(term: &Term, gs: &GameState) -> Vec<Vec<Binding>> {
         }
     } else if let Parameter::Variable(variable1) = p1 {
         match p2 {
-            Parameter::SymbolConstant(_) => {
-                // Same Java bug: looks up p1, not p2.
-                let unit_type2_id = gs
-                    .utt()
-                    .get_unit_type_by_name(&p1.to_string())
-                    .and_then(|unit_type| gs.utt().index_of_name(&unit_type.name));
+            Parameter::SymbolConstant(type_name2) => {
+                let unit_type2_id = if fixes.can_produce_parameters {
+                    gs.utt().index_of_name(type_name2.get())
+                } else {
+                    // Same Java bug: looks up p1, not p2.
+                    gs.utt()
+                        .get_unit_type_by_name(&p1.to_string())
+                        .and_then(|unit_type| gs.utt().index_of_name(&unit_type.name))
+                };
                 if let Some(unit_type2_id) = unit_type2_id {
                     for (index, unit_type) in gs.utt().unit_types.iter().enumerate() {
                         if unit_type.produces.contains(&unit_type2_id) {
@@ -708,7 +796,16 @@ pub struct PredefinedOperators;
 impl PredefinedOperators {
     /// Java `PredefinedOperators.execute(MethodDecomposition, GameState)`.
     pub fn execute(state: &MdRef, gs: &mut GameState) -> crate::Result<bool> {
-        Self::execute_with_player_action(state, gs, None)
+        Self::execute_with_fixes(state, gs, current_fixes())
+    }
+
+    /// `execute` with an explicit correction set.
+    pub fn execute_with_fixes(
+        state: &MdRef,
+        gs: &mut GameState,
+        fixes: AHTNFixes,
+    ) -> crate::Result<bool> {
+        Self::execute_with_player_action_and_fixes(state, gs, None, fixes)
     }
 
     /// Java `PredefinedOperators.execute(MethodDecomposition, GameState,
@@ -716,7 +813,17 @@ impl PredefinedOperators {
     pub fn execute_with_player_action(
         state: &MdRef,
         gs: &mut GameState,
+        pa: Option<&mut PlayerAction>,
+    ) -> crate::Result<bool> {
+        Self::execute_with_player_action_and_fixes(state, gs, pa, current_fixes())
+    }
+
+    /// `execute_with_player_action` with an explicit correction set.
+    pub fn execute_with_player_action_and_fixes(
+        state: &MdRef,
+        gs: &mut GameState,
         mut pa: Option<&mut PlayerAction>,
+        fixes: AHTNFixes,
     ) -> crate::Result<bool> {
         // Hold one mutable borrow of the node for the whole call. `term`
         // borrows only `updated_term`/`term`, so the state fields this function
@@ -733,6 +840,17 @@ impl PredefinedOperators {
         match term.functor.get() {
             "!wait" => {
                 let time = int_parameter(term, 0)?;
+                if fixes.wait_operator_cycle && state.updated_term_cycle < 0 {
+                    // Java leaves `updatedTermCycle == -1` for operator-only
+                    // decompositions created by `convertToOperatorList`, so the
+                    // subtraction below treats a fresh operator as having
+                    // waited since cycle -1. Start the clock when execution
+                    // actually begins, including restored execution states
+                    // whose cycle was never recorded.
+                    state.updated_term_cycle = gs.get_time();
+                    state.operator_executing_state = 1;
+                    return Ok(false);
+                }
                 if state.operator_executing_state == 1 {
                     Ok(gs.get_time() - state.updated_term_cycle >= time)
                 } else {

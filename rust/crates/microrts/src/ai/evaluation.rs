@@ -18,6 +18,10 @@
 //! libm. The Java-golden tests cover the reachable `Lanchester` inputs used by
 //! the port (including the 128-wide weight column) and match bit-for-bit; a
 //! platform with a differently-rounded `pow` is the only residual risk.
+//!
+//! The faithful types above are not changed. Corrected controllers use the
+//! opt-in [`SimpleSqrtEvaluationFunction3Fixed`], which performs the intended
+//! floating-point `hitPoints / maxHitPoints` division before `sqrt`.
 
 use crate::state::GameState;
 use crate::units::Unit;
@@ -258,6 +262,81 @@ impl EvaluationFunction for SimpleSqrtEvaluationFunction {
         } else {
             "SimpleSqrtEvaluationFunction"
         }
+    }
+}
+
+/// Corrected `SimpleSqrtEvaluationFunction3` for the `*Fixed` controllers.
+///
+/// Java writes `Math.sqrt(u.getHitPoints() / u.getMaxHitPoints())`. Both
+/// operands are `int`, so every damaged unit contributes `sqrt(0) == 0` and
+/// only undamaged units contribute a bonus. The class documentation describes
+/// the HP term as a proportion, so the corrected variant divides in `f64`:
+/// `sqrt(hp as f64 / maxHp as f64)`.
+///
+/// The faithful [`SimpleSqrtEvaluationFunction::number3`] remains unchanged and
+/// keeps the integer division. Everything else (weights, resource terms,
+/// per-unit `f32` rounding, normalized `2*s1/(s1+s2)-1` output and
+/// `upperBound == 1`) matches the faithful implementation. This evaluator
+/// intentionally diverges from Java and must not be used in exact-equivalence
+/// fixtures.
+#[derive(Clone, Copy, Debug)]
+pub struct SimpleSqrtEvaluationFunction3Fixed {
+    pub resource: f32,
+    pub resource_in_worker: f32,
+    pub unit_bonus_multiplier: f32,
+}
+
+impl Default for SimpleSqrtEvaluationFunction3Fixed {
+    fn default() -> Self {
+        Self {
+            resource: 20.0,
+            resource_in_worker: 10.0,
+            unit_bonus_multiplier: 40.0,
+        }
+    }
+}
+
+impl SimpleSqrtEvaluationFunction3Fixed {
+    pub fn base_score(&self, player: i32, gs: &GameState) -> f32 {
+        let mut score = resources(gs, player) * self.resource;
+        let mut any_unit = false;
+        for unit in &gs.pgs().units {
+            if unit.player != player {
+                continue;
+            }
+            any_unit = true;
+            score += unit.resources as f32 * self.resource_in_worker;
+            let (cost, max_hp) = unit_cost_max_hp(gs, unit);
+            let ratio = unit.hitpoints as f64 / max_hp as f64;
+            // Java computes `UNIT_BONUS_MULTIPLIER * cost` in `float`, then
+            // multiplies by the `double` square root and folds it back into
+            // `float` through the compound assignment.
+            let hp_bonus = ((self.unit_bonus_multiplier * cost as f32) as f64) * ratio.sqrt();
+            score = (score as f64 + hp_bonus) as f32;
+        }
+        if !any_unit {
+            return 0.0;
+        }
+        score
+    }
+}
+
+impl EvaluationFunction for SimpleSqrtEvaluationFunction3Fixed {
+    fn evaluate(&self, maxplayer: i32, minplayer: i32, gs: &GameState) -> f32 {
+        let s1 = self.base_score(maxplayer, gs);
+        let s2 = self.base_score(minplayer, gs);
+        if s1 + s2 == 0.0 {
+            return 0.5;
+        }
+        2.0 * s1 / (s1 + s2) - 1.0
+    }
+
+    fn upper_bound(&self, _gs: &GameState) -> f32 {
+        1.0
+    }
+
+    fn name(&self) -> &'static str {
+        "SimpleSqrtEvaluationFunction3Fixed"
     }
 }
 
