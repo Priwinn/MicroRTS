@@ -93,17 +93,17 @@ python python/examples/ppo.py --backend fast
 ```
 
 `--reference-dynamics` applies to all three. Short 32-env comparison
-(64-step rollout, 10 updates; relative numbers, not a long benchmark):
+(64-step rollout, 10 updates; median of 3 runs, relative numbers only):
 
-| Backend | Steps/s |
-| --- | ---: |
-| native | 5,180 |
-| drop-in | 3,899 |
-| behavior | 4,176 |
-| fast | 5,053 |
+| Backend | Steps/s | Range |
+| --- | ---: | ---: |
+| native | 9,521 | 9,457-9,548 |
+| drop-in | 7,235 | 7,227-7,427 |
+| behavior | 8,484 | 8,293-8,512 |
+| fast | 9,399 | 9,179-9,475 |
 
 The drop-in/behavior wrappers pay for the old int32/stacked API; the fast
-wrapper keeps the preallocated uint8 path.
+wrapper keeps the preallocated uint8 path and is within ~1% of native.
 
 The native module is built from `rust/crates/microrts-py` by maturin. See
 `docs/ai/gym/GYM_RTS.md` for the full observation/action/reward contract.
