@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use crate::action::PlayerActionGenerator;
 use crate::ai::mcts::naivemcts::node::UnitActionTableEntry;
-use crate::ai::mcts::{advance_to_playable, base_resource_usage, MCTSNode};
+use crate::ai::mcts::{advance_to_playable, is_game_over, MCTSNode};
 use crate::error::Result;
 use crate::rng::JavaRandom;
 use crate::state::GameState;
@@ -23,6 +23,12 @@ pub struct MLPSNode {
     pub evaluation_bound: f64,
     pub max_nactions: i32,
     pub multipliers: Vec<i64>,
+    /// `(unit action table entry, action)` indices in the parent for the joint
+    /// action that produced this node. Equivalent to Java's
+    /// `children.indexOf`/`actions.indexOf` searches during propagation.
+    pub parent_action_links: Vec<(u32, u32)>,
+    /// `GameState.getResourceUsage()` for this node's immutable state.
+    pub base_resource_usage: crate::action::ResourceUsage,
 }
 
 impl MLPSNode {
@@ -45,8 +51,9 @@ impl MLPSNode {
         let mut ucb_exploitation_scores = Vec::new();
         let mut multipliers = Vec::new();
         let mut max_nactions = 0i32;
+        let mut base_resource_usage = crate::action::ResourceUsage::default();
 
-        if base.gs.winner() != -1 || base.gs.gameover() {
+        if is_game_over(&base.gs) {
             base.node_type = -1;
         } else {
             let player = if base.gs.can_execute_any_action(maxplayer) {
@@ -60,6 +67,7 @@ impl MLPSNode {
                 Some((acting_player, node_type)) => {
                     base.node_type = node_type;
                     let generator = PlayerActionGenerator::new(&base.gs, acting_player, 10)?;
+                    base_resource_usage = generator.base_ru.clone();
                     let choices = generator.choices.clone();
                     move_generator = Some(generator);
                     base.actions = Some(Vec::new());
@@ -101,6 +109,8 @@ impl MLPSNode {
             evaluation_bound,
             max_nactions,
             multipliers,
+            parent_action_links: Vec::new(),
+            base_resource_usage,
         })
     }
 
@@ -129,40 +139,37 @@ fn select_best_code(
     max_exploration_score: f64,
     allowed: Option<&[usize]>,
 ) -> Option<usize> {
-    let mut code: Option<usize> = None;
+    let score = |j: usize| exploitation[j] + c * exploration[j].max(max_exploration_score);
     match allowed {
         Some(allowed) => {
-            for j in allowed {
-                match code {
-                    None => code = Some(*j),
-                    Some(current) => {
-                        let s1 = exploitation[*j] + c * exploration[*j].max(max_exploration_score);
-                        let s2 = exploitation[current]
-                            + c * exploration[current].max(max_exploration_score);
-                        if s1 > s2 {
-                            code = Some(*j);
-                        }
-                    }
+            let (&first, rest) = allowed.split_first()?;
+            let mut code = first;
+            let mut best_score = score(first);
+            for &j in rest {
+                let s = score(j);
+                if s > best_score {
+                    code = j;
+                    best_score = s;
                 }
             }
+            Some(code)
         }
         None => {
-            for j in 0..exploitation.len() {
-                match code {
-                    None => code = Some(j),
-                    Some(current) => {
-                        let s1 = exploitation[j] + c * exploration[j].max(max_exploration_score);
-                        let s2 = exploitation[current]
-                            + c * exploration[current].max(max_exploration_score);
-                        if s1 > s2 {
-                            code = Some(j);
-                        }
-                    }
+            if exploitation.is_empty() {
+                return None;
+            }
+            let mut code = 0usize;
+            let mut best_score = score(0);
+            for j in 1..exploitation.len() {
+                let s = score(j);
+                if s > best_score {
+                    code = j;
+                    best_score = s;
                 }
             }
+            Some(code)
         }
     }
-    code
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -188,39 +195,56 @@ pub fn select_leaf(
         let node = &mut nodes[node_index];
         let table_len = node.unit_action_table.as_ref().expect("table").len();
         let max_nactions = node.max_nactions;
-        let visit_count = node.base.visit_count;
-        for entry_index in 0..table_len {
-            let nactions = node.unit_action_table.as_ref().expect("table")[entry_index].nactions;
+        // Java computes `Math.log(node.visit_count)` for every action; it is the
+        // same value within this node visit, so hoist it (bit-identical).
+        let ln_visit_count = (node.base.visit_count as f64).ln();
+        let m = max_nactions as f64;
+        let table = node.unit_action_table.as_ref().expect("table");
+        let exploitation_scores = &mut node.ucb_exploitation_scores;
+        let exploration_scores = &mut node.ucb_exploration_scores;
+        for (entry_index, entry) in table.iter().enumerate() {
+            let nactions = entry.nactions;
             for action_index in 0..nactions {
-                let exploitation = node.action_exploitation_value(
-                    &node.unit_action_table.as_ref().expect("table")[entry_index],
-                    action_index,
-                );
-                let exploration = node.exploration_value(
-                    max_nactions,
-                    visit_count,
-                    node.unit_action_table.as_ref().expect("table")[entry_index].visit_count
-                        [action_index],
-                );
-                node.ucb_exploitation_scores[entry_index][action_index] = exploitation;
-                node.ucb_exploration_scores[entry_index][action_index] = exploration;
+                let n_ij = entry.visit_count[action_index];
+                let exploitation = if n_ij == 0 {
+                    0.0
+                } else {
+                    entry.accum_evaluation[action_index] / n_ij as f64
+                };
+                let exploration = if n_ij == 0 {
+                    f64::MAX
+                } else {
+                    m * ((m + 1.0) * ln_visit_count / n_ij as f64).sqrt()
+                };
+                exploitation_scores[entry_index][action_index] = exploitation;
+                exploration_scores[entry_index][action_index] = exploration;
             }
             not_sampled_yet_ids.push(entry_index);
         }
     }
 
-    let base_ru = base_resource_usage(&nodes[node_index].base.gs);
-    let mut best_pa: Option<PlayerAction> = None;
+    let base_ru = nodes[node_index].base_resource_usage.clone();
+    let mut best_pa = PlayerAction::new();
+    let mut have_best = false;
     let mut best_action_code: i64 = -1;
     let mut best_accum_ucb_score = 0.0f64;
+    let mut best_links: Vec<(u32, u32)> = Vec::new();
+    let mut not_sampled_yet_ids2: Vec<usize> = Vec::with_capacity(not_sampled_yet_ids.len());
+    let mut fallback_actions: Vec<usize> = Vec::new();
+    let mut sample_links: Vec<(u32, u32)> = Vec::with_capacity(not_sampled_yet_ids.len());
+    // Reused across the ten samples; the winning sample is swapped out, so no
+    // sample is ever allocated twice.
+    let mut pa2 = PlayerAction::new();
 
     for _repeat in 0..10 {
-        let mut pa2 = PlayerAction::new();
         let mut action_code = 0i64;
         let mut accum_ucb_score = 0.0f64;
         let mut max_exploration_score = 0.0f64;
+        pa2.actions.clear();
         pa2.set_resource_usage(base_ru.clone());
-        let mut not_sampled_yet_ids2 = not_sampled_yet_ids.clone();
+        not_sampled_yet_ids2.clear();
+        not_sampled_yet_ids2.extend_from_slice(&not_sampled_yet_ids);
+        sample_links.clear();
 
         while !not_sampled_yet_ids2.is_empty() {
             let remove_index = rng.next_int(not_sampled_yet_ids2.len() as i32) as usize;
@@ -244,9 +268,9 @@ pub fn select_leaf(
                 accepted = pa2.resource_usage().consistent_with(&r2, pgs);
 
                 if !accepted {
-                    let mut actions: Vec<usize> = (0..entry_actions_len)
-                        .filter(|value| *value != code)
-                        .collect();
+                    fallback_actions.clear();
+                    fallback_actions
+                        .extend((0..entry_actions_len).filter(|value| *value != code));
                     loop {
                         let exploitation = &nodes[node_index].ucb_exploitation_scores[i];
                         let exploration = &nodes[node_index].ucb_exploration_scores[i];
@@ -255,13 +279,15 @@ pub fn select_leaf(
                             exploration,
                             c,
                             max_exploration_score,
-                            Some(&actions),
+                            Some(&fallback_actions),
                         ) else {
                             break;
                         };
                         code = next_code;
-                        if let Some(position) = actions.iter().position(|value| *value == code) {
-                            actions.remove(position);
+                        if let Some(position) =
+                            fallback_actions.iter().position(|value| *value == code)
+                        {
+                            fallback_actions.remove(position);
                         }
                         let entry =
                             &nodes[node_index].unit_action_table.as_ref().expect("table")[i];
@@ -271,7 +297,7 @@ pub fn select_leaf(
                             accepted = true;
                             break;
                         }
-                        if actions.is_empty() {
+                        if fallback_actions.is_empty() {
                             break;
                         }
                     }
@@ -289,16 +315,22 @@ pub fn select_leaf(
                 max_exploration_score = exploration[code].max(max_exploration_score);
                 pa2.r.merge(&r2);
                 pa2.add_unit_action(entry.u.clone(), ua);
+                sample_links.push((i as u32, code as u32));
                 action_code = action_code
                     .wrapping_add((code as i64).wrapping_mul(nodes[node_index].multipliers[i]));
             }
         }
 
         accum_ucb_score += max_exploration_score;
-        if best_pa.is_none() || accum_ucb_score > best_accum_ucb_score {
-            best_pa = Some(pa2);
+        if !have_best || accum_ucb_score > best_accum_ucb_score {
+            // Keep the winning sample without an extra allocation: the next
+            // repeat clears and rebuilds `pa2` from scratch anyway.
+            std::mem::swap(&mut best_pa, &mut pa2);
+            have_best = true;
             best_accum_ucb_score = accum_ucb_score;
             best_action_code = action_code;
+            best_links.clear();
+            best_links.extend_from_slice(&sample_links);
         }
     }
 
@@ -321,9 +353,9 @@ pub fn select_leaf(
 
     let depth = nodes[node_index].base.depth + 1;
     let bound = nodes[node_index].evaluation_bound;
-    let mut action = best_pa.unwrap_or_default();
+    let mut action = best_pa;
     let gs2 = nodes[node_index].base.gs.clone_issue(&mut action);
-    let child = MLPSNode::new(
+    let mut child = MLPSNode::new(
         maxplayer,
         minplayer,
         gs2,
@@ -332,6 +364,7 @@ pub fn select_leaf(
         bound,
         creation_id,
     )?;
+    child.parent_action_links = best_links;
     let child_index = nodes.len();
     nodes.push(child);
     nodes[node_index]
@@ -352,6 +385,52 @@ pub fn select_leaf(
     Ok(child_index)
 }
 
+/// Fallback for nodes created without recorded action links: reproduces Java's
+/// `children.indexOf`/`actions.indexOf` lookup.
+fn update_from_parent_action(
+    nodes: &mut [MLPSNode],
+    index: usize,
+    child_index: usize,
+    evaluation: f64,
+) {
+    let node = &mut nodes[index];
+    let Some(children) = node.base.children.as_ref() else {
+        return;
+    };
+    let Some(position) = children.iter().position(|value| *value == child_index) else {
+        return;
+    };
+    let Some(pa) = node
+        .base
+        .actions
+        .as_ref()
+        .and_then(|actions| actions.get(position))
+    else {
+        return;
+    };
+    let Some(table) = node.unit_action_table.as_mut() else {
+        return;
+    };
+    for (unit, action) in &pa.actions {
+        let entry_index = table.iter().position(|entry| entry.u == *unit);
+        let Some(entry_index) = entry_index else {
+            eprintln!("Could not find Action Table Entry!");
+            continue;
+        };
+        let action_index = table[entry_index]
+            .actions
+            .iter()
+            .position(|candidate| candidate.java_eq(action));
+        let Some(action_index) = action_index else {
+            eprintln!("Looking for action: {action}");
+            continue;
+        };
+        let entry = &mut table[entry_index];
+        entry.accum_evaluation[action_index] += evaluation;
+        entry.visit_count[action_index] += 1;
+    }
+}
+
 /// Java's `propagateEvaluation(float, MLPSNode)`.
 pub fn propagate_evaluation(nodes: &mut [MLPSNode], leaf_index: usize, evaluation: f32) {
     let evaluation = evaluation as f64;
@@ -362,54 +441,20 @@ pub fn propagate_evaluation(nodes: &mut [MLPSNode], leaf_index: usize, evaluatio
         nodes[index].base.visit_count += 1;
 
         if let Some(child_index) = child {
-            let Some(children) = nodes[index].base.children.as_ref() else {
-                child = Some(index);
-                current = nodes[index].base.parent;
-                continue;
-            };
-            let Some(position) = children.iter().position(|value| *value == child_index) else {
-                child = Some(index);
-                current = nodes[index].base.parent;
-                continue;
-            };
-            let pa = nodes[index]
-                .base
-                .actions
-                .as_ref()
-                .and_then(|actions| actions.get(position))
-                .cloned();
-            if let Some(pa) = pa {
-                for (unit, action) in &pa.actions {
-                    let Some(entry_index) = nodes[index]
-                        .unit_action_table
-                        .as_ref()
-                        .and_then(|table| table.iter().position(|entry| entry.u == *unit))
-                    else {
-                        eprintln!("Could not find Action Table Entry!");
-                        continue;
-                    };
-                    let action_index = nodes[index]
-                        .unit_action_table
-                        .as_ref()
-                        .expect("entry exists")
-                        .get(entry_index)
-                        .and_then(|entry| {
-                            entry
-                                .actions
-                                .iter()
-                                .position(|candidate| candidate.java_eq(action))
-                        });
-                    let Some(action_index) = action_index else {
-                        eprintln!("Looking for action: {action}");
-                        continue;
-                    };
-                    let entry = &mut nodes[index]
-                        .unit_action_table
-                        .as_mut()
-                        .expect("entry exists")[entry_index];
-                    entry.accum_evaluation[action_index] += evaluation;
-                    entry.visit_count[action_index] += 1;
+            if index < child_index {
+                let (parents, rest) = nodes.split_at_mut(child_index);
+                let links = rest[0].parent_action_links.as_slice();
+                if links.is_empty() {
+                    update_from_parent_action(parents, index, child_index, evaluation);
+                } else if let Some(table) = parents[index].unit_action_table.as_mut() {
+                    for &(entry_index, action_index) in links {
+                        let entry = &mut table[entry_index as usize];
+                        entry.accum_evaluation[action_index as usize] += evaluation;
+                        entry.visit_count[action_index as usize] += 1;
+                    }
                 }
+            } else {
+                update_from_parent_action(nodes, index, child_index, evaluation);
             }
         }
 

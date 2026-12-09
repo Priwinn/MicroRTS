@@ -9,7 +9,8 @@ use crate::ai::core::{
 };
 use crate::ai::evaluation::EvaluationFunction;
 use crate::ai::mcts::{
-    advance_to_playable, default_evaluation, discount, simulate_lookahead, MCTSNode,
+    advance_to_playable, default_evaluation, discount, is_game_over, simulate_lookahead,
+    tree_capacity, MCTSNode,
 };
 use crate::ai::{RandomBiasedAI, AI};
 use crate::error::Result;
@@ -41,7 +42,7 @@ impl UCTNode {
         advance_to_playable(&mut base.gs);
         let mut move_generator = None;
 
-        if base.gs.winner() != -1 || base.gs.gameover() {
+        if is_game_over(&base.gs) {
             base.node_type = -1;
         } else if base.gs.can_execute_any_action(maxplayer) {
             base.node_type = 0;
@@ -83,6 +84,29 @@ impl UCTNode {
         }
         Self::C as f64 * exploitation + exploration
     }
+}
+
+/// `UCTNode.childValue` with the parent-derived values hoisted out of the child
+/// loop. The arithmetic is evaluated in exactly the same order as
+/// [`UCTNode::child_value`], so scores are bit-identical.
+#[inline]
+fn uct_child_score(
+    child_accum_evaluation: f64,
+    child_visit_count: i32,
+    parent_type: i32,
+    evaluation_bound: f64,
+    two_evaluation_bound: f64,
+    c: f64,
+    ln_parent_visits: f64,
+) -> f64 {
+    let mut exploitation = child_accum_evaluation / child_visit_count as f64;
+    let exploration = (ln_parent_visits / child_visit_count as f64).sqrt();
+    if parent_type == 0 {
+        exploitation = (evaluation_bound + exploitation) / two_evaluation_bound;
+    } else {
+        exploitation = (evaluation_bound - exploitation) / two_evaluation_bound;
+    }
+    c * exploitation + exploration
 }
 
 fn uct_select_leaf(
@@ -132,22 +156,45 @@ fn uct_select_leaf(
 
     let parent_type = nodes[node_index].base.node_type;
     let parent_visits = nodes[node_index].base.visit_count;
-    let mut best_score = 0.0f64;
+    let evaluation_bound = nodes[node_index].evaluation_bound as f64;
+    let two_evaluation_bound = 2.0 * evaluation_bound;
+    let c = UCTNode::C as f64;
+    let ln_parent_visits = (parent_visits as f64).ln();
     let mut best = None;
-    let children = nodes[node_index]
-        .base
-        .children
-        .as_ref()
-        .expect("non-terminal node has children")
-        .clone();
-    for child_index in children {
-        let tmp = {
-            let parent = &nodes[node_index];
-            parent.child_value(&nodes[child_index], parent_visits, parent_type)
-        };
-        if best.is_none() || tmp > best_score {
-            best = Some(child_index);
-            best_score = tmp;
+    let mut best_score = 0.0f64;
+    {
+        // Borrow the child list directly instead of cloning it every visit.
+        let children = nodes[node_index]
+            .base
+            .children
+            .as_ref()
+            .expect("non-terminal node has children");
+        if let Some((&first, rest)) = children.split_first() {
+            best = Some(first);
+            best_score = uct_child_score(
+                nodes[first].base.accum_evaluation,
+                nodes[first].base.visit_count,
+                parent_type,
+                evaluation_bound,
+                two_evaluation_bound,
+                c,
+                ln_parent_visits,
+            );
+            for &child_index in rest {
+                let tmp = uct_child_score(
+                    nodes[child_index].base.accum_evaluation,
+                    nodes[child_index].base.visit_count,
+                    parent_type,
+                    evaluation_bound,
+                    two_evaluation_bound,
+                    c,
+                    ln_parent_visits,
+                );
+                if tmp > best_score {
+                    best = Some(child_index);
+                    best_score = tmp;
+                }
+            }
         }
     }
 
@@ -244,14 +291,17 @@ impl UCT {
     pub fn start_new_computation(&mut self, player: i32, gs: GameState) -> Result<()> {
         let evaluation_bound = self.evaluation.upper_bound(&gs);
         self.player_for_this_computation = player;
-        self.tree = Some(vec![UCTNode::new(
+        let root = UCTNode::new(
             player,
             1 - player,
             gs.clone(),
             None,
             0,
             evaluation_bound,
-        )?]);
+        )?;
+        let mut tree = Vec::with_capacity(tree_capacity(self.iterations));
+        tree.push(root);
+        self.tree = Some(tree);
         self.gs_to_start_from = Some(gs);
         self.total_runs_this_move = 0;
         Ok(())

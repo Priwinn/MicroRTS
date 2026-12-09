@@ -121,6 +121,36 @@ impl BigUint {
         }
         Self { limbs: out }.normalize()
     }
+
+    /// In-place exact equivalent of `self = self.add(&multiplier.mul_small(factor))`.
+    /// Avoids two temporary limb vectors in the MCTS joint-action sampling loop.
+    pub fn add_product_assign(&mut self, multiplier: &Self, factor: u32) {
+        if factor == 0 || multiplier.is_zero() {
+            return;
+        }
+        let len = self.limbs.len().max(multiplier.limbs.len());
+        let mut carry = 0u64;
+        let mut i = 0;
+        while i < len || carry != 0 {
+            let a = self.limbs.get(i).copied().unwrap_or(0) as u64;
+            let b = multiplier
+                .limbs
+                .get(i)
+                .map(|limb| *limb as u64 * factor as u64)
+                .unwrap_or(0);
+            let sum = a + b + carry;
+            if i < self.limbs.len() {
+                self.limbs[i] = sum as u32;
+            } else {
+                self.limbs.push(sum as u32);
+            }
+            carry = sum >> 32;
+            i += 1;
+        }
+        while self.limbs.last() == Some(&0) {
+            self.limbs.pop();
+        }
+    }
 }
 
 impl std::fmt::Display for BigUint {

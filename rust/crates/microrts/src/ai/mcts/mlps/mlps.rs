@@ -8,7 +8,7 @@ use crate::ai::core::{
 };
 use crate::ai::evaluation::EvaluationFunction;
 use crate::ai::mcts::mlps::node::{propagate_evaluation, select_leaf, MLPSNode};
-use crate::ai::mcts::{default_evaluation, discount, simulate_lookahead};
+use crate::ai::mcts::{default_evaluation, discount, simulate_lookahead, tree_capacity};
 use crate::ai::{RandomBiasedAI, AI};
 use crate::error::Result;
 use crate::rng::JavaRandom;
@@ -119,7 +119,11 @@ impl MLPSMCTS {
         if let Some(generator) = &root.move_generator {
             self.max_actions_so_far = generator.get_size().max(self.max_actions_so_far);
         }
-        self.tree = Some(vec![root]);
+        self.tree = {
+            let mut tree = Vec::with_capacity(tree_capacity(self.iterations));
+            tree.push(root);
+            Some(tree)
+        };
         self.gs_to_start_from = Some(gs);
         Ok(())
     }

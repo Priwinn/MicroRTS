@@ -11,7 +11,7 @@ use crate::ai::evaluation::EvaluationFunction;
 use crate::ai::mcts::naivemcts::node::{
     propagate_evaluation, select_leaf, LeafSelection, NaiveMCTSNode,
 };
-use crate::ai::mcts::{default_evaluation, discount, simulate_lookahead};
+use crate::ai::mcts::{default_evaluation, discount, simulate_lookahead, tree_capacity};
 use crate::ai::stochastic::UnitActionProbabilityDistribution;
 use crate::ai::{RandomBiasedAI, AI};
 use crate::error::Result;
@@ -205,7 +205,11 @@ impl NaiveMCTS {
             }
             None => self.max_actions_so_far = 0,
         }
-        self.tree = Some(vec![root]);
+        self.tree = {
+            let mut tree = Vec::with_capacity(tree_capacity(self.iterations));
+            tree.push(root);
+            Some(tree)
+        };
         self.gs_to_start_from = Some(gs);
         self.current_iteration = 1;
 

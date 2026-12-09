@@ -83,17 +83,62 @@ pub(crate) fn base_resource_usage(gs: &GameState) -> ResourceUsage {
     ru
 }
 
+/// Equivalent to `PhysicalGameState::gameover` without its per-call `Vec`
+/// allocation. `gameover()` is true iff zero or exactly one player has units;
+/// Java's MCTS node constructors additionally test `winner() != -1`, which
+/// implies `gameover()`, so the combined test is exactly this function.
+#[inline]
+pub(crate) fn is_game_over(gs: &GameState) -> bool {
+    let player_count = gs.pgs().players.len();
+    if player_count <= 128 {
+        let mut mask: u128 = 0;
+        for unit in gs.get_units() {
+            if unit.player >= 0 && (unit.player as usize) < player_count {
+                mask |= 1u128 << (unit.player as u32);
+            }
+        }
+        return mask.count_ones() <= 1;
+    }
+    gs.gameover()
+}
+
+/// Whether every unit that can act already has an action assignment.
+///
+/// Action assignments are unique per slot (`put_assignment` replaces) and the
+/// state mutators drop assignments for units that no longer exist, so in every
+/// state reached through `issue`/`cycle` this count comparison is exactly
+/// `GameState::is_complete()` but linear instead of quadratic.
+#[inline]
+pub(crate) fn all_actionable_units_assigned(gs: &GameState) -> bool {
+    let actionable = gs
+        .get_units()
+        .iter()
+        .filter(|unit| unit.player != -1)
+        .count();
+    gs.unit_actions.len() == actionable
+}
+
 /// Advances the state exactly like the Java MCTS constructors do.
 pub(crate) fn advance_to_playable(gs: &mut GameState) {
-    while gs.winner() == -1
-        && !gs.gameover()
-        && !gs.can_execute_any_action(0)
-        && !gs.can_execute_any_action(1)
-    {
+    while !is_game_over(gs) {
+        // When every actionable unit is assigned, neither player can act and
+        // the two (potentially full) `can_execute_any_action` scans are known
+        // to be false; skip them.
+        if !all_actionable_units_assigned(gs)
+            && (gs.can_execute_any_action(0) || gs.can_execute_any_action(1))
+        {
+            break;
+        }
         if gs.cycle().is_err() {
             break;
         }
     }
+}
+
+/// `GameState::is_complete()` with the linear fast path above.
+#[inline]
+fn is_complete_fast(gs: &GameState) -> bool {
+    all_actionable_units_assigned(gs) || gs.is_complete()
 }
 
 /// Java's `MCTS.simulate`: issue random-biased actions for both players until
@@ -101,7 +146,7 @@ pub(crate) fn advance_to_playable(gs: &mut GameState) {
 pub(crate) fn simulate(gs: &mut GameState, time: i32, playout_policy: &mut dyn AI) {
     let mut gameover = false;
     loop {
-        if gs.is_complete() {
+        if is_complete_fast(gs) {
             gameover = gs.cycle().unwrap_or(true);
         } else {
             for player in [0, 1] {
@@ -180,6 +225,21 @@ pub(crate) fn default_evaluation() -> Arc<dyn EvaluationFunction> {
     Arc::new(SimpleSqrtEvaluationFunction::number3())
 }
 
+/// Initial arena size for a fresh search.
+///
+/// Every iteration allocates at most one node and nodes are large (each owns a
+/// `GameState`), so growing the arena copies whole node structs. Time-budgeted
+/// searches commonly complete 1-3k runs in 50 ms; 2048 slots avoid the growth
+/// copies without a meaningful memory cost. Fixed-budget searches reserve the
+/// exact bound.
+pub(crate) fn tree_capacity(iterations: i32) -> usize {
+    if iterations > 0 {
+        (iterations as usize).saturating_add(1).min(4096)
+    } else {
+        2048
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -194,5 +254,20 @@ mod tests {
         assert!(BigUint::zero().add(&BigUint::zero()).is_zero());
         let huge = BigUint::from_u64(u64::MAX).mul_small(7);
         assert_eq!(huge.to_string(), "129127208515966861305");
+
+        // In-place multiply-add must match `add(&mul_small(..))` exactly.
+        for (base, multiplier, factor) in [
+            (0u64, 0u64, 0u32),
+            (0, 1, 1),
+            (123456789, u32::MAX as u64 + 17, 9999),
+            (u64::MAX, u64::MAX, u32::MAX),
+            (u64::MAX / 3, 97, 1),
+        ] {
+            let mut actual = BigUint::from_u64(base);
+            let multiplier = BigUint::from_u64(multiplier);
+            actual.add_product_assign(&multiplier, factor);
+            let expected = BigUint::from_u64(base).add(&multiplier.mul_small(factor));
+            assert_eq!(actual, expected);
+        }
     }
 }

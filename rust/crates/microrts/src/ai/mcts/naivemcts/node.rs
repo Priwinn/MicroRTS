@@ -3,8 +3,8 @@
 
 use std::collections::HashMap;
 
-use crate::action::{PlayerActionGenerator, UnitAction};
-use crate::ai::mcts::{base_resource_usage, weighted, weighted_outputs, BigUint, MCTSNode};
+use crate::action::{PlayerActionGenerator, ResourceUsage, UnitAction};
+use crate::ai::mcts::{is_game_over, weighted, weighted_outputs, BigUint, MCTSNode};
 use crate::ai::stochastic::UnitActionProbabilityDistribution;
 use crate::error::{Error, Result};
 use crate::rng::JavaRandom;
@@ -124,6 +124,16 @@ pub struct NaiveMCTSNode {
     pub unit_action_table: Option<Vec<UnitActionTableEntry>>,
     pub evaluation_bound: f64,
     pub multipliers: Vec<BigUint>,
+    /// For each unit action in the joint action that produced this node, the
+    /// `(unit action table entry, action)` indices in the parent. Java looks
+    /// these up with `children.indexOf`/`actions.indexOf` during
+    /// backpropagation; recording them once at expansion is equivalent and
+    /// avoids the searches and the `PlayerAction` clone.
+    pub parent_action_links: Vec<(u32, u32)>,
+    /// `GameState.getResourceUsage()` for this node's (never mutated) state.
+    /// Java recomputes it before every local-MAB sample; the state is the same
+    /// then as at expansion time.
+    pub base_resource_usage: ResourceUsage,
 }
 
 impl NaiveMCTSNode {
@@ -197,8 +207,9 @@ impl NaiveMCTSNode {
         let mut move_generator = None;
         let mut unit_action_table = None;
         let mut multipliers = Vec::new();
+        let mut base_resource_usage = ResourceUsage::default();
 
-        if base.gs.winner() != -1 || base.gs.gameover() {
+        if is_game_over(&base.gs) {
             base.node_type = -1;
         } else {
             let player = if base.gs.can_execute_any_action(maxplayer) {
@@ -213,15 +224,19 @@ impl NaiveMCTSNode {
                 Some((acting_player, node_type)) => {
                     base.node_type = node_type;
                     let generator = PlayerActionGenerator::new(&base.gs, acting_player, 10)?;
+                    // `PlayerActionGenerator::new` already computed exactly the
+                    // `GameState.getResourceUsage()` Java recomputes on every
+                    // local-MAB sample; keep it for the node's immutable state.
+                    base_resource_usage = generator.base_ru.clone();
                     let choices = generator.choices.clone();
                     move_generator = Some(generator);
                     base.actions = Some(Vec::new());
                     base.children = Some(Vec::new());
 
-                    let mut multipliers_vec = vec![BigUint::one(); choices.len()];
+                    let mut multipliers_vec = Vec::with_capacity(choices.len());
                     let mut base_multiplier = BigUint::one();
                     let mut table = Vec::with_capacity(choices.len());
-                    for (index, (unit, actions)) in choices.into_iter().enumerate() {
+                    for (unit, actions) in choices.into_iter() {
                         let entry = match bias {
                             Some(model) => {
                                 let prior =
@@ -230,8 +245,13 @@ impl NaiveMCTSNode {
                             }
                             None => UnitActionTableEntry::new(unit, actions),
                         };
-                        multipliers_vec[index] = base_multiplier.clone();
-                        base_multiplier = base_multiplier.mul_small(entry.nactions as u32);
+                        // Store the current multiplier and advance it without a
+                        // redundant clone of the limb vector.
+                        let next_multiplier = base_multiplier.mul_small(entry.nactions as u32);
+                        multipliers_vec.push(std::mem::replace(
+                            &mut base_multiplier,
+                            next_multiplier,
+                        ));
                         table.push(entry);
                     }
                     unit_action_table = Some(table);
@@ -253,6 +273,8 @@ impl NaiveMCTSNode {
             unit_action_table,
             evaluation_bound,
             multipliers,
+            parent_action_links: Vec::new(),
+            base_resource_usage,
         })
     }
 
@@ -390,31 +412,28 @@ fn select_from_already_sampled_epsilon_greedy(
     epsilon_g: f32,
     rng: &mut JavaRandom,
 ) -> usize {
-    let children = nodes[node_index]
-        .base
-        .children
-        .as_ref()
-        .expect("children exist");
+    let node = &nodes[node_index];
+    let children = node.base.children.as_ref().expect("children exist");
     if rng.next_float() >= epsilon_g {
-        let mut best: Option<usize> = None;
-        for child_index in children {
-            let child = &nodes[*child_index];
-            let better = match best {
-                None => true,
-                Some(best_index) => {
-                    let best = &nodes[best_index];
-                    if nodes[node_index].base.node_type == 0 {
-                        child.base.average_evaluation() > best.base.average_evaluation()
-                    } else {
-                        child.base.average_evaluation() < best.base.average_evaluation()
-                    }
-                }
+        let node_type = node.base.node_type;
+        let (&first, rest) = children.split_first().expect("children are non-empty");
+        let mut best = first;
+        let mut best_evaluation =
+            nodes[best].base.accum_evaluation / nodes[best].base.visit_count as f64;
+        for &child_index in rest {
+            let evaluation = nodes[child_index].base.accum_evaluation
+                / nodes[child_index].base.visit_count as f64;
+            let better = if node_type == 0 {
+                evaluation > best_evaluation
+            } else {
+                evaluation < best_evaluation
             };
             if better {
-                best = Some(*child_index);
+                best = child_index;
+                best_evaluation = evaluation;
             }
         }
-        best.expect("children are non-empty")
+        best
     } else {
         let index = rng.next_int(children.len() as i32) as usize;
         children[index]
@@ -424,25 +443,60 @@ fn select_from_already_sampled_epsilon_greedy(
 fn select_from_already_sampled_ucb1(nodes: &[NaiveMCTSNode], node_index: usize, c: f32) -> usize {
     let node = &nodes[node_index];
     let children = node.base.children.as_ref().expect("children exist");
-    let mut best: Option<usize> = None;
-    let mut best_score = 0.0f64;
-    for child_index in children {
-        let child = &nodes[*child_index];
-        let mut exploitation = child.base.average_evaluation();
-        let exploration =
-            ((node.base.visit_count as f64).ln() / child.base.visit_count as f64).sqrt();
-        exploitation = if node.base.node_type == 0 {
-            (node.evaluation_bound + exploitation) / (2.0 * node.evaluation_bound)
-        } else {
-            (node.evaluation_bound - exploitation) / (2.0 * node.evaluation_bound)
-        };
-        let tmp = c as f64 * exploitation + exploration;
-        if best.is_none() || tmp > best_score {
-            best = Some(*child_index);
+    let node_type = node.base.node_type;
+    let evaluation_bound = node.evaluation_bound;
+    let two_evaluation_bound = 2.0 * evaluation_bound;
+    let c = c as f64;
+    let ln_parent_visits = (node.base.visit_count as f64).ln();
+    let (&first, rest) = children.split_first().expect("children are non-empty");
+    let mut best = first;
+    let mut best_score = naive_ucb1_child_score(
+        nodes[first].base.accum_evaluation,
+        nodes[first].base.visit_count,
+        node_type,
+        evaluation_bound,
+        two_evaluation_bound,
+        c,
+        ln_parent_visits,
+    );
+    for &child_index in rest {
+        let tmp = naive_ucb1_child_score(
+            nodes[child_index].base.accum_evaluation,
+            nodes[child_index].base.visit_count,
+            node_type,
+            evaluation_bound,
+            two_evaluation_bound,
+            c,
+            ln_parent_visits,
+        );
+        if tmp > best_score {
+            best = child_index;
             best_score = tmp;
         }
     }
-    best.expect("children are non-empty")
+    best
+}
+
+/// `NaiveMCTSNode.selectFromAlreadySampledUCB1` with the parent-derived values
+/// hoisted out of the child loop. Arithmetic order is unchanged.
+#[inline]
+fn naive_ucb1_child_score(
+    child_accum_evaluation: f64,
+    child_visit_count: i32,
+    parent_type: i32,
+    evaluation_bound: f64,
+    two_evaluation_bound: f64,
+    c: f64,
+    ln_parent_visits: f64,
+) -> f64 {
+    let mut exploitation = child_accum_evaluation / child_visit_count as f64;
+    let exploration = (ln_parent_visits / child_visit_count as f64).sqrt();
+    exploitation = if parent_type == 0 {
+        (evaluation_bound + exploitation) / two_evaluation_bound
+    } else {
+        (evaluation_bound - exploitation) / two_evaluation_bound
+    };
+    c * exploitation + exploration
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -461,8 +515,17 @@ fn select_leaf_using_local_mabs(
     let node_type = nodes[node_index].base.node_type;
     let force_exploration = nodes[node_index].force_exploration_of_non_sampled_actions;
 
-    let mut distributions: Vec<Vec<f64>> = Vec::new();
-    let mut not_sampled_yet: Vec<usize> = Vec::new();
+    let table_len = nodes[node_index]
+        .unit_action_table
+        .as_ref()
+        .expect("leaf with a table")
+        .len();
+    // Entry distributions are stored back to back in one allocation; entry i
+    // occupies `flat[offsets[i]..offsets[i + 1]]`. Values and order match the
+    // per-entry `Vec<f64>` distribution arrays used before.
+    let mut flat: Vec<f64> = Vec::new();
+    let mut offsets: Vec<usize> = Vec::with_capacity(table_len + 1);
+    let mut not_sampled_yet: Vec<usize> = Vec::with_capacity(table_len);
     {
         let table = nodes[node_index]
             .unit_action_table
@@ -470,10 +533,14 @@ fn select_leaf_using_local_mabs(
             .expect("leaf with a table");
         for (entry_index, entry) in table.iter().enumerate() {
             let nactions = entry.nactions;
-            let mut distribution = vec![0.0f64; nactions];
+            let start = flat.len();
+            offsets.push(start);
+            flat.resize(start + nactions, 0.0);
+            let distribution = &mut flat[start..start + nactions];
             let mut best_index: Option<usize> = None;
             let mut best_evaluation = 0.0f64;
             let mut visits = 0i32;
+            let uniform = epsilon_l as f64 / nactions as f64;
 
             for action_index in 0..nactions {
                 let visit_count = entry.visit_count[action_index];
@@ -505,7 +572,7 @@ fn select_leaf_using_local_mabs(
                 }
                 distribution[action_index] = match &entry.prior_distribution {
                     Some(prior) => epsilon_l as f64 * prior[action_index],
-                    None => epsilon_l as f64 / nactions as f64,
+                    None => uniform,
                 };
             }
 
@@ -513,7 +580,7 @@ fn select_leaf_using_local_mabs(
             if entry.visit_count[best_index] != 0 {
                 distribution[best_index] = match &entry.prior_distribution {
                     Some(prior) => (1.0 - epsilon_l as f64) + epsilon_l as f64 * prior[best_index],
-                    None => (1.0 - epsilon_l as f64) + epsilon_l as f64 / nactions as f64,
+                    None => (1.0 - epsilon_l as f64) + uniform,
                 };
             } else {
                 // The informed node has no `forceExplorationOfNonSampledActions`
@@ -529,13 +596,16 @@ fn select_leaf_using_local_mabs(
             }
 
             not_sampled_yet.push(entry_index);
-            distributions.push(distribution);
         }
+        offsets.push(flat.len());
     }
 
     let mut pa2 = PlayerAction::new();
     let mut action_code = BigUint::zero();
-    pa2.set_resource_usage(base_resource_usage(&nodes[node_index].base.gs));
+    pa2.set_resource_usage(nodes[node_index].base_resource_usage.clone());
+    // `(unit action table entry, action)` indices of the accepted unit actions,
+    // in the same order they are appended to `pa2`.
+    let mut parent_action_links: Vec<(u32, u32)> = Vec::with_capacity(table_len);
 
     while !not_sampled_yet.is_empty() {
         let remove_index = rng.next_int(not_sampled_yet.len() as i32) as usize;
@@ -545,7 +615,7 @@ fn select_leaf_using_local_mabs(
             .unit_action_table
             .as_ref()
             .expect("leaf with a table")[entry_index];
-        let distribution = &distributions[entry_index];
+        let distribution = &flat[offsets[entry_index]..offsets[entry_index + 1]];
         let pgs = nodes[node_index].base.gs.pgs();
         let utt = nodes[node_index].base.gs.utt();
 
@@ -556,7 +626,7 @@ fn select_leaf_using_local_mabs(
 
         if !accepted {
             // Sample at random, eliminating the actions that have not worked.
-            let mut dist_l = distribution.clone();
+            let mut dist_l = distribution.to_vec();
             let mut dist_outputs: Vec<usize> = (0..distribution.len()).collect();
             while let Some(position) = dist_outputs.iter().position(|value| *value == code) {
                 dist_l.remove(position);
@@ -588,8 +658,9 @@ fn select_leaf_using_local_mabs(
 
         pa2.r.merge(&r2);
         pa2.add_unit_action(entry.u.clone(), ua);
-        action_code =
-            action_code.add(&nodes[node_index].multipliers[entry_index].mul_small(code as u32));
+        parent_action_links.push((entry_index as u32, code as u32));
+        // Exact in-place `action_code + multipliers[entry_index] * code`.
+        action_code.add_product_assign(&nodes[node_index].multipliers[entry_index], code as u32);
     }
 
     let existing = nodes[node_index].children_map.get(&action_code).copied();
@@ -612,7 +683,7 @@ fn select_leaf_using_local_mabs(
     let force = nodes[node_index].force_exploration_of_non_sampled_actions;
     let mut issued = pa2.clone();
     let gs2 = nodes[node_index].base.gs.clone_issue(&mut issued);
-    let child = match bias {
+    let mut child = match bias {
         Some(model) => NaiveMCTSNode::new_informed(
             maxplayer,
             minplayer,
@@ -634,6 +705,7 @@ fn select_leaf_using_local_mabs(
             force,
         )?,
     };
+    child.parent_action_links = parent_action_links;
     let child_index = nodes.len();
     nodes.push(child);
     nodes[node_index]
@@ -654,6 +726,53 @@ fn select_leaf_using_local_mabs(
     Ok(child_index)
 }
 
+/// Fallback for nodes created without recorded action links (e.g. a tree built
+/// by hand): reproduces Java's `children.indexOf`/`actions.indexOf` lookup.
+fn update_from_parent_action(
+    nodes: &mut [NaiveMCTSNode],
+    index: usize,
+    child_index: usize,
+    evaluation: f64,
+) {
+    let node = &mut nodes[index];
+    let Some(children) = node.base.children.as_ref() else {
+        return;
+    };
+    let Some(position) = children.iter().position(|value| *value == child_index) else {
+        return;
+    };
+    let Some(pa) = node
+        .base
+        .actions
+        .as_ref()
+        .and_then(|actions| actions.get(position))
+    else {
+        return;
+    };
+    let Some(table) = node.unit_action_table.as_mut() else {
+        return;
+    };
+    for (unit, action) in &pa.actions {
+        let entry_index = table.iter().position(|entry| entry.u == *unit);
+        let Some(entry_index) = entry_index else {
+            eprintln!("Could not find Action Table Entry!");
+            continue;
+        };
+        let action_index = table[entry_index]
+            .actions
+            .iter()
+            .position(|candidate| candidate.java_eq(action));
+        let Some(action_index) = action_index else {
+            eprintln!("Looking for action: {action}");
+            eprintln!("Available actions are: ...");
+            continue;
+        };
+        let entry = &mut table[entry_index];
+        entry.accum_evaluation[action_index] += evaluation;
+        entry.visit_count[action_index] += 1;
+    }
+}
+
 /// Java's `propagateEvaluation(double, NaiveMCTSNode)`. The leaf itself only
 /// receives the evaluation; each ancestor additionally updates the per-unit
 /// action table for the joint action leading to `child`.
@@ -665,55 +784,23 @@ pub fn propagate_evaluation(nodes: &mut [NaiveMCTSNode], leaf_index: usize, eval
         nodes[index].base.visit_count += 1;
 
         if let Some(child_index) = child {
-            let Some(children) = nodes[index].base.children.as_ref() else {
-                child = Some(index);
-                current = nodes[index].base.parent;
-                continue;
-            };
-            let Some(position) = children.iter().position(|value| *value == child_index) else {
-                child = Some(index);
-                current = nodes[index].base.parent;
-                continue;
-            };
-            let pa = nodes[index]
-                .base
-                .actions
-                .as_ref()
-                .and_then(|actions| actions.get(position))
-                .cloned();
-            if let Some(pa) = pa {
-                for (unit, action) in &pa.actions {
-                    let entry_index = nodes[index]
-                        .unit_action_table
-                        .as_ref()
-                        .and_then(|table| table.iter().position(|entry| entry.u == *unit));
-                    let Some(entry_index) = entry_index else {
-                        eprintln!("Could not find Action Table Entry!");
-                        continue;
-                    };
-                    let action_index = nodes[index]
-                        .unit_action_table
-                        .as_ref()
-                        .expect("entry exists")
-                        .get(entry_index)
-                        .and_then(|entry| {
-                            entry
-                                .actions
-                                .iter()
-                                .position(|candidate| candidate.java_eq(action))
-                        });
-                    let Some(action_index) = action_index else {
-                        eprintln!("Looking for action: {action}");
-                        eprintln!("Available actions are: ...");
-                        continue;
-                    };
-                    let entry = &mut nodes[index]
-                        .unit_action_table
-                        .as_mut()
-                        .expect("entry exists")[entry_index];
-                    entry.accum_evaluation[action_index] += evaluation;
-                    entry.visit_count[action_index] += 1;
+            if index < child_index {
+                // Arena order guarantees the parent was pushed first. Split the
+                // slice so the parent's table can be mutated while reading the
+                // child's recorded action links without cloning anything.
+                let (parents, rest) = nodes.split_at_mut(child_index);
+                let links = rest[0].parent_action_links.as_slice();
+                if links.is_empty() {
+                    update_from_parent_action(parents, index, child_index, evaluation);
+                } else if let Some(table) = parents[index].unit_action_table.as_mut() {
+                    for &(entry_index, action_index) in links {
+                        let entry = &mut table[entry_index as usize];
+                        entry.accum_evaluation[action_index as usize] += evaluation;
+                        entry.visit_count[action_index as usize] += 1;
+                    }
                 }
+            } else {
+                update_from_parent_action(nodes, index, child_index, evaluation);
             }
         }
 
