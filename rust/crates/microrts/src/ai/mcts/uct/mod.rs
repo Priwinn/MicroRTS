@@ -7,5 +7,5 @@ pub mod unit_actions;
 
 pub use downsampling::{DownsamplingUCT, DownsamplingUCTNode};
 pub use first_play_urgency::{UCTFirstPlayUrgency, UCTNodeFirstPlayUrgency};
-pub use uct::{UCTNode, UCT};
-pub use unit_actions::{UCTUnitActions, UCTUnitActionsNode};
+pub use uct::{UCTFixed, UCTNode, UCT};
+pub use unit_actions::{UCTUnitActions, UCTUnitActionsFixed, UCTUnitActionsNode};

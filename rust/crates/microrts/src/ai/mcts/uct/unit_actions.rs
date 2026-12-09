@@ -9,7 +9,7 @@ use crate::ai::core::{
 use crate::ai::evaluation::EvaluationFunction;
 use crate::ai::mcts::{
     advance_to_playable, default_evaluation, discount, is_game_over, simulate_lookahead,
-    tree_capacity, MCTSNode,
+    tree_capacity, MctsFixes, MCTSNode,
 };
 use crate::ai::{RandomBiasedAI, AI};
 use crate::error::Result;
@@ -22,6 +22,7 @@ use crate::PlayerAction;
 pub struct UCTUnitActionsNode {
     pub base: MCTSNode,
     pub evaluation_bound: f32,
+    pub fixes: MctsFixes,
 }
 
 impl UCTUnitActionsNode {
@@ -34,6 +35,27 @@ impl UCTUnitActionsNode {
         parent: Option<usize>,
         depth: i32,
         evaluation_bound: f32,
+    ) -> Self {
+        Self::new_with_fixes(
+            maxplayer,
+            minplayer,
+            gs,
+            parent,
+            depth,
+            evaluation_bound,
+            MctsFixes::FAITHFUL,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn new_with_fixes(
+        maxplayer: i32,
+        minplayer: i32,
+        gs: GameState,
+        parent: Option<usize>,
+        depth: i32,
+        evaluation_bound: f32,
+        fixes: MctsFixes,
     ) -> Self {
         let mut base = MCTSNode::new(gs, -1, parent, depth);
         advance_to_playable(&mut base.gs);
@@ -74,6 +96,7 @@ impl UCTUnitActionsNode {
         Self {
             base,
             evaluation_bound,
+            fixes,
         }
     }
 
@@ -92,10 +115,30 @@ impl UCTUnitActionsNode {
         }
         UCTUnitActionsNode::C as f64 * exploitation + exploration
     }
+
+    /// Corrected score: `sqrt(log(parent_visits) / child_visits)` and a
+    /// zero-visit guard. The corrected controller uses this in selection.
+    pub fn child_value_fixed(&self, child: &UCTUnitActionsNode, parent_type: i32) -> f64 {
+        unit_actions_child_score(
+            child.base.accum_evaluation,
+            child.base.visit_count,
+            parent_type,
+            self.evaluation_bound as f64,
+            2.0 * self.evaluation_bound as f64,
+            UCTUnitActionsNode::C as f64,
+            self.base.visit_count as f64,
+            MctsFixes {
+                uct_unit_actions_formula: true,
+                zero_division: true,
+                ..MctsFixes::FAITHFUL
+            },
+        )
+    }
 }
 
 /// `UCTUnitActionsNode.childValue` with parent-derived values hoisted out of the
-/// child loop. The exploration term keeps Java's `sqrt(log(parent/child))`.
+/// child loop. The faithful path keeps Java's `sqrt(log(parent/child))`; the
+/// `*Fixed` path uses `sqrt(log(parent)/child)`.
 #[inline]
 fn unit_actions_child_score(
     child_accum_evaluation: f64,
@@ -105,9 +148,23 @@ fn unit_actions_child_score(
     two_evaluation_bound: f64,
     c: f64,
     parent_visits: f64,
+    fixes: MctsFixes,
 ) -> f64 {
-    let mut exploitation = child_accum_evaluation / child_visit_count as f64;
-    let exploration = (parent_visits / child_visit_count as f64).ln().sqrt();
+    let (mut exploitation, exploration) = if fixes.zero_division && child_visit_count <= 0 {
+        (0.0, f64::INFINITY)
+    } else {
+        let exploitation = child_accum_evaluation / child_visit_count as f64;
+        let exploration = if fixes.uct_unit_actions_formula {
+            if parent_visits > 0.0 {
+                (parent_visits.ln() / child_visit_count as f64).sqrt()
+            } else {
+                0.0
+            }
+        } else {
+            (parent_visits / child_visit_count as f64).ln().sqrt()
+        };
+        (exploitation, exploration)
+    };
     if parent_type == 0 {
         exploitation = (exploitation + evaluation_bound) / two_evaluation_bound;
     } else {
@@ -122,6 +179,7 @@ fn unit_actions_select_leaf(
     maxplayer: i32,
     minplayer: i32,
     max_depth: i32,
+    fixes: MctsFixes,
 ) -> Result<usize> {
     if nodes[node_index].base.depth >= max_depth {
         return Ok(node_index);
@@ -153,8 +211,15 @@ fn unit_actions_select_leaf(
         let bound = nodes[node_index].evaluation_bound;
         let mut action_owned = action;
         let gs2 = nodes[node_index].base.gs.clone_issue(&mut action_owned);
-        let child =
-            UCTUnitActionsNode::new(maxplayer, minplayer, gs2, Some(node_index), depth, bound);
+        let child = UCTUnitActionsNode::new_with_fixes(
+            maxplayer,
+            minplayer,
+            gs2,
+            Some(node_index),
+            depth,
+            bound,
+            fixes,
+        );
         let child_index = nodes.len();
         nodes.push(child);
         nodes[node_index]
@@ -189,6 +254,7 @@ fn unit_actions_select_leaf(
                 two_evaluation_bound,
                 c,
                 parent_visits,
+                fixes,
             );
             for &child_index in rest {
                 let tmp = unit_actions_child_score(
@@ -199,6 +265,7 @@ fn unit_actions_select_leaf(
                     two_evaluation_bound,
                     c,
                     parent_visits,
+                    fixes,
                 );
                 if tmp > best_score {
                     best_index = child_index;
@@ -211,7 +278,14 @@ fn unit_actions_select_leaf(
 
     match best {
         None => Ok(node_index),
-        Some(child) => unit_actions_select_leaf(nodes, child, maxplayer, minplayer, max_depth),
+        Some(child) => unit_actions_select_leaf(
+            nodes,
+            child,
+            maxplayer,
+            minplayer,
+            max_depth,
+            fixes,
+        ),
     }
 }
 
@@ -259,6 +333,7 @@ pub struct UCTUnitActions {
     pub total_cycles_executed: i64,
     pub total_actions_issued: i64,
     pub player_for_this_computation: i32,
+    pub fixes: MctsFixes,
 }
 
 impl UCTUnitActions {
@@ -298,7 +373,14 @@ impl UCTUnitActions {
             total_cycles_executed: 0,
             total_actions_issued: 0,
             player_for_this_computation: 0,
+            fixes: MctsFixes::FAITHFUL,
         }
+    }
+
+    /// Enables the requested corrections on an existing controller.
+    pub fn with_fixes(mut self, fixes: MctsFixes) -> Self {
+        self.fixes = fixes;
+        self
     }
 
     pub fn java_default_with_seed(seed: i64) -> Self {
@@ -321,8 +403,15 @@ impl UCTUnitActions {
     pub fn start_new_computation(&mut self, player: i32, gs: GameState) {
         let evaluation_bound = self.evaluation.upper_bound(&gs);
         self.player_for_this_computation = player;
-        let root =
-            UCTUnitActionsNode::new(player, 1 - player, gs.clone(), None, 0, evaluation_bound);
+        let root = UCTUnitActionsNode::new_with_fixes(
+            player,
+            1 - player,
+            gs.clone(),
+            None,
+            0,
+            evaluation_bound,
+            self.fixes,
+        );
         let mut tree = Vec::with_capacity(tree_capacity(self.iterations));
         tree.push(root);
         self.tree = Some(tree);
@@ -341,6 +430,7 @@ impl UCTUnitActions {
                     self.player_for_this_computation,
                     1 - self.player_for_this_computation,
                     self.max_tree_depth,
+                    self.fixes,
                 )?
             };
             let nodes = self.tree.as_mut().expect("search started");
@@ -425,6 +515,7 @@ impl UCTUnitActions {
             total_cycles_executed: 0,
             total_actions_issued: 0,
             player_for_this_computation: 0,
+            fixes: self.fixes,
         }
     }
 }
@@ -450,7 +541,11 @@ impl AI for UCTUnitActions {
     }
 
     fn name(&self) -> &'static str {
-        "UCTUnitActions"
+        if self.fixes.is_faithful() {
+            "UCTUnitActions"
+        } else {
+            "UCTUnitActionsFixed"
+        }
     }
 
     fn get_parameters(&self) -> Vec<ParameterSpecification> {
@@ -520,5 +615,123 @@ impl InterruptibleAI for UCTUnitActions {
     }
     fn clone_interruptible(&self) -> Box<dyn InterruptibleAI> {
         Box::new(self.clone_internal())
+    }
+}
+
+/// Corrected [`UCTUnitActions`]: standard UCT exploration term and
+/// zero-visit/NaN-safe selection.
+pub struct UCTUnitActionsFixed {
+    pub inner: UCTUnitActions,
+}
+
+impl UCTUnitActionsFixed {
+    fn from_inner(inner: UCTUnitActions) -> Self {
+        Self {
+            inner: inner.with_fixes(MctsFixes::ALL),
+        }
+    }
+
+    pub fn new(iterations: i32) -> Self {
+        Self::from_inner(UCTUnitActions::new(iterations))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn with_parameters(
+        available_time: i32,
+        available_playouts: i32,
+        lookahead: i32,
+        max_depth: i32,
+        policy: Box<dyn AI>,
+        evaluation: Arc<dyn EvaluationFunction>,
+        seed: i64,
+    ) -> Self {
+        Self::from_inner(UCTUnitActions::with_parameters(
+            available_time,
+            available_playouts,
+            lookahead,
+            max_depth,
+            policy,
+            evaluation,
+            seed,
+        ))
+    }
+
+    pub fn java_default_with_seed(seed: i64) -> Self {
+        Self::from_inner(UCTUnitActions::java_default_with_seed(seed))
+    }
+}
+
+impl std::ops::Deref for UCTUnitActionsFixed {
+    type Target = UCTUnitActions;
+    fn deref(&self) -> &UCTUnitActions {
+        &self.inner
+    }
+}
+
+impl std::ops::DerefMut for UCTUnitActionsFixed {
+    fn deref_mut(&mut self) -> &mut UCTUnitActions {
+        &mut self.inner
+    }
+}
+
+impl AI for UCTUnitActionsFixed {
+    fn reset(&mut self) {
+        self.inner.reset();
+    }
+
+    fn get_action(&mut self, player: i32, gs: &GameState) -> Result<PlayerAction> {
+        self.inner.get_action(player, gs)
+    }
+
+    fn clone_box(&self) -> Box<dyn AI> {
+        Box::new(Self {
+            inner: self.inner.clone_internal(),
+        })
+    }
+
+    fn name(&self) -> &'static str {
+        "UCTUnitActionsFixed"
+    }
+
+    fn get_parameters(&self) -> Vec<ParameterSpecification> {
+        self.inner.get_parameters()
+    }
+}
+
+impl AIWithComputationBudget for UCTUnitActionsFixed {
+    fn time_budget(&self) -> i32 {
+        self.inner.time_budget()
+    }
+    fn set_time_budget(&mut self, milliseconds: i32) {
+        self.inner.set_time_budget(milliseconds);
+    }
+    fn iterations_budget(&self) -> i32 {
+        self.inner.iterations_budget()
+    }
+    fn set_iterations_budget(&mut self, iterations: i32) {
+        self.inner.set_iterations_budget(iterations);
+    }
+    fn clone_budgeted(&self) -> Box<dyn AIWithComputationBudget> {
+        Box::new(Self {
+            inner: self.inner.clone_internal(),
+        })
+    }
+}
+
+impl InterruptibleAI for UCTUnitActionsFixed {
+    fn start_new_computation(&mut self, player: i32, gs: GameState) -> Result<()> {
+        self.inner.start_new_computation(player, gs);
+        Ok(())
+    }
+    fn compute_during_one_game_frame(&mut self) -> Result<()> {
+        self.inner.compute_during_one_game_frame()
+    }
+    fn get_best_action_so_far(&mut self) -> Result<PlayerAction> {
+        self.inner.get_best_action_so_far()
+    }
+    fn clone_interruptible(&self) -> Box<dyn InterruptibleAI> {
+        Box::new(Self {
+            inner: self.inner.clone_internal(),
+        })
     }
 }

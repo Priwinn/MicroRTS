@@ -36,6 +36,29 @@
 //!   capped 10-attempt sampling loop.
 //! * The belief-state AIs keep the Java class bugs (e.g. `BS1.reset` only
 //!   clears the pre-game state, and `BS1`'s tie branch is unreachable).
+//!
+//! # Corrected variants
+//!
+//! The `*Fixed` controllers keep the same algorithms but repair the bugs
+//! catalogued above. They are separate types (or newtypes) so the faithful
+//! controllers remain byte-compatible with Java action streams:
+//!
+//! * [`UCTFixed`] runs exactly `ITERATIONS_BUDGET` playouts (including the
+//!   zero/one-playout boundary), and never compares NaN scores.
+//! * [`UCTUnitActionsFixed`] uses the standard UCT exploration term
+//!   `sqrt(log(parent_visits) / child_visits)`.
+//! * [`BS1_NaiveMCTSFixed`], [`BS2_NaiveMCTSFixed`] and
+//!   [`BS3_NaiveMCTSFixed`] clear the full search/belief state on reset,
+//!   collect equal-visit ties and return the selected action index (not an
+//!   index into the tie list). BS3 also honours failed fog relocations and
+//!   skips unplaceable inferred units instead of aborting the search.
+//! * [`MLPSMCTSFixed`] only selects complete samples; if the ten-attempt
+//!   sampling loop omits a unit it deterministically completes the joint
+//!   action, so legal unit actions are not silently dropped.
+//!
+//! All corrected variants expose both a short registry name (`<Name>Fixed`)
+//! and `ai.fixed.mcts.<Name>Fixed`. They are intentionally not part of the
+//! Java-exact standard equivalence matrix.
 
 // Java constructors naturally take many configuration arguments (time,
 // iterations, lookahead, depth, epsilons, policy, evaluation, seed), and the
@@ -57,16 +80,66 @@ pub mod naivemcts;
 pub mod node;
 pub mod uct;
 
-pub use believestatemcts::{AIWithBelieveState, BS1_NaiveMCTS, BS2_NaiveMCTS, BS3_NaiveMCTS};
+/// Repair flags shared by the `*Fixed` MCTS controllers.
+///
+/// The faithful controllers construct every node with [`MctsFixes::FAITHFUL`]
+/// and therefore keep the Java behavior. Corrected controllers set the flags
+/// they need; [`MctsFixes::ALL`] enables every correction.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MctsFixes {
+    /// UCT: run exactly `ITERATIONS_BUDGET` playouts (and avoid the
+    /// zero-budget infinite loop).
+    pub uct_iteration_budget: bool,
+    /// UCTUnitActionsNode: `sqrt(log(parent)/child)` instead of
+    /// `sqrt(log(parent/child))`, plus zero-visit guards.
+    pub uct_unit_actions_formula: bool,
+    /// BS1/BS2/BS3: complete reset, equal-visit ties, and robust belief-state
+    /// updates.
+    pub belief_state: bool,
+    /// MLPSNode: prefer complete samples and complete partial ones.
+    pub mlps_sampling: bool,
+    /// Selection code: treat a zero visit count as an average of zero instead
+    /// of propagating `NaN`.
+    pub zero_division: bool,
+}
+
+impl MctsFixes {
+    /// No corrections (the faithful Java behavior).
+    pub const FAITHFUL: Self = Self {
+        uct_iteration_budget: false,
+        uct_unit_actions_formula: false,
+        belief_state: false,
+        mlps_sampling: false,
+        zero_division: false,
+    };
+
+    /// Every documented correction.
+    pub const ALL: Self = Self {
+        uct_iteration_budget: true,
+        uct_unit_actions_formula: true,
+        belief_state: true,
+        mlps_sampling: true,
+        zero_division: true,
+    };
+
+    pub fn is_faithful(&self) -> bool {
+        *self == Self::FAITHFUL
+    }
+}
+
+pub use believestatemcts::{
+    AIWithBelieveState, BS1_NaiveMCTS, BS1_NaiveMCTSFixed, BS2_NaiveMCTS, BS2_NaiveMCTSFixed,
+    BS3_NaiveMCTS, BS3_NaiveMCTSFixed,
+};
 pub use informedmcts::{InformedNaiveMCTS, InformedNaiveMCTSNode, InformedUnitActionTableEntry};
-pub use mlps::{MLPSNode, MLPSMCTS};
+pub use mlps::{MLPSMCTS, MLPSMCTSFixed, MLPSNode};
 pub use naivemcts::{
     NaiveMCTS, NaiveMCTSNode, TwoPhaseNaiveMCTS, TwoPhaseNaiveMCTSNode, TwoPhaseNaiveMCTSPerNode,
     UnitActionTableEntry,
 };
 pub use uct::{
-    DownsamplingUCT, DownsamplingUCTNode, UCTFirstPlayUrgency, UCTNode, UCTNodeFirstPlayUrgency,
-    UCTUnitActions, UCTUnitActionsNode, UCT,
+    DownsamplingUCT, DownsamplingUCTNode, UCTFirstPlayUrgency, UCTFixed, UCTNode,
+    UCTNodeFirstPlayUrgency, UCTUnitActions, UCTUnitActionsFixed, UCTUnitActionsNode, UCT,
 };
 
 pub use node::{BigUint, MCTSNode};

@@ -44,6 +44,21 @@ impl MCTSNode {
         self.accum_evaluation / self.visit_count as f64
     }
 
+    /// Zero-safe average used by the `*Fixed` selection paths.
+    ///
+    /// Java's `/` yields `NaN` (or `inf`) for a zero visit count. Comparisons
+    /// with `NaN` are always false, so a selection loop that starts with such a
+    /// child silently keeps it. The corrected paths use this helper and treat an
+    /// unvisited child as an evaluation of `0.0` when the caller has no better
+    /// prior.
+    pub fn average_evaluation_or_zero(&self) -> f64 {
+        if self.visit_count > 0 {
+            self.accum_evaluation / self.visit_count as f64
+        } else {
+            0.0
+        }
+    }
+
     pub fn terminal(&self) -> bool {
         self.node_type == -1
     }

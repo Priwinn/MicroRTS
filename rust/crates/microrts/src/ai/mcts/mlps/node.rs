@@ -1,10 +1,14 @@
 //! `ai.mcts.mlps.MLPSNode`.
+//!
+//! The faithful node keeps Java's ten-attempt joint-action sampler. The
+//! `MLPSMCTSFixed` path only prefers complete samples and runs
+//! [`complete_partial_action`] when all ten attempts omitted one or more units.
 
 use std::collections::HashMap;
 
 use crate::action::PlayerActionGenerator;
 use crate::ai::mcts::naivemcts::node::UnitActionTableEntry;
-use crate::ai::mcts::{advance_to_playable, is_game_over, MCTSNode};
+use crate::ai::mcts::{advance_to_playable, is_game_over, MctsFixes, MCTSNode};
 use crate::error::Result;
 use crate::rng::JavaRandom;
 use crate::state::GameState;
@@ -29,6 +33,7 @@ pub struct MLPSNode {
     pub parent_action_links: Vec<(u32, u32)>,
     /// `GameState.getResourceUsage()` for this node's immutable state.
     pub base_resource_usage: crate::action::ResourceUsage,
+    pub fixes: MctsFixes,
 }
 
 impl MLPSNode {
@@ -40,6 +45,29 @@ impl MLPSNode {
         depth: i32,
         evaluation_bound: f64,
         creation_id: i32,
+    ) -> Result<Self> {
+        Self::new_with_fixes(
+            maxplayer,
+            minplayer,
+            gs,
+            parent,
+            depth,
+            evaluation_bound,
+            creation_id,
+            MctsFixes::FAITHFUL,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn new_with_fixes(
+        maxplayer: i32,
+        minplayer: i32,
+        gs: GameState,
+        parent: Option<usize>,
+        depth: i32,
+        evaluation_bound: f64,
+        creation_id: i32,
+        fixes: MctsFixes,
     ) -> Result<Self> {
         let mut base = MCTSNode::new(gs, -1, parent, depth);
         base.creation_id = creation_id;
@@ -111,6 +139,7 @@ impl MLPSNode {
             multipliers,
             parent_action_links: Vec::new(),
             base_resource_usage,
+            fixes,
         })
     }
 
@@ -183,6 +212,31 @@ pub fn select_leaf(
     creation_id: i32,
     rng: &mut JavaRandom,
 ) -> Result<usize> {
+    select_leaf_with_fixes(
+        nodes,
+        node_index,
+        maxplayer,
+        minplayer,
+        c,
+        max_depth,
+        creation_id,
+        rng,
+        MctsFixes::FAITHFUL,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn select_leaf_with_fixes(
+    nodes: &mut Vec<MLPSNode>,
+    node_index: usize,
+    maxplayer: i32,
+    minplayer: i32,
+    c: f64,
+    max_depth: i32,
+    creation_id: i32,
+    rng: &mut JavaRandom,
+    fixes: MctsFixes,
+) -> Result<usize> {
     if nodes[node_index].unit_action_table.is_none() {
         return Ok(node_index);
     }
@@ -222,6 +276,7 @@ pub fn select_leaf(
         }
     }
 
+    let table_len = not_sampled_yet_ids.len();
     let base_ru = nodes[node_index].base_resource_usage.clone();
     let mut best_pa = PlayerAction::new();
     let mut have_best = false;
@@ -320,7 +375,19 @@ pub fn select_leaf(
         }
 
         accum_ucb_score += max_exploration_score;
-        if !have_best || accum_ucb_score > best_accum_ucb_score {
+        let complete = sample_links.len() == table_len;
+        let better = if !have_best {
+            true
+        } else if fixes.mlps_sampling {
+            // A complete sample always beats an incomplete one. Among samples
+            // of the same completeness, keep Java's score comparison.
+            let best_complete = best_links.len() == table_len;
+            (complete && !best_complete)
+                || (complete == best_complete && accum_ucb_score > best_accum_ucb_score)
+        } else {
+            accum_ucb_score > best_accum_ucb_score
+        };
+        if better {
             // Keep the winning sample without an extra allocation: the next
             // repeat clears and rebuilds `pa2` from scratch anyway.
             std::mem::swap(&mut best_pa, &mut pa2);
@@ -332,12 +399,30 @@ pub fn select_leaf(
         }
     }
 
+    if fixes.mlps_sampling && best_links.len() < table_len {
+        // The capped ten-sample loop can omit a unit when every sampled
+        // candidate for it conflicts. Complete the best sample greedily so a
+        // legal unit action is not silently dropped.
+        let mut completed_pa = best_pa.clone();
+        let mut completed_links = best_links.clone();
+        if complete_partial_action(
+            &nodes[node_index],
+            &mut completed_pa,
+            &mut completed_links,
+            &mut best_action_code,
+            c,
+        ) {
+            best_pa = completed_pa;
+            best_links = completed_links;
+        }
+    }
+
     let existing = nodes[node_index]
         .children_map
         .get(&best_action_code)
         .copied();
     if let Some(child_index) = existing {
-        return select_leaf(
+        return select_leaf_with_fixes(
             nodes,
             child_index,
             maxplayer,
@@ -346,6 +431,7 @@ pub fn select_leaf(
             max_depth,
             creation_id,
             rng,
+            fixes,
         );
     }
 
@@ -353,7 +439,7 @@ pub fn select_leaf(
     let bound = nodes[node_index].evaluation_bound;
     let mut action = best_pa;
     let gs2 = nodes[node_index].base.gs.clone_issue(&mut action);
-    let mut child = MLPSNode::new(
+    let mut child = MLPSNode::new_with_fixes(
         maxplayer,
         minplayer,
         gs2,
@@ -361,6 +447,7 @@ pub fn select_leaf(
         depth,
         bound,
         creation_id,
+        fixes,
     )?;
     child.parent_action_links = best_links;
     let child_index = nodes.len();
@@ -381,6 +468,76 @@ pub fn select_leaf(
         .children_map
         .insert(best_action_code, child_index);
     Ok(child_index)
+}
+
+/// Deterministically completes a partial MLPS sample.
+///
+/// `links` records the `(unit action table entry, action)` pairs already in
+/// `pa`. Every remaining entry receives its highest-scoring action that is
+/// consistent with the actions already chosen. Returns `false` if no consistent
+/// action exists for some entry (i.e. no complete legal joint action can be
+/// built from the table).
+pub fn complete_partial_action(
+    node: &MLPSNode,
+    pa: &mut PlayerAction,
+    links: &mut Vec<(u32, u32)>,
+    action_code: &mut i64,
+    c: f64,
+) -> bool {
+    let Some(table) = node.unit_action_table.as_ref() else {
+        return false;
+    };
+    let pgs = node.base.gs.pgs();
+    let utt = node.base.gs.utt();
+    let mut assigned = vec![false; table.len()];
+    for &(entry_index, _) in links.iter() {
+        if let Some(slot) = assigned.get_mut(entry_index as usize) {
+            *slot = true;
+        }
+    }
+
+    for (entry_index, entry) in table.iter().enumerate() {
+        if assigned[entry_index] {
+            continue;
+        }
+        let mut chosen: Option<(usize, crate::action::ResourceUsage, f64)> = None;
+        for code in 0..entry.nactions {
+            let candidate = &entry.actions[code];
+            let usage = candidate.resource_usage(&entry.u, pgs, utt);
+            if !pa.resource_usage().consistent_with(&usage, pgs) {
+                continue;
+            }
+            let exploitation = node
+                .ucb_exploitation_scores
+                .get(entry_index)
+                .and_then(|scores| scores.get(code))
+                .copied()
+                .unwrap_or(0.0);
+            let exploration = node
+                .ucb_exploration_scores
+                .get(entry_index)
+                .and_then(|scores| scores.get(code))
+                .copied()
+                .unwrap_or(0.0);
+            let score = exploitation + c * exploration;
+            if chosen
+                .as_ref()
+                .map_or(true, |(_, _, best)| score > *best)
+            {
+                chosen = Some((code, usage, score));
+            }
+        }
+        let Some((code, usage, _)) = chosen else {
+            return false;
+        };
+        pa.r.merge(&usage);
+        pa.add_unit_action(entry.u.clone(), entry.actions[code].clone());
+        links.push((entry_index as u32, code as u32));
+        *action_code = (*action_code)
+            .wrapping_add((code as i64).wrapping_mul(node.multipliers[entry_index]));
+        assigned[entry_index] = true;
+    }
+    true
 }
 
 /// Fallback for nodes created without recorded action links: reproduces Java's

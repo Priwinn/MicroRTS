@@ -105,10 +105,16 @@ Tests: `tests/ai_minimax.rs`.
 - Java quirks preserved: UCT’s budget+1 playout, reversed exploration formulas,
   Downsampling duplicates, NaiveMCTS clone/strategy loss, MLPS sampling,
   BS1–BS3 reset/belief bugs.
+- Corrected variants exist separately with a `Fixed` suffix: `UCTFixed`,
+  `UCTUnitActionsFixed`, `BS1_NaiveMCTSFixed`, `BS2_NaiveMCTSFixed`,
+  `BS3_NaiveMCTSFixed`, `MLPSMCTSFixed`. They are registered under the short
+  name and `ai.fixed.mcts.<Name>Fixed`, and are not part of the Java-exact
+  matrix. See `docs/JAVA_QUIRK_CORRECTIONS.md`.
 - Randomized variants are checked with structural tests and seeded smoke
   games; Java’s shared unseedable RNG prevents exact action-stream parity.
 
-Tests: `tests/ai_mcts_variants.rs`, `tests/ai_mcts.rs`.
+Tests: `tests/ai_mcts_variants.rs`, `tests/ai_mcts.rs`,
+`tests/ai_mcts_fixed.rs`.
 
 ### Portfolio, Monte Carlo, stochastic
 

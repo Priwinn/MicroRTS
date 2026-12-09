@@ -7,8 +7,8 @@ use crate::ai::core::{
     AIWithComputationBudget, InterruptibleAI, ParameterSpecification, ParameterType, ParameterValue,
 };
 use crate::ai::evaluation::EvaluationFunction;
-use crate::ai::mcts::mlps::node::{propagate_evaluation, select_leaf, MLPSNode};
-use crate::ai::mcts::{default_evaluation, discount, simulate_lookahead, tree_capacity};
+use crate::ai::mcts::mlps::node::{propagate_evaluation, select_leaf_with_fixes, MLPSNode};
+use crate::ai::mcts::{default_evaluation, discount, simulate_lookahead, tree_capacity, MctsFixes};
 use crate::ai::{RandomBiasedAI, AI};
 use crate::error::Result;
 use crate::rng::JavaRandom;
@@ -35,6 +35,7 @@ pub struct MLPSMCTS {
     pub total_cycles_executed: i64,
     pub total_actions_issued: i64,
     pub total_time: i64,
+    pub fixes: MctsFixes,
 }
 
 impl MLPSMCTS {
@@ -81,7 +82,14 @@ impl MLPSMCTS {
             total_cycles_executed: 0,
             total_actions_issued: 0,
             total_time: 0,
+            fixes: MctsFixes::FAITHFUL,
         }
+    }
+
+    /// Enables the requested corrections on an existing controller.
+    pub fn with_fixes(mut self, fixes: MctsFixes) -> Self {
+        self.fixes = fixes;
+        self
     }
 
     pub fn java_default_with_seed(seed: i64) -> Self {
@@ -106,7 +114,7 @@ impl MLPSMCTS {
         self.player_for_this_computation = player;
         self.current_iteration = 0;
         let bound = self.evaluation.upper_bound(&gs) as f64;
-        let root = MLPSNode::new(
+        let root = MLPSNode::new_with_fixes(
             player,
             1 - player,
             gs.clone(),
@@ -114,6 +122,7 @@ impl MLPSMCTS {
             0,
             bound,
             self.current_iteration,
+            self.fixes,
         )?;
         self.current_iteration += 1;
         if let Some(generator) = &root.move_generator {
@@ -134,7 +143,7 @@ impl MLPSMCTS {
         let Some(nodes) = self.tree.as_mut() else {
             return Ok(false);
         };
-        let leaf = select_leaf(
+        let leaf = select_leaf_with_fixes(
             nodes,
             0,
             self.player_for_this_computation,
@@ -143,6 +152,7 @@ impl MLPSMCTS {
             self.max_tree_depth,
             creation_id,
             &mut self.rng,
+            self.fixes,
         )?;
 
         let mut gs2 = nodes[leaf].base.gs.clone();
@@ -234,7 +244,17 @@ impl MLPSMCTS {
             let better = match best {
                 None => true,
                 Some(best_index) => {
-                    child.base.average_evaluation() > nodes[best_index].base.average_evaluation()
+                    let child_value = if self.fixes.zero_division {
+                        child.base.average_evaluation_or_zero()
+                    } else {
+                        child.base.average_evaluation()
+                    };
+                    let best_value = if self.fixes.zero_division {
+                        nodes[best_index].base.average_evaluation_or_zero()
+                    } else {
+                        nodes[best_index].base.average_evaluation()
+                    };
+                    child_value > best_value
                 }
             };
             if better {
@@ -293,6 +313,7 @@ impl MLPSMCTS {
             total_cycles_executed: 0,
             total_actions_issued: 0,
             total_time: 0,
+            fixes: self.fixes,
         }
     }
 }
@@ -324,7 +345,11 @@ impl AI for MLPSMCTS {
     }
 
     fn name(&self) -> &'static str {
-        "MLPSMCTS"
+        if self.fixes.is_faithful() {
+            "MLPSMCTS"
+        } else {
+            "MLPSMCTSFixed"
+        }
     }
 
     fn get_parameters(&self) -> Vec<ParameterSpecification> {
@@ -405,5 +430,128 @@ impl InterruptibleAI for MLPSMCTS {
     }
     fn clone_interruptible(&self) -> Box<dyn InterruptibleAI> {
         Box::new(self.clone_internal())
+    }
+}
+
+/// Corrected [`MLPSMCTS`]: complete-sample selection and a deterministic
+/// completion pass for the capped ten-attempt sampler.
+pub struct MLPSMCTSFixed {
+    pub inner: MLPSMCTS,
+}
+
+impl MLPSMCTSFixed {
+    fn from_inner(inner: MLPSMCTS) -> Self {
+        Self {
+            inner: inner.with_fixes(MctsFixes::ALL),
+        }
+    }
+
+    pub fn new(iterations: i32) -> Self {
+        Self::from_inner(MLPSMCTS::new(iterations))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn with_parameters(
+        available_time: i32,
+        max_playouts: i32,
+        lookahead: i32,
+        max_depth: i32,
+        c: f64,
+        policy: Box<dyn AI>,
+        evaluation: Arc<dyn EvaluationFunction>,
+        seed: i64,
+    ) -> Self {
+        Self::from_inner(MLPSMCTS::with_parameters(
+            available_time,
+            max_playouts,
+            lookahead,
+            max_depth,
+            c,
+            policy,
+            evaluation,
+            seed,
+        ))
+    }
+
+    pub fn java_default_with_seed(seed: i64) -> Self {
+        Self::from_inner(MLPSMCTS::java_default_with_seed(seed))
+    }
+}
+
+impl std::ops::Deref for MLPSMCTSFixed {
+    type Target = MLPSMCTS;
+    fn deref(&self) -> &MLPSMCTS {
+        &self.inner
+    }
+}
+
+impl std::ops::DerefMut for MLPSMCTSFixed {
+    fn deref_mut(&mut self) -> &mut MLPSMCTS {
+        &mut self.inner
+    }
+}
+
+impl AI for MLPSMCTSFixed {
+    fn reset(&mut self) {
+        self.inner.reset();
+    }
+
+    fn get_action(&mut self, player: i32, gs: &GameState) -> Result<PlayerAction> {
+        self.inner.get_action(player, gs)
+    }
+
+    fn clone_box(&self) -> Box<dyn AI> {
+        Box::new(Self {
+            inner: self.inner.clone_internal(),
+        })
+    }
+
+    fn name(&self) -> &'static str {
+        "MLPSMCTSFixed"
+    }
+
+    fn get_parameters(&self) -> Vec<ParameterSpecification> {
+        self.inner.get_parameters()
+    }
+
+    fn statistics_string(&self) -> Option<String> {
+        self.inner.statistics_string()
+    }
+}
+
+impl AIWithComputationBudget for MLPSMCTSFixed {
+    fn time_budget(&self) -> i32 {
+        self.inner.time_budget()
+    }
+    fn set_time_budget(&mut self, milliseconds: i32) {
+        self.inner.set_time_budget(milliseconds);
+    }
+    fn iterations_budget(&self) -> i32 {
+        self.inner.iterations_budget()
+    }
+    fn set_iterations_budget(&mut self, iterations: i32) {
+        self.inner.set_iterations_budget(iterations);
+    }
+    fn clone_budgeted(&self) -> Box<dyn AIWithComputationBudget> {
+        Box::new(Self {
+            inner: self.inner.clone_internal(),
+        })
+    }
+}
+
+impl InterruptibleAI for MLPSMCTSFixed {
+    fn start_new_computation(&mut self, player: i32, gs: GameState) -> Result<()> {
+        self.inner.start_new_computation(player, gs)
+    }
+    fn compute_during_one_game_frame(&mut self) -> Result<()> {
+        self.inner.compute_during_one_game_frame()
+    }
+    fn get_best_action_so_far(&mut self) -> Result<PlayerAction> {
+        self.inner.get_best_action_so_far()
+    }
+    fn clone_interruptible(&self) -> Box<dyn InterruptibleAI> {
+        Box::new(Self {
+            inner: self.inner.clone_internal(),
+        })
     }
 }

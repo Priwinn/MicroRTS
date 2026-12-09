@@ -18,9 +18,9 @@ pub mod bs1;
 pub mod bs2;
 pub mod bs3;
 
-pub use bs1::BS1_NaiveMCTS;
-pub use bs2::BS2_NaiveMCTS;
-pub use bs3::BS3_NaiveMCTS;
+pub use bs1::{BS1_NaiveMCTS, BS1_NaiveMCTSFixed};
+pub use bs2::{BS2_NaiveMCTS, BS2_NaiveMCTSFixed};
+pub use bs3::{BS3_NaiveMCTS, BS3_NaiveMCTSFixed};
 
 /// Java's `ai.mcts.believestatemcts.AIWithBelieveState`.
 pub trait AIWithBelieveState: AI {
@@ -206,6 +206,41 @@ pub(crate) fn get_closest_not_observable_location_near(
             } else {
                 dy = -dx;
                 dx = 0;
+            }
+        }
+    }
+    false
+}
+
+/// Corrected relocation search: covers every cell on the map, ordered by
+/// Manhattan distance from the start (row-major within a distance). Java's
+/// bounded spiral stops after `max(width, height)` steps and can miss valid fog
+/// cells even when one exists.
+pub(crate) fn get_closest_not_observable_location_near_full(
+    gs: &GameState,
+    unit: &mut Unit,
+    start_x: i32,
+    start_y: i32,
+    last_known: &[Unit],
+    infered: &[Unit],
+) -> bool {
+    let width = gs.pgs().width();
+    let height = gs.pgs().height();
+    let max_distance = start_x.max(width - 1 - start_x) + start_y.max(height - 1 - start_y);
+    for distance in 0..=max_distance {
+        for y in 0..height {
+            for x in 0..width {
+                if (x - start_x).abs() + (y - start_y).abs() != distance {
+                    continue;
+                }
+                if !gs.observable(x, y)
+                    && gs.free(x, y)
+                    && believe_free(last_known, infered, x, y)
+                {
+                    unit.x = x;
+                    unit.y = y;
+                    return true;
+                }
             }
         }
     }

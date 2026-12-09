@@ -10,7 +10,7 @@ use crate::ai::core::{
 use crate::ai::evaluation::EvaluationFunction;
 use crate::ai::mcts::{
     advance_to_playable, default_evaluation, discount, is_game_over, simulate_lookahead,
-    tree_capacity, MCTSNode,
+    tree_capacity, MctsFixes, MCTSNode,
 };
 use crate::ai::{RandomBiasedAI, AI};
 use crate::error::Result;
@@ -84,6 +84,30 @@ impl UCTNode {
         }
         Self::C as f64 * exploitation + exploration
     }
+
+    /// Corrected `childValue`: zero-visit children get infinite priority and
+    /// unvisited parents cannot produce `sqrt(log(0)) == NaN`.
+    pub fn child_value_fixed(
+        &self,
+        child: &UCTNode,
+        parent_visit_count: i32,
+        parent_type: i32,
+    ) -> f64 {
+        uct_child_score(
+            child.base.accum_evaluation,
+            child.base.visit_count,
+            parent_type,
+            self.evaluation_bound as f64,
+            2.0 * self.evaluation_bound as f64,
+            UCTNode::C as f64,
+            if parent_visit_count > 0 {
+                (parent_visit_count as f64).ln()
+            } else {
+                0.0
+            },
+            true,
+        )
+    }
 }
 
 /// `UCTNode.childValue` with the parent-derived values hoisted out of the child
@@ -98,9 +122,18 @@ fn uct_child_score(
     two_evaluation_bound: f64,
     c: f64,
     ln_parent_visits: f64,
+    fixed: bool,
 ) -> f64 {
-    let mut exploitation = child_accum_evaluation / child_visit_count as f64;
-    let exploration = (ln_parent_visits / child_visit_count as f64).sqrt();
+    let (mut exploitation, exploration) = if fixed && child_visit_count <= 0 {
+        // An unvisited child has unknown value; standard UCT explores it
+        // first. Returning infinity also prevents 0/0 from becoming NaN.
+        (0.0, f64::INFINITY)
+    } else {
+        (
+            child_accum_evaluation / child_visit_count as f64,
+            (ln_parent_visits / child_visit_count as f64).sqrt(),
+        )
+    };
     if parent_type == 0 {
         exploitation = (evaluation_bound + exploitation) / two_evaluation_bound;
     } else {
@@ -116,6 +149,7 @@ fn uct_select_leaf(
     minplayer: i32,
     cutoff_time: Option<Instant>,
     max_depth: i32,
+    fixes: MctsFixes,
 ) -> Result<Option<usize>> {
     if nodes[node_index].base.depth >= max_depth {
         return Ok(Some(node_index));
@@ -159,7 +193,11 @@ fn uct_select_leaf(
     let evaluation_bound = nodes[node_index].evaluation_bound as f64;
     let two_evaluation_bound = 2.0 * evaluation_bound;
     let c = UCTNode::C as f64;
-    let ln_parent_visits = (parent_visits as f64).ln();
+    let ln_parent_visits = if fixes.zero_division && parent_visits <= 0 {
+        0.0
+    } else {
+        (parent_visits as f64).ln()
+    };
     let mut best = None;
     {
         // Borrow the child list directly instead of cloning it every visit.
@@ -178,6 +216,7 @@ fn uct_select_leaf(
                 two_evaluation_bound,
                 c,
                 ln_parent_visits,
+                fixes.zero_division,
             );
             for &child_index in rest {
                 let tmp = uct_child_score(
@@ -188,6 +227,7 @@ fn uct_select_leaf(
                     two_evaluation_bound,
                     c,
                     ln_parent_visits,
+                    fixes.zero_division,
                 );
                 if tmp > best_score {
                     best_index = child_index;
@@ -200,7 +240,15 @@ fn uct_select_leaf(
 
     match best {
         None => Ok(Some(node_index)),
-        Some(child) => uct_select_leaf(nodes, child, maxplayer, minplayer, cutoff_time, max_depth),
+        Some(child) => uct_select_leaf(
+            nodes,
+            child,
+            maxplayer,
+            minplayer,
+            cutoff_time,
+            max_depth,
+            fixes,
+        ),
     }
 }
 
@@ -221,6 +269,7 @@ pub struct UCT {
     pub total_actions_issued: i64,
     pub total_runs_this_move: i64,
     pub player_for_this_computation: i32,
+    pub fixes: MctsFixes,
 }
 
 impl UCT {
@@ -266,7 +315,14 @@ impl UCT {
             total_actions_issued: 0,
             total_runs_this_move: 0,
             player_for_this_computation: 0,
+            fixes: MctsFixes::FAITHFUL,
         }
+    }
+
+    /// Enables the requested corrections on an existing controller.
+    pub fn with_fixes(mut self, fixes: MctsFixes) -> Self {
+        self.fixes = fixes;
+        self
     }
 
     /// Java's `UCT(UnitTypeTable)` defaults, with a controllable seed.
@@ -302,7 +358,17 @@ impl UCT {
 
     pub fn compute_during_one_game_frame(&mut self) -> Result<()> {
         let start = Instant::now();
-        let cut_off_time = if self.time_budget_ms > 0 {
+        let fixed = self.fixes.uct_iteration_budget;
+        // Java treats a non-positive time budget as "unlimited"; the corrected
+        // path follows the other MCTS controllers and treats 0 as an immediate
+        // (one-playout) stop, so a zero budget cannot hang.
+        let cut_off_time = if fixed {
+            if self.time_budget_ms >= 0 {
+                Some(start + Duration::from_millis(self.time_budget_ms as u64))
+            } else {
+                None
+            }
+        } else if self.time_budget_ms > 0 {
             Some(start + Duration::from_millis(self.time_budget_ms as u64))
         } else {
             None
@@ -310,12 +376,19 @@ impl UCT {
         let mut playouts = 0;
         loop {
             if let Some(cutoff) = cut_off_time {
-                if Instant::now() > cutoff {
+                if (!fixed || playouts > 0) && Instant::now() > cutoff {
                     break;
                 }
             }
-            // Java uses `>` here, so a positive budget allows budget + 1 runs.
-            if self.iterations > 0 && playouts > self.iterations {
+            if fixed {
+                // Exactly `ITERATIONS_BUDGET` runs for a positive budget; a
+                // zero budget still performs one playout like the other MCTS
+                // controllers, and -1 means unlimited.
+                if self.iterations >= 0 && playouts > 0 && playouts >= self.iterations {
+                    break;
+                }
+            } else if self.iterations > 0 && playouts > self.iterations {
+                // Java uses `>` here, so a positive budget allows budget + 1 runs.
                 break;
             }
             self.monte_carlo_run(self.player_for_this_computation, cut_off_time)?;
@@ -335,6 +408,7 @@ impl UCT {
                 1 - player,
                 cut_off_time,
                 self.max_tree_depth,
+                self.fixes,
             )?
         };
         let Some(leaf) = leaf else {
@@ -457,6 +531,7 @@ impl UCT {
             total_actions_issued: 0,
             total_runs_this_move: 0,
             player_for_this_computation: 0,
+            fixes: self.fixes,
         }
     }
 }
@@ -484,7 +559,11 @@ impl AI for UCT {
     }
 
     fn name(&self) -> &'static str {
-        "UCT"
+        if self.fixes.is_faithful() {
+            "UCT"
+        } else {
+            "UCTFixed"
+        }
     }
 
     fn get_parameters(&self) -> Vec<ParameterSpecification> {
@@ -604,5 +683,136 @@ impl UCT {
     }
     pub fn set_evaluation_function(&mut self, evaluation: Arc<dyn EvaluationFunction>) {
         self.evaluation = evaluation;
+    }
+}
+
+/// Corrected [`UCT`]: exact iteration budget, zero-budget safety, and
+/// zero-visit/NaN-safe selection.
+pub struct UCTFixed {
+    pub inner: UCT,
+}
+
+impl UCTFixed {
+    fn from_inner(inner: UCT) -> Self {
+        Self {
+            inner: inner.with_fixes(MctsFixes::ALL),
+        }
+    }
+
+    pub fn new(iterations: i32, lookahead: i32) -> Self {
+        Self::from_inner(UCT::new(iterations, lookahead))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn with_parameters(
+        available_time: i32,
+        max_playouts: i32,
+        lookahead: i32,
+        max_depth: i32,
+        policy: Box<dyn AI>,
+        evaluation: Arc<dyn EvaluationFunction>,
+        seed: i64,
+    ) -> Self {
+        Self::from_inner(UCT::with_parameters(
+            available_time,
+            max_playouts,
+            lookahead,
+            max_depth,
+            policy,
+            evaluation,
+            seed,
+        ))
+    }
+
+    pub fn java_default_with_seed(seed: i64) -> Self {
+        Self::from_inner(UCT::java_default_with_seed(seed))
+    }
+}
+
+impl std::ops::Deref for UCTFixed {
+    type Target = UCT;
+    fn deref(&self) -> &UCT {
+        &self.inner
+    }
+}
+
+impl std::ops::DerefMut for UCTFixed {
+    fn deref_mut(&mut self) -> &mut UCT {
+        &mut self.inner
+    }
+}
+
+impl AI for UCTFixed {
+    fn reset(&mut self) {
+        self.inner.reset();
+    }
+
+    fn get_action(&mut self, player: i32, gs: &GameState) -> Result<PlayerAction> {
+        self.inner.get_action(player, gs)
+    }
+
+    fn clone_box(&self) -> Box<dyn AI> {
+        Box::new(Self {
+            inner: self.inner.clone_internal(),
+        })
+    }
+
+    fn name(&self) -> &'static str {
+        "UCTFixed"
+    }
+
+    fn get_parameters(&self) -> Vec<ParameterSpecification> {
+        self.inner.get_parameters()
+    }
+
+    fn statistics_string(&self) -> Option<String> {
+        self.inner.statistics_string()
+    }
+
+    fn pre_game_analysis(&mut self, gs: &GameState, milliseconds: i64) -> Result<()> {
+        self.inner.pre_game_analysis(gs, milliseconds)
+    }
+}
+
+impl AIWithComputationBudget for UCTFixed {
+    fn time_budget(&self) -> i32 {
+        self.inner.time_budget()
+    }
+    fn set_time_budget(&mut self, milliseconds: i32) {
+        self.inner.set_time_budget(milliseconds);
+    }
+    fn iterations_budget(&self) -> i32 {
+        self.inner.iterations_budget()
+    }
+    fn set_iterations_budget(&mut self, iterations: i32) {
+        self.inner.set_iterations_budget(iterations);
+    }
+    fn clone_budgeted(&self) -> Box<dyn AIWithComputationBudget> {
+        Box::new(Self {
+            inner: self.inner.clone_internal(),
+        })
+    }
+}
+
+impl InterruptibleAI for UCTFixed {
+    fn start_new_computation(&mut self, player: i32, gs: GameState) -> Result<()> {
+        self.inner.start_new_computation(player, gs)
+    }
+    fn compute_during_one_game_frame(&mut self) -> Result<()> {
+        self.inner.compute_during_one_game_frame()
+    }
+    fn get_best_action_so_far(&mut self) -> Result<PlayerAction> {
+        self.inner.get_best_action_so_far()
+    }
+    fn clone_interruptible(&self) -> Box<dyn InterruptibleAI> {
+        Box::new(Self {
+            inner: self.inner.clone_internal(),
+        })
+    }
+}
+
+impl std::fmt::Display for UCTFixed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "UCTFixed({})", self.inner)
     }
 }
