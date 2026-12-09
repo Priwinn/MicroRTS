@@ -286,23 +286,23 @@ impl LSI {
         indices
     }
 
-    fn is_player_action_valid(&self, gs: &GameState, player_action: &mut PlayerAction) -> bool {
-        let mut state_resource_usage = crate::action::ResourceUsage::default();
+    /// Java's `isPlayerActionValid`, with the resource usage of the actions
+    /// already in progress supplied by the caller. The game state does not
+    /// change during an estimate/generate stage, so one computation per stage
+    /// is equivalent to Java's per-candidate scan.
+    fn is_player_action_valid_with_base(
+        gs: &GameState,
+        player_action: &mut PlayerAction,
+        state_resource_usage: &crate::action::ResourceUsage,
+    ) -> bool {
         let pgs = gs.pgs();
-        for unit in &pgs.units {
-            if let Some(assignment) = gs.get_action_assignment(unit) {
-                let usage = assignment.action.resource_usage(unit, pgs, gs.utt());
-                state_resource_usage.merge(&usage);
-            }
-        }
-
         let mut action_resource_usage = crate::action::ResourceUsage::default();
         for (unit, action) in &player_action.actions {
             let usage = action.resource_usage(unit, pgs, gs.utt());
             action_resource_usage.merge(&usage);
         }
         player_action.set_resource_usage(action_resource_usage);
-        player_action.consistent_with(&state_resource_usage, pgs)
+        player_action.consistent_with(state_resource_usage, pgs)
     }
 
     fn prepare_unit_action_table(
@@ -329,13 +329,18 @@ impl LSI {
     ) -> Result<Vec<Vec<f64>>> {
         let mut current_player_action = PlayerAction::new();
         current_player_action.fill_with_nones(game_state, player, 10);
+        let base_usage = game_state.get_resource_usage();
 
         let mut reduced_action_count = self.action_count;
         for (i, entry) in unit_action_table.iter().enumerate() {
             for action in &entry.actions {
                 let mut neighbour = current_player_action.clone();
                 neighbour.actions[i] = (entry.u.clone(), action.clone());
-                if !self.is_player_action_valid(game_state, &mut neighbour) {
+                if !Self::is_player_action_valid_with_base(
+                    game_state,
+                    &mut neighbour,
+                    &base_usage,
+                ) {
                     reduced_action_count -= 1;
                 }
             }
@@ -348,7 +353,7 @@ impl LSI {
             for (idx, action) in entry.actions.iter().enumerate() {
                 let mut neighbour = current_player_action.clone();
                 neighbour.actions[i] = (entry.u.clone(), action.clone());
-                if self.is_player_action_valid(game_state, &mut neighbour) {
+                if Self::is_player_action_valid_with_base(game_state, &mut neighbour, &base_usage) {
                     let evaluation = self.sampling.evaluate_player_action(
                         player,
                         game_state,
@@ -456,6 +461,7 @@ impl LSI {
         let mut sample = 0i32;
         let mut complete_once = false;
         let mut mutable_table = unit_action_table.to_vec();
+        let base_usage = game_state.get_resource_usage();
         'roundrobin: loop {
             for (agent_index, entry) in unit_action_table.iter().enumerate() {
                 for (action_index, _action) in entry.actions.iter().enumerate() {
@@ -478,7 +484,11 @@ impl LSI {
                     action_dist[agent_index][action_index] = 0.0;
                     neighbour = Sampling::reorder_player_action(neighbour, unit_action_table);
 
-                    if !self.is_player_action_valid(game_state, &mut neighbour) {
+                    if !Self::is_player_action_valid_with_base(
+                        game_state,
+                        &mut neighbour,
+                        &base_usage,
+                    ) {
                         return Err(Error::Invalid(
                             "Should generate only valid combinations!".to_string(),
                         ));
@@ -553,6 +563,7 @@ impl LSI {
     ) -> Result<Vec<Vec<f64>>> {
         let mut sample = 0i32;
         let mut mutable_table = unit_action_table.to_vec();
+        let base_usage = game_state.get_resource_usage();
         while (sample as f64) < self.iterations as f64 * self.split {
             for (agent_index, entry) in unit_action_table.iter().enumerate() {
                 for action in &entry.actions {
@@ -566,7 +577,11 @@ impl LSI {
                     }
                     neighbour.actions[agent_index] = (entry.u.clone(), action.clone());
 
-                    if self.is_player_action_valid(game_state, &mut neighbour) {
+                    if Self::is_player_action_valid_with_base(
+                        game_state,
+                        &mut neighbour,
+                        &base_usage,
+                    ) {
                         sample += 1;
                         let evaluation = self
                             .sampling

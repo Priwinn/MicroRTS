@@ -24,7 +24,11 @@ use std::fmt;
 use std::sync::Arc;
 use std::time::Instant;
 
-use crate::action::{ResourceUsage, UnitAction};
+use crate::action::{
+    ResourceUsage, UnitAction, DIRECTION_DOWN, DIRECTION_LEFT, DIRECTION_OFFSET_X,
+    DIRECTION_OFFSET_Y, DIRECTION_RIGHT, DIRECTION_UP, TYPE_HARVEST, TYPE_MOVE, TYPE_PRODUCE,
+    TYPE_RETURN,
+};
 use crate::ai::abstraction::{shared_path_finder, AbstractAction, SharedPathFinder};
 use crate::ai::evaluation::{EvaluationFunction, SimpleSqrtEvaluationFunction};
 use crate::ai::{
@@ -32,7 +36,7 @@ use crate::ai::{
 };
 use crate::error::Result;
 use crate::pathfinding::AStarPathFinder;
-use crate::pgs::PhysicalGameState;
+use crate::pgs::{PhysicalGameState, TERRAIN_WALL};
 use crate::state::GameState;
 use crate::units::{Unit, UnitTypeId, UnitTypeTable};
 use crate::PlayerAction;
@@ -49,6 +53,24 @@ pub trait UnitScript {
     fn clone_box(&self) -> Box<dyn UnitScript>;
 
     fn class_name(&self) -> &'static str;
+
+    /// Internal fast path used by `UnitScriptsAI`: identical to
+    /// [`UnitScript::get_action`] except that the resource usage of the actions
+    /// already in progress is supplied by the caller.
+    ///
+    /// Java recomputes that usage inside every `GameState.isUnitActionAllowed`
+    /// call; the state cannot change during one `getAction`, so the usage can be
+    /// computed once per decision instead. The default implementation keeps
+    /// third-party scripts correct by ignoring the hint.
+    #[doc(hidden)]
+    fn get_action_with_base_usage(
+        &mut self,
+        unit: &Unit,
+        gs: &GameState,
+        _base_usage: &ResourceUsage,
+    ) -> Option<UnitAction> {
+        self.get_action(unit, gs)
+    }
 }
 
 impl Clone for Box<dyn UnitScript> {
@@ -63,6 +85,203 @@ fn execute_action(action: &mut AbstractAction, gs: &GameState) -> Option<UnitAct
     }
     let mut resource_usage = ResourceUsage::default();
     action.execute(gs, &mut resource_usage)
+}
+
+/// `GameState::is_unit_action_allowed`, with the resource usage of the actions
+/// already in progress supplied by the caller instead of recomputed.
+///
+/// `AbstractAction::execute` is reproduced below so that the check can use a
+/// cached base usage. The caller (`UnitScriptsAI`/`PGSAI`) computes that usage
+/// once per decision, and the state does not change while the decision is
+/// being built, so the accept/reject result is identical to calling
+/// `GameState::is_unit_action_allowed` for every script action.
+fn action_allowed_with_base(
+    gs: &GameState,
+    unit: &Unit,
+    action: &UnitAction,
+    base_usage: &ResourceUsage,
+) -> bool {
+    if action.action_type == TYPE_MOVE {
+        let x2 = unit.x + DIRECTION_OFFSET_X[action.parameter as usize];
+        let y2 = unit.y + DIRECTION_OFFSET_Y[action.parameter as usize];
+        if x2 < 0
+            || y2 < 0
+            || x2 >= gs.pgs().width()
+            || y2 >= gs.pgs().height()
+            || gs.pgs().get_terrain(x2, y2) == TERRAIN_WALL
+            || gs.pgs().get_unit_at(x2, y2).is_some()
+        {
+            return false;
+        }
+    }
+    action
+        .resource_usage(unit, gs.pgs(), gs.utt())
+        .consistent_with(base_usage, gs.pgs())
+}
+
+/// [`execute_action`] with a cached base resource usage.
+///
+/// This mirrors `AbstractAction::execute` branch by branch. The only change is
+/// that the final legality check uses `base_usage`, which is what
+/// `GameState::is_unit_action_allowed` would rebuild from `gs` on every call.
+/// The `CRanged*` variants are not used by PGSAI's scripts and delegate to the
+/// shared implementation.
+fn execute_action_with_base_usage(
+    action: &mut AbstractAction,
+    gs: &GameState,
+    base_usage: &ResourceUsage,
+) -> Option<UnitAction> {
+    if action.completed(gs) {
+        return None;
+    }
+    let mut resource_usage = ResourceUsage::default();
+    // `AbstractAction::Train` relies on `abstraction::train_score`, which is
+    // private to the abstraction module. Training scripts are only used by
+    // bases/barracks (two or three units), so falling back to the shared
+    // implementation costs one extra base-usage scan per such unit while
+    // avoiding a duplicate of that helper.
+    if matches!(action, AbstractAction::Train { .. }) {
+        return action.execute(gs, &mut resource_usage);
+    }
+    match action {
+        AbstractAction::Move { unit, x, y, pf } => {
+            let unit = gs.pgs().get_unit_by_slot(*unit)?.clone();
+            let target = *x + *y * gs.pgs().width();
+            let action = pf
+                .borrow_mut()
+                .find_path(&unit, target as usize, gs, Some(&resource_usage))?;
+            action_allowed_with_base(gs, &unit, &action, base_usage).then_some(action)
+        }
+        AbstractAction::Train {
+            unit,
+            type_id,
+            completed,
+        } => {
+            // Handled above by the shared implementation; keep the binding
+            // explicit so the match stays exhaustive if the guard moves.
+            let _ = (unit, type_id, completed);
+            unreachable!("Train actions use AbstractAction::execute")
+        }
+        AbstractAction::Build {
+            unit,
+            type_id,
+            x,
+            y,
+            pf,
+        } => {
+            let unit = gs.pgs().get_unit_by_slot(*unit)?.clone();
+            let target = *x + *y * gs.pgs().width();
+            if let Some(action) = pf.borrow_mut().find_path_to_adjacent_position(
+                &unit,
+                target as usize,
+                gs,
+                Some(&resource_usage),
+            ) {
+                return action_allowed_with_base(gs, &unit, &action, base_usage).then_some(action);
+            }
+            let direction = if *x == unit.x && *y == unit.y - 1 {
+                Some(DIRECTION_UP)
+            } else if *x == unit.x + 1 && *y == unit.y {
+                Some(DIRECTION_RIGHT)
+            } else if *x == unit.x && *y == unit.y + 1 {
+                Some(DIRECTION_DOWN)
+            } else if *x == unit.x - 1 && *y == unit.y {
+                Some(DIRECTION_LEFT)
+            } else {
+                None
+            }?;
+            let action = UnitAction::with_unit_type(TYPE_PRODUCE, direction, *type_id);
+            action_allowed_with_base(gs, &unit, &action, base_usage).then_some(action)
+        }
+        AbstractAction::Harvest {
+            unit,
+            target,
+            base,
+            pf,
+        } => {
+            let unit = gs.pgs().get_unit_by_slot(*unit)?.clone();
+            let (target, direction_type) = if unit.resources == 0 {
+                let target = target.and_then(|slot| gs.pgs().get_unit_by_slot(slot))?;
+                (target, TYPE_HARVEST)
+            } else {
+                let target = base.and_then(|slot| gs.pgs().get_unit_by_slot(slot))?;
+                (target, TYPE_RETURN)
+            };
+            let target_position = target.x + target.y * gs.pgs().width();
+            if let Some(action) = pf.borrow_mut().find_path_to_adjacent_position(
+                &unit,
+                target_position as usize,
+                gs,
+                Some(&resource_usage),
+            ) {
+                return action_allowed_with_base(gs, &unit, &action, base_usage).then_some(action);
+            }
+            let direction = if target.x == unit.x && target.y == unit.y - 1 {
+                Some(DIRECTION_UP)
+            } else if target.x == unit.x + 1 && target.y == unit.y {
+                Some(DIRECTION_RIGHT)
+            } else if target.x == unit.x && target.y == unit.y + 1 {
+                Some(DIRECTION_DOWN)
+            } else if target.x == unit.x - 1 && target.y == unit.y {
+                Some(DIRECTION_LEFT)
+            } else {
+                None
+            }?;
+            let action = UnitAction::with_parameter(direction_type, direction);
+            action_allowed_with_base(gs, &unit, &action, base_usage).then_some(action)
+        }
+        AbstractAction::Attack { unit, target, pf } => {
+            let unit = gs.pgs().get_unit_by_slot(*unit)?.clone();
+            let target = gs.pgs().get_unit_by_slot(*target)?.clone();
+            let dx = target.x - unit.x;
+            let dy = target.y - unit.y;
+            let attack_range = gs.utt().get_unit_type(unit.type_id)?.attack_range;
+            if dx * dx + dy * dy <= attack_range * attack_range {
+                return Some(UnitAction::attack_location(target.x, target.y));
+            }
+            let target_position = target.x + target.y * gs.pgs().width();
+            let action = pf.borrow_mut().find_path_to_position_in_range(
+                &unit,
+                target_position as usize,
+                attack_range,
+                gs,
+                Some(&resource_usage),
+            )?;
+            action_allowed_with_base(gs, &unit, &action, base_usage).then_some(action)
+        }
+        AbstractAction::Idle { unit } => {
+            let unit = gs.pgs().get_unit_by_slot(*unit)?.clone();
+            let unit_type = gs.utt().get_unit_type(unit.type_id)?;
+            if !unit_type.can_attack {
+                return None;
+            }
+            for target in &gs.pgs().units {
+                if target.player < 0 || target.player == unit.player {
+                    continue;
+                }
+                let dx = target.x - unit.x;
+                let dy = target.y - unit.y;
+                if dx * dx + dy * dy <= unit_type.attack_range * unit_type.attack_range {
+                    return Some(UnitAction::attack_location(target.x, target.y));
+                }
+            }
+            None
+        }
+        AbstractAction::CRangedTactic(action) => action.execute(gs, &mut resource_usage),
+        AbstractAction::CRangedAttack(action) => action.execute(gs, &mut resource_usage),
+    }
+}
+
+/// `PlayerAction::fill_with_nones` without the intermediate `Vec<Unit>` clone.
+fn fill_with_nones(pa: &mut PlayerAction, gs: &GameState, p_id: i32, duration: i32) {
+    for u in gs.get_units() {
+        if u.player == p_id
+            && gs.get_action_assignment(u).is_none()
+            && !pa.actions.iter().any(|(unit, _)| unit.slot == u.slot)
+        {
+            pa.add_unit_action(u.clone(), UnitAction::none(duration));
+        }
+    }
 }
 
 /// `UnitScriptAttack`.
@@ -95,6 +314,15 @@ impl UnitScriptAttack {
 impl UnitScript for UnitScriptAttack {
     fn get_action(&mut self, _unit: &Unit, gs: &GameState) -> Option<UnitAction> {
         execute_action(self.action.as_mut()?, gs)
+    }
+
+    fn get_action_with_base_usage(
+        &mut self,
+        _unit: &Unit,
+        gs: &GameState,
+        base_usage: &ResourceUsage,
+    ) -> Option<UnitAction> {
+        execute_action_with_base_usage(self.action.as_mut()?, gs, base_usage)
     }
 
     fn instantiate(&self, unit: &Unit, gs: &GameState) -> Option<Box<dyn UnitScript>> {
@@ -170,14 +398,46 @@ impl UnitScript for UnitScriptHarvest {
         execute_action(self.action.as_mut()?, gs)
     }
 
+    fn get_action_with_base_usage(
+        &mut self,
+        _unit: &Unit,
+        gs: &GameState,
+        base_usage: &ResourceUsage,
+    ) -> Option<UnitAction> {
+        execute_action_with_base_usage(self.action.as_mut()?, gs, base_usage)
+    }
+
     fn instantiate(&self, unit: &Unit, gs: &GameState) -> Option<Box<dyn UnitScript>> {
-        let target = Self::closest_unit_of_type(unit, gs, self.resource_type, None)?;
-        let base = Self::closest_unit_of_type(unit, gs, self.base_type, Some(unit.player))?;
+        // Java performs two separate scans here (resource, then own base). Both
+        // minima are independent, so one pass over the unit list selects the
+        // same targets while halving the scan cost.
+        let resource_type = self.resource_type?;
+        let base_type = self.base_type?;
+        let mut target: Option<&Unit> = None;
+        let mut target_distance = 0;
+        let mut base: Option<&Unit> = None;
+        let mut base_distance = 0;
+        for other in gs.pgs().units.iter() {
+            if other.type_id == resource_type {
+                let distance = (other.x - unit.x).abs() + (other.y - unit.y).abs();
+                if target.is_none() || distance < target_distance {
+                    target = Some(other);
+                    target_distance = distance;
+                }
+            }
+            if other.type_id == base_type && other.player == unit.player {
+                let distance = (other.x - unit.x).abs() + (other.y - unit.y).abs();
+                if base.is_none() || distance < base_distance {
+                    base = Some(other);
+                    base_distance = distance;
+                }
+            }
+        }
         Some(Box::new(Self {
             action: Some(AbstractAction::Harvest {
                 unit: unit.slot,
-                target: Some(target.slot),
-                base: Some(base.slot),
+                target: Some(target?.slot),
+                base: Some(base?.slot),
                 pf: self.pf.clone(),
             }),
             pf: self.pf.clone(),
@@ -219,12 +479,23 @@ impl UnitScriptBuild {
     /// Java scans x-major and only requires that no unit currently occupies the
     /// cell. Terrain is deliberately not checked.
     pub fn find_building_position(unit: &Unit, pgs: &PhysicalGameState) -> i32 {
+        let width = pgs.width();
+        let height = pgs.height();
+        // `get_unit_at` is a linear scan over the units; filling an occupancy
+        // grid once is equivalent and turns the Java O(cells*units) scan into
+        // O(cells+units).
+        let mut occupied = vec![false; (width * height).max(0) as usize];
+        for other in &pgs.units {
+            if other.x >= 0 && other.y >= 0 && other.x < width && other.y < height {
+                occupied[(other.x + other.y * width) as usize] = true;
+            }
+        }
         let mut best_pos = -1;
         let mut best_score = 0;
-        for x in 0..pgs.width() {
-            for y in 0..pgs.height() {
-                let pos = x + y * pgs.width();
-                if pgs.get_unit_at(x, y).is_none() {
+        for x in 0..width {
+            for y in 0..height {
+                let pos = x + y * width;
+                if !occupied[pos as usize] {
                     let score = -((unit.x - x).abs() + (unit.y - y).abs());
                     if best_pos == -1 || score > best_score {
                         best_pos = pos;
@@ -240,6 +511,15 @@ impl UnitScriptBuild {
 impl UnitScript for UnitScriptBuild {
     fn get_action(&mut self, _unit: &Unit, gs: &GameState) -> Option<UnitAction> {
         execute_action(self.action.as_mut()?, gs)
+    }
+
+    fn get_action_with_base_usage(
+        &mut self,
+        _unit: &Unit,
+        gs: &GameState,
+        base_usage: &ResourceUsage,
+    ) -> Option<UnitAction> {
+        execute_action_with_base_usage(self.action.as_mut()?, gs, base_usage)
     }
 
     fn instantiate(&self, unit: &Unit, gs: &GameState) -> Option<Box<dyn UnitScript>> {
@@ -298,6 +578,15 @@ impl UnitScript for UnitScriptIdle {
         execute_action(self.action.as_mut()?, gs)
     }
 
+    fn get_action_with_base_usage(
+        &mut self,
+        _unit: &Unit,
+        gs: &GameState,
+        base_usage: &ResourceUsage,
+    ) -> Option<UnitAction> {
+        execute_action_with_base_usage(self.action.as_mut()?, gs, base_usage)
+    }
+
     fn instantiate(&self, unit: &Unit, _gs: &GameState) -> Option<Box<dyn UnitScript>> {
         Some(Box::new(Self {
             action: Some(AbstractAction::Idle { unit: unit.slot }),
@@ -333,6 +622,15 @@ impl UnitScriptTrain {
 impl UnitScript for UnitScriptTrain {
     fn get_action(&mut self, _unit: &Unit, gs: &GameState) -> Option<UnitAction> {
         execute_action(self.action.as_mut()?, gs)
+    }
+
+    fn get_action_with_base_usage(
+        &mut self,
+        _unit: &Unit,
+        gs: &GameState,
+        base_usage: &ResourceUsage,
+    ) -> Option<UnitAction> {
+        execute_action_with_base_usage(self.action.as_mut()?, gs, base_usage)
     }
 
     fn instantiate(&self, unit: &Unit, _gs: &GameState) -> Option<Box<dyn UnitScript>> {
@@ -448,7 +746,8 @@ impl AI for UnitScriptsAI {
 
     fn get_action(&mut self, player: i32, gs: &GameState) -> Result<PlayerAction> {
         let mut player_action = PlayerAction::new();
-        let mut resource_usage = gs.get_resource_usage();
+        let base_usage = gs.get_resource_usage();
+        let mut resource_usage = base_usage.clone();
         for unit in gs.get_units() {
             if unit.player != player || gs.get_action_assignment(unit).is_some() {
                 continue;
@@ -473,7 +772,7 @@ impl AI for UnitScriptsAI {
             let Some(script) = script.as_mut() else {
                 continue;
             };
-            let Some(action) = script.get_action(unit, gs) else {
+            let Some(action) = script.get_action_with_base_usage(unit, gs, &base_usage) else {
                 continue;
             };
             let action_usage = action.resource_usage(unit, gs.pgs(), gs.utt());
@@ -482,7 +781,7 @@ impl AI for UnitScriptsAI {
                 player_action.add_unit_action(unit.clone(), action);
             }
         }
-        player_action.fill_with_nones(gs, player, 10);
+        fill_with_nones(&mut player_action, gs, player, 10);
         Ok(player_action)
     }
 
@@ -522,6 +821,106 @@ impl AI for UnitScriptsAI {
                 ParameterValue::None,
             ),
         ]
+    }
+}
+
+/// Borrowed equivalent of `UnitScriptsAI` used for PGSAI rollouts.
+///
+/// Java's `UnitScriptsAI` stores references to the caller's script array and to
+/// the shared `allScripts`/`defaultScript` objects; it never copies them. The
+/// Rust port used to deep-clone the whole script map for every playout, which
+/// dominates the meager work of a short rollout. This type borrows the same
+/// objects and only allocates when Java itself would write a fallback entry into
+/// its script map.
+struct PlayoutScriptsAI<'a> {
+    scripts_input: &'a [Option<Box<dyn UnitScript>>],
+    units_input: &'a [Unit],
+    /// Java's `HashMap<Long, UnitScript>`, restricted to entries written by the
+    /// fallback path. Input units are looked up from `scripts_input` directly.
+    scripts: Vec<(u64, Option<Box<dyn UnitScript>>)>,
+    all_scripts: &'a HashMap<UnitTypeId, Vec<Box<dyn UnitScript>>>,
+    default_script: &'a dyn UnitScript,
+}
+
+impl<'a> PlayoutScriptsAI<'a> {
+    fn new(
+        scripts_input: &'a [Option<Box<dyn UnitScript>>],
+        units_input: &'a [Unit],
+        all_scripts: &'a HashMap<UnitTypeId, Vec<Box<dyn UnitScript>>>,
+        default_script: &'a dyn UnitScript,
+    ) -> Self {
+        Self {
+            scripts_input,
+            units_input,
+            scripts: Vec::new(),
+            all_scripts,
+            default_script,
+        }
+    }
+
+    fn input_script(&self, id: u64) -> Option<&dyn UnitScript> {
+        for (index, script) in self.scripts_input.iter().enumerate() {
+            if self.units_input.get(index).is_some_and(|unit| unit.id == id) {
+                return script.as_deref();
+            }
+        }
+        None
+    }
+
+    fn put_script(&mut self, id: u64, script: Option<Box<dyn UnitScript>>) {
+        if let Some((_, existing)) = self.scripts.iter_mut().find(|(key, _)| *key == id) {
+            *existing = script;
+        } else {
+            self.scripts.push((id, script));
+        }
+    }
+
+    fn get_action(&mut self, player: i32, gs: &GameState) -> PlayerAction {
+        let mut player_action = PlayerAction::new();
+        let base_usage = gs.get_resource_usage();
+        let mut resource_usage = base_usage.clone();
+        for unit in gs.get_units() {
+            if unit.player != player || gs.get_action_assignment(unit).is_some() {
+                continue;
+            }
+
+            let mut script = match self.scripts.iter().find(|(key, _)| *key == unit.id) {
+                // Entry written by an earlier fallback (possibly null).
+                Some((_, script)) => script
+                    .as_ref()
+                    .and_then(|script| script.instantiate(unit, gs)),
+                // Input unit: Java's map still holds the caller's script object.
+                None => self
+                    .input_script(unit.id)
+                    .and_then(|script| script.instantiate(unit, gs)),
+            };
+            if script.is_none() {
+                // New unit, or the stored script could not be re-instantiated.
+                script = self
+                    .all_scripts
+                    .get(&unit.type_id)
+                    .and_then(|scripts| scripts.first())
+                    .and_then(|template| template.instantiate(unit, gs));
+                if script.is_none() {
+                    script = self.default_script.instantiate(unit, gs);
+                }
+                self.put_script(unit.id, script.as_ref().map(|script| script.clone_box()));
+            }
+
+            let Some(script) = script.as_mut() else {
+                continue;
+            };
+            let Some(action) = script.get_action_with_base_usage(unit, gs, &base_usage) else {
+                continue;
+            };
+            let action_usage = action.resource_usage(unit, gs.pgs(), gs.utt());
+            if resource_usage.consistent_with(&action_usage, gs.pgs()) {
+                resource_usage.merge(&action_usage);
+                player_action.add_unit_action(unit.clone(), action);
+            }
+        }
+        fill_with_nones(&mut player_action, gs, player, 10);
+        player_action
     }
 }
 
@@ -693,76 +1092,91 @@ impl PGSAI {
 
                 let unit = &units[unit_index];
                 let mut best_evaluation = 0.0f64;
-                let mut best_script: Option<Box<dyn UnitScript>> = None;
-                let candidates: Vec<Box<dyn UnitScript>> = self
-                    .scripts
-                    .get(&unit.type_id)
-                    .map(|scripts| scripts.iter().map(|script| script.clone_box()).collect())
-                    .unwrap_or_default();
-                for candidate in candidates {
-                    if let Some(instance) = candidate.instantiate(unit, gs) {
-                        scripts_to_improve[unit_index] = Some(instance);
-                        let evaluation = self.playout(
-                            player,
-                            scripts_to_improve,
-                            units,
-                            other_scripts,
-                            other_units,
-                            gs,
-                        )?;
-                        if best_script.is_none() || evaluation > best_evaluation {
-                            best_script = Some(candidate);
-                            best_evaluation = evaluation;
+                let mut best_index: Option<usize> = None;
+                // Java iterates the shared script templates directly; keep the
+                // full candidate list borrowed and clone only the chosen
+                // template once, at the end of the unit.
+                if let Some(candidates) = self.scripts.get(&unit.type_id) {
+                    for (candidate_index, candidate) in candidates.iter().enumerate() {
+                        if let Some(instance) = candidate.instantiate(unit, gs) {
+                            scripts_to_improve[unit_index] = Some(instance);
+                            let evaluation = playout(
+                                &mut self.nplayouts,
+                                self.lookahead,
+                                &*self.evaluation,
+                                &self.scripts,
+                                &*self.default_script,
+                                player,
+                                scripts_to_improve,
+                                units,
+                                other_scripts,
+                                other_units,
+                                gs,
+                            )?;
+                            if best_index.is_none() || evaluation > best_evaluation {
+                                best_index = Some(candidate_index);
+                                best_evaluation = evaluation;
+                            }
                         }
                     }
+                    scripts_to_improve[unit_index] =
+                        best_index.map(|index| candidates[index].clone_box());
+                } else {
+                    scripts_to_improve[unit_index] = None;
                 }
-                scripts_to_improve[unit_index] = best_script;
             }
         }
         Ok(())
     }
+}
 
-    #[allow(clippy::too_many_arguments)]
-    fn playout(
-        &mut self,
-        player: i32,
-        scripts1: &[Option<Box<dyn UnitScript>>],
-        units1: &[Unit],
-        scripts2: &[Option<Box<dyn UnitScript>>],
-        units2: &[Unit],
-        gs: &GameState,
-    ) -> Result<f64> {
-        self.nplayouts += 1;
-        let scripts_map = clone_script_map(&self.scripts);
-        let mut ai1 = UnitScriptsAI::new(
-            scripts1.to_vec(),
-            units1.to_vec(),
-            scripts_map.clone(),
-            self.default_script.clone_box(),
-        );
-        let mut ai2 = UnitScriptsAI::new(
-            scripts2.to_vec(),
-            units2.to_vec(),
-            scripts_map,
-            self.default_script.clone_box(),
-        );
-        let mut state = gs.clone();
-        ai1.reset();
-        ai2.reset();
-        let time_limit = state.get_time() + self.lookahead;
-        let mut gameover = false;
-        while !gameover && state.get_time() < time_limit {
-            if state.is_complete() {
-                gameover = state.cycle()?;
-            } else {
-                let mut action1 = ai1.get_action(player, &state)?;
-                state.issue(&mut action1);
-                let mut action2 = ai2.get_action(1 - player, &state)?;
-                state.issue(&mut action2);
-            }
+/// `GameState::is_complete` for rollout states.
+///
+/// Inside a PGSAI rollout every assignment targets an existing, non-neutral
+/// unit and there is at most one assignment per slot (`put_assignment`
+/// enforces that), so completeness is equivalent to "one assignment per
+/// non-neutral unit". Counting is a single pass instead of the per-unit
+/// assignment scan; the debug assertion pins the equivalence in tests.
+fn rollout_is_complete(gs: &GameState) -> bool {
+    let needed = gs.get_units().iter().filter(|unit| unit.player != -1).count();
+    let complete = gs.unit_actions.len() == needed;
+    debug_assert_eq!(complete, gs.is_complete());
+    complete
+}
+
+/// One PGSAI playout. Mirrors Java's `PGSAI.playout`: both `UnitScriptsAI`
+/// instances share the live script templates, and only the state is cloned.
+#[allow(clippy::too_many_arguments)]
+fn playout(
+    nplayouts: &mut i32,
+    lookahead: i32,
+    evaluation: &dyn EvaluationFunction,
+    all_scripts: &HashMap<UnitTypeId, Vec<Box<dyn UnitScript>>>,
+    default_script: &dyn UnitScript,
+    player: i32,
+    scripts1: &[Option<Box<dyn UnitScript>>],
+    units1: &[Unit],
+    scripts2: &[Option<Box<dyn UnitScript>>],
+    units2: &[Unit],
+    gs: &GameState,
+) -> Result<f64> {
+    *nplayouts += 1;
+    let mut ai1 = PlayoutScriptsAI::new(scripts1, units1, all_scripts, default_script);
+    let mut ai2 = PlayoutScriptsAI::new(scripts2, units2, all_scripts, default_script);
+    let mut state = gs.clone();
+    let time_limit = state.get_time() + lookahead;
+    let mut gameover = false;
+    while !gameover && state.get_time() < time_limit {
+        if rollout_is_complete(&state) {
+            gameover = state.cycle()?;
+        } else {
+            let mut action1 = ai1.get_action(player, &state);
+            state.issue(&mut action1);
+            let mut action2 = ai2.get_action(1 - player, &state);
+            state.issue(&mut action2);
         }
-        Ok(self.evaluation.evaluate(player, 1 - player, &state) as f64)
     }
+    Ok(evaluation.evaluate(player, 1 - player, &state) as f64)
 }
 
 impl AI for PGSAI {
@@ -827,7 +1241,8 @@ impl AI for PGSAI {
         }
 
         let mut player_action = PlayerAction::new();
-        let mut resource_usage = gs.get_resource_usage();
+        let base_usage = gs.get_resource_usage();
+        let mut resource_usage = base_usage.clone();
         for (index, unit) in player_units.iter().enumerate() {
             if gs.get_action_assignment(unit).is_some() {
                 continue;
@@ -838,7 +1253,7 @@ impl AI for PGSAI {
             let Some(mut instance) = script.instantiate(unit, gs) else {
                 continue;
             };
-            let Some(action) = instance.get_action(unit, gs) else {
+            let Some(action) = instance.get_action_with_base_usage(unit, gs, &base_usage) else {
                 continue;
             };
             let action_usage = action.resource_usage(unit, gs.pgs(), gs.utt());
@@ -847,7 +1262,7 @@ impl AI for PGSAI {
                 resource_usage.merge(&action_usage);
             }
         }
-        player_action.fill_with_nones(gs, player, 10);
+        fill_with_nones(&mut player_action, gs, player, 10);
         Ok(player_action)
     }
 
@@ -940,5 +1355,124 @@ impl fmt::Display for PGSAI {
             self.r,
             self.evaluation.name()
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::action::PlayerActionGenerator;
+    use crate::ai::abstraction::shared_path_finder;
+    use crate::pathfinding::AStarPathFinder;
+    use std::path::{Path, PathBuf};
+
+    fn map_path(name: &str) -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../..")
+            .join(name)
+    }
+
+    fn script_templates(utt: &UnitTypeTable) -> Vec<Box<dyn UnitScript>> {
+        let pf = shared_path_finder(AStarPathFinder::default());
+        vec![
+            Box::new(UnitScriptHarvest::new(pf.clone(), utt)),
+            Box::new(UnitScriptBuild::new(pf.clone(), utt.index_of_name("Barracks"))),
+            Box::new(UnitScriptBuild::new(pf.clone(), utt.index_of_name("Base"))),
+            Box::new(UnitScriptAttack::new(pf.clone())),
+            Box::new(UnitScriptIdle::new()),
+            Box::new(UnitScriptTrain::new(utt.index_of_name("Worker"))),
+            Box::new(UnitScriptTrain::new(utt.index_of_name("Light"))),
+        ]
+    }
+
+    fn next_action(gs: &GameState, player: i32) -> Option<PlayerAction> {
+        let mut generator = PlayerActionGenerator::new(gs, player, 10).ok()?;
+        generator.get_next_action(None)
+    }
+
+    /// The cached-base executor must accept/reject and return exactly what
+    /// `AbstractAction::execute` (and therefore `GameState::is_unit_action_allowed`)
+    /// does on states with pending actions.
+    #[test]
+    fn cached_base_execution_matches_shared_execution() {
+        for map in ["maps/8x8/basesWorkers8x8.xml", "maps/melee14x12Mixed18.xml"] {
+            let utt = UnitTypeTable::new(1, 1);
+            let pgs = PhysicalGameState::load(map_path(map).to_str().unwrap(), &utt).unwrap();
+            let mut gs = GameState::new(pgs, utt.clone());
+            let templates = script_templates(&utt);
+            for round in 0..3 {
+                for player in 0..2 {
+                    if let Some(mut action) = next_action(&gs, player) {
+                        gs.issue(&mut action);
+                    }
+                    for unit in gs.get_units() {
+                        for template in &templates {
+                            let mut slow = match template.instantiate(unit, &gs) {
+                                Some(script) => script,
+                                None => continue,
+                            };
+                            let mut fast = match template.instantiate(unit, &gs) {
+                                Some(script) => script,
+                                None => continue,
+                            };
+                            let base = gs.get_resource_usage();
+                            let fast_action = fast.get_action_with_base_usage(unit, &gs, &base);
+                            let slow_action = slow.get_action(unit, &gs);
+                            match (fast_action, slow_action) {
+                                (None, None) => {}
+                                (Some(fast_action), Some(slow_action)) => {
+                                    assert!(
+                                        fast_action.java_eq(&slow_action),
+                                        "{map} round {round}: fast {fast_action:?} != slow {slow_action:?}"
+                                    );
+                                    assert_eq!(
+                                        fast_action.resource_usage(unit, gs.pgs(), gs.utt()),
+                                        slow_action.resource_usage(unit, gs.pgs(), gs.utt())
+                                    );
+                                }
+                                (fast_action, slow_action) => panic!(
+                                    "{map} round {round}: fast {fast_action:?} vs slow {slow_action:?}"
+                                ),
+                            }
+                        }
+                    }
+                }
+                gs.cycle().unwrap();
+            }
+        }
+    }
+
+    /// The occupancy-grid building scan must pick the same cell as Java's
+    /// `getUnitAt` scan (x-major, strict improvement).
+    #[test]
+    fn building_position_matches_linear_scan() {
+        fn reference(unit: &Unit, pgs: &PhysicalGameState) -> i32 {
+            let mut best_pos = -1;
+            let mut best_score = 0;
+            for x in 0..pgs.width() {
+                for y in 0..pgs.height() {
+                    let pos = x + y * pgs.width();
+                    if pgs.get_unit_at(x, y).is_none() {
+                        let score = -((unit.x - x).abs() + (unit.y - y).abs());
+                        if best_pos == -1 || score > best_score {
+                            best_pos = pos;
+                            best_score = score;
+                        }
+                    }
+                }
+            }
+            best_pos
+        }
+
+        for map in ["maps/8x8/basesWorkers8x8.xml", "maps/melee14x12Mixed18.xml"] {
+            let utt = UnitTypeTable::new(1, 1);
+            let pgs = PhysicalGameState::load(map_path(map).to_str().unwrap(), &utt).unwrap();
+            for unit in &pgs.units {
+                assert_eq!(
+                    UnitScriptBuild::find_building_position(unit, &pgs),
+                    reference(unit, &pgs)
+                );
+            }
+        }
     }
 }

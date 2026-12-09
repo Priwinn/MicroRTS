@@ -136,11 +136,15 @@ impl Sampling {
         let mut eval_mean = 0.0;
         for step in 0..num_eval {
             let mut action = player_action.clone();
-            let gs2 = gs.clone_issue(&mut action);
-            let mut gs3 = gs2.clone();
-            let lookahead_time = gs3.get_time() + self.look_ahead;
+            let mut gs3 = gs.clone_issue(&mut action);
+            // Java clones twice here (`cloneIssue` followed by `clone`), but the
+            // intermediate state is not observed: simulating the owned result of
+            // `cloneIssue` directly leaves the rollout bit-identical and avoids
+            // one full game-state copy per evaluation.
+            let start_time = gs3.get_time();
+            let lookahead_time = start_time + self.look_ahead;
             self.simulate(&mut gs3, lookahead_time)?;
-            let time = gs3.get_time() - gs2.get_time();
+            let time = gs3.get_time() - start_time;
             let eval = self.eval_function.evaluate(player, 1 - player, &gs3) as f64
                 * 0.99f64.powf(time as f64 / 10.0);
             eval_mean = (step as f64 * eval_mean + eval) / (step + 1) as f64;
