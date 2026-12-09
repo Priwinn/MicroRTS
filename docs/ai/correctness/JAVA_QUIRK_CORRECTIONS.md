@@ -194,7 +194,7 @@ Tests: `rust/crates/microrts/tests/ai_fixed_droplet_grojo.rs`.
 
 ML models are not exposed as standalone registry AIs, so no registry names
 were added. Tests: `rust/crates/microrts/tests/ai_machinelearning_fixed.rs`.
-Audit detail: `docs/ML_QUIRK_CORRECTIONS.md`.
+Audit detail: `docs/ai/correctness/ML_QUIRK_CORRECTIONS.md`.
 
 ## Izanagi/MixedBot/Tiamat corrected variants
 

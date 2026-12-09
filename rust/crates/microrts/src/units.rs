@@ -2,7 +2,7 @@
 //!
 //! This is a faithful port of `rts.units.UnitType`, `rts.units.UnitTypeTable`,
 //! `rts.units.Unit` and `rts.Player`. See the quirk list in
-//! `docs/RUST_MIGRATION_PLAN.md`.
+//! `docs/migration/RUST_MIGRATION_PLAN.md`.
 
 use crate::error::{Error, Result};
 use crate::json;

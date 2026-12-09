@@ -1,8 +1,8 @@
 # AI performance: Java vs Rust
 
 Branch: `rust-migration/ai-ecosystem`.
-Companion reports: [`PERFORMANCE.md`](PERFORMANCE.md) for the engine core,
-[`AI_PORT_STATUS.md`](AI_PORT_STATUS.md) for port coverage and correctness.
+Companion reports: [`PERFORMANCE.md`](../../engine/PERFORMANCE.md) for the engine core,
+[`AI_PORT_STATUS.md`](../../migration/AI_PORT_STATUS.md) for port coverage and correctness.
 
 This report measures the ported controllers, not the game engine. It answers two
 questions:
@@ -39,11 +39,11 @@ sub-millisecond abstraction totals as order-of-magnitude measurements.
 
 These are the post-optimization Java-vs-Rust numbers and supersede the
 pre-optimization tables later in this report. Raw data:
-[`ai_benchmark_fixed_8x8_optimized.csv`](ai_benchmark_fixed_8x8_optimized.csv),
-[`ai_benchmark_fixed_melee_optimized.csv`](ai_benchmark_fixed_melee_optimized.csv),
-[`ai_benchmark_time50_optimized.csv`](ai_benchmark_time50_optimized.csv),
-[`ai_benchmark_time50_first_optimized.csv`](ai_benchmark_time50_first_optimized.csv),
-[`ai_benchmark_time50_bots_optimized.csv`](ai_benchmark_time50_bots_optimized.csv).
+[`ai_benchmark_fixed_8x8_optimized.csv`](data/ai_benchmark_fixed_8x8_optimized.csv),
+[`ai_benchmark_fixed_melee_optimized.csv`](data/ai_benchmark_fixed_melee_optimized.csv),
+[`ai_benchmark_time50_optimized.csv`](data/ai_benchmark_time50_optimized.csv),
+[`ai_benchmark_time50_first_optimized.csv`](data/ai_benchmark_time50_first_optimized.csv),
+[`ai_benchmark_time50_bots_optimized.csv`](data/ai_benchmark_time50_bots_optimized.csv).
 
 ### Fixed computation
 
@@ -115,7 +115,7 @@ this section are the initial pre-optimization baseline; see
 | Everything else | native deterministic settings |
 
 The run used 40 cycles, seed `12345`, `AI_ISOLATE_UNIT_IDS=1`, and is stored in
-[`ai_benchmark_fixed_8x8.csv`](ai_benchmark_fixed_8x8.csv).
+[`ai_benchmark_fixed_8x8.csv`](data/ai_benchmark_fixed_8x8.csv).
 
 ### 8x8 (`basesWorkers8x8`)
 
@@ -196,7 +196,7 @@ their fixed-computation results above are valid. `IDABCD` is bounded by its
 
 The remaining 26 controllers are in the table below (40 cycles, seed `12345`,
 one warmup, `AI_ISOLATE_UNIT_IDS=1`). The raw data is
-[`ai_benchmark_fixed_melee.csv`](ai_benchmark_fixed_melee.csv).
+[`ai_benchmark_fixed_melee.csv`](data/ai_benchmark_fixed_melee.csv).
 
 | Controller | Java (ms) | Rust (ms) | Speedup |
 | --- | ---: | ---: | ---: |
@@ -260,7 +260,7 @@ MCTS classes use unseedable `Random` instances. Comparing averages over a whole
 diverged game would compare different positions. The fair iteration comparison
 is therefore the **first cycle**, before divergence, where both sides search the
 same initial position with the same 50 ms cap. Those results are in
-[`ai_benchmark_time50_first.csv`](ai_benchmark_time50_first.csv); each value is
+[`ai_benchmark_time50_first.csv`](data/ai_benchmark_time50_first.csv); each value is
 the mean of the two players.
 
 ### MCTS runs completed in a 50 ms cycle
@@ -300,7 +300,7 @@ Interpretation:
 These controllers either terminate before the 50 ms cap (AHTN) or spend the
 budget inside their own search (Puppet, IDABCD, MonteCarlo). The table reports
 total AI milliseconds over the same 20-cycle match from
-[`ai_benchmark_time50.csv`](ai_benchmark_time50.csv). When both sides are truly
+[`ai_benchmark_time50.csv`](data/ai_benchmark_time50.csv). When both sides are truly
 budget-bound, a time ratio near 1 is expected; it does not mean the Rust search
 is not faster.
 
@@ -464,13 +464,13 @@ variables when it exits.
 
 ## Artifacts
 
-- [`ai_benchmark_fixed_8x8.csv`](ai_benchmark_fixed_8x8.csv)
-- [`ai_benchmark_fixed_melee.csv`](ai_benchmark_fixed_melee.csv)
-- [`ai_benchmark_time50.csv`](ai_benchmark_time50.csv)
-- [`ai_benchmark_time50_first.csv`](ai_benchmark_time50_first.csv)
-- [`ai_benchmark_time50_bots.csv`](ai_benchmark_time50_bots.csv)
-- [`ai_benchmark_fixed_8x8_optimized.csv`](ai_benchmark_fixed_8x8_optimized.csv)
-- [`ai_benchmark_fixed_melee_optimized.csv`](ai_benchmark_fixed_melee_optimized.csv)
-- [`ai_benchmark_time50_optimized.csv`](ai_benchmark_time50_optimized.csv)
-- [`ai_benchmark_time50_first_optimized.csv`](ai_benchmark_time50_first_optimized.csv)
-- [`ai_benchmark_time50_bots_optimized.csv`](ai_benchmark_time50_bots_optimized.csv)
+- [`ai_benchmark_fixed_8x8.csv`](data/ai_benchmark_fixed_8x8.csv)
+- [`ai_benchmark_fixed_melee.csv`](data/ai_benchmark_fixed_melee.csv)
+- [`ai_benchmark_time50.csv`](data/ai_benchmark_time50.csv)
+- [`ai_benchmark_time50_first.csv`](data/ai_benchmark_time50_first.csv)
+- [`ai_benchmark_time50_bots.csv`](data/ai_benchmark_time50_bots.csv)
+- [`ai_benchmark_fixed_8x8_optimized.csv`](data/ai_benchmark_fixed_8x8_optimized.csv)
+- [`ai_benchmark_fixed_melee_optimized.csv`](data/ai_benchmark_fixed_melee_optimized.csv)
+- [`ai_benchmark_time50_optimized.csv`](data/ai_benchmark_time50_optimized.csv)
+- [`ai_benchmark_time50_first_optimized.csv`](data/ai_benchmark_time50_first_optimized.csv)
+- [`ai_benchmark_time50_bots_optimized.csv`](data/ai_benchmark_time50_bots_optimized.csv)

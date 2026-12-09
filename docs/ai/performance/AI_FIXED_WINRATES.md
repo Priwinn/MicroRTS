@@ -16,8 +16,8 @@ the ported `AIWithComputationBudget` trait.
 - Pairing: 2 seeds (`12345`, `12346`) × both side assignments = **4 games per
   pair**. `PuppetSearchMCTS` appears with 8 games because the MCTS and Puppet
   filter groups both selected it (two independent runs).
-- Raw data: [`ai_fixed_winrate_16x16.csv`](ai_fixed_winrate_16x16.csv),
-  [`ai_fixed_winrate_16x16.summary.csv`](ai_fixed_winrate_16x16.summary.csv).
+- Raw data: [`ai_fixed_winrate_16x16.csv`](data/ai_fixed_winrate_16x16.csv),
+  [`ai_fixed_winrate_16x16.summary.csv`](data/ai_fixed_winrate_16x16.summary.csv).
 - Harness: `rust/scripts/ai_fixed_winrate.ps1`.
 
 `ABCD`/`ABCDFixed` is **not** time-limited: it implements neither

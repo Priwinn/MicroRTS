@@ -9,14 +9,14 @@
 This branch contains a Rust port of the microRTS simulation core under `rust/`, with
 behavioral equivalence against the Java master branch and a benchmark suite. See:
 
-- [`docs/RUST_MIGRATION_PLAN.md`](docs/RUST_MIGRATION_PLAN.md)
-- [`docs/RUST_MIGRATION_STATUS.md`](docs/RUST_MIGRATION_STATUS.md)
-- [`docs/PERFORMANCE.md`](docs/PERFORMANCE.md)
-- [`docs/BRANCH_COMPARISON.md`](docs/BRANCH_COMPARISON.md)
-- [`docs/UNIFIED_MIGRATION_PLAN.md`](docs/UNIFIED_MIGRATION_PLAN.md)
-- [`docs/UNIFIED_PERFORMANCE.md`](docs/UNIFIED_PERFORMANCE.md)
-- [`docs/AI_PORT_PLAN.md`](docs/AI_PORT_PLAN.md)
-- [`docs/AI_PORT_STATUS.md`](docs/AI_PORT_STATUS.md)
+- [`docs/migration/RUST_MIGRATION_PLAN.md`](docs/migration/RUST_MIGRATION_PLAN.md)
+- [`docs/migration/RUST_MIGRATION_STATUS.md`](docs/migration/RUST_MIGRATION_STATUS.md)
+- [`docs/engine/PERFORMANCE.md`](docs/engine/PERFORMANCE.md)
+- [`docs/migration/BRANCH_COMPARISON.md`](docs/migration/BRANCH_COMPARISON.md)
+- [`docs/migration/UNIFIED_MIGRATION_PLAN.md`](docs/migration/UNIFIED_MIGRATION_PLAN.md)
+- [`docs/engine/UNIFIED_PERFORMANCE.md`](docs/engine/UNIFIED_PERFORMANCE.md)
+- [`docs/migration/AI_PORT_PLAN.md`](docs/migration/AI_PORT_PLAN.md)
+- [`docs/migration/AI_PORT_STATUS.md`](docs/migration/AI_PORT_STATUS.md)
 
 ```shell
 cd rust

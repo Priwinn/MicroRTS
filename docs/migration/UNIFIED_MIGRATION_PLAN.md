@@ -97,4 +97,4 @@ Implemented on `rust-migration/unified-core`:
   default state cases, 36/36 observation cases, 0 interop failures.
 - Release test suite: 46/46 tests pass; fmt and Clippy clean.
 
-Detailed numbers are in [`UNIFIED_PERFORMANCE.md`](UNIFIED_PERFORMANCE.md).
+Detailed numbers are in [`UNIFIED_PERFORMANCE.md`](../engine/UNIFIED_PERFORMANCE.md).

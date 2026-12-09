@@ -2,7 +2,7 @@
 
 Branch: `rust-migration/unified-core`.
 Evaluated against Java `master` (`72f2fd9`) and the three migration heads in
-[`BRANCH_COMPARISON.md`](BRANCH_COMPARISON.md).
+[`BRANCH_COMPARISON.md`](../migration/BRANCH_COMPARISON.md).
 
 Environment: Windows 11 26200, Intel Core i7-12700K, 32 GB RAM, OpenJDK
 21.0.6 (Temurin), Rust 1.100.1. All Rust builds use the checked-in release

@@ -2,7 +2,7 @@
 //!
 //! [`AHTNAI`] stays a faithful port of `ai.ahtn.AHTNAI`, including the Java
 //! bugs. This module adds a separate controller that opts into the corrections
-//! classified as **Bug** in `docs/JAVA_QUIRK_CORRECTIONS.md`:
+//! classified as **Bug** in `docs/ai/correctness/JAVA_QUIRK_CORRECTIONS.md`:
 //!
 //! * `can-produce` resolves its second parameter (`p2`) instead of looking up
 //!   `p1` twice.

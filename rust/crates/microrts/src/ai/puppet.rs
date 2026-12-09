@@ -28,7 +28,7 @@
 //! The faithful controllers above reproduce the Java bugs. The separate
 //! [`PuppetNoPlanFixed`], [`PuppetSearchABFixed`] and [`PuppetSearchMCTSFixed`]
 //! controllers opt into the corrections classified as **Bug** in
-//! `docs/JAVA_QUIRK_CORRECTIONS.md`:
+//! `docs/ai/correctness/JAVA_QUIRK_CORRECTIONS.md`:
 //!
 //! * [`choice_combinations_by_id`] and [`FixedChoicePointScript`] store a
 //!   choice point's enum ordinal (`Options::id`) instead of its position in the

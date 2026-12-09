@@ -15,8 +15,8 @@ both players).
   faster.
 - Harness: `rust/scripts/ai_fixed_bench.ps1`, one discarded warmup and one
   measured run per variant.
-- Raw data: [`ai_fixed_bench_16x16.csv`](ai_fixed_bench_16x16.csv) and
-  [`ai_fixed_bench_16x16.summary.csv`](ai_fixed_bench_16x16.summary.csv).
+- Raw data: [`ai_fixed_bench_16x16.csv`](data/ai_fixed_bench_16x16.csv) and
+  [`ai_fixed_bench_16x16.summary.csv`](data/ai_fixed_bench_16x16.summary.csv).
 
 Differences below roughly 5% are noise on this workload.
 

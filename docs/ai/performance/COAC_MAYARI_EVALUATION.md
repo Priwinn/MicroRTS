@@ -24,11 +24,11 @@ using **UTT version 2** (`VERSION_ORIGINAL_FINETUNED`) and conflict resolution
   the draws extended to the new caps.
 - Harness: `rust/scripts/coac_mayari_eval.ps1`.
 - Data (size-based caps):
-  [`coac_mayari_eval_utt2_extended_games.csv`](coac_mayari_eval_utt2_extended_games.csv),
-  [`coac_mayari_eval_utt2_extended_games.pairs.csv`](coac_mayari_eval_utt2_extended_games.pairs.csv),
-  [`coac_mayari_eval_utt2_extended_games.controllers.csv`](coac_mayari_eval_utt2_extended_games.controllers.csv).
+  [`coac_mayari_eval_utt2_extended_games.csv`](data/coac_mayari_eval_utt2_extended_games.csv),
+  [`coac_mayari_eval_utt2_extended_games.pairs.csv`](data/coac_mayari_eval_utt2_extended_games.pairs.csv),
+  [`coac_mayari_eval_utt2_extended_games.controllers.csv`](data/coac_mayari_eval_utt2_extended_games.controllers.csv).
   Baseline (flat 4000):
-  [`coac_mayari_eval_utt2_games.csv`](coac_mayari_eval_utt2_games.csv) and its
+  [`coac_mayari_eval_utt2_games.csv`](data/coac_mayari_eval_utt2_games.csv) and its
   `.pairs.csv` / `.controllers.csv` companions.
 
 A draw means the 4000-cycle cap was reached with no winner.

@@ -1,8 +1,8 @@
 # microRTS Rust Migration — Status
 
 Branch: `rust-migration/deepseekV41Flash-1017`
-Plan: [`docs/RUST_MIGRATION_PLAN.md`](RUST_MIGRATION_PLAN.md)
-Performance: [`docs/PERFORMANCE.md`](PERFORMANCE.md)
+Plan: [`docs/migration/RUST_MIGRATION_PLAN.md`](RUST_MIGRATION_PLAN.md)
+Performance: [`docs/engine/PERFORMANCE.md`](../engine/PERFORMANCE.md)
 
 ## Summary
 
@@ -40,7 +40,7 @@ deterministic differential matrix is byte-identical to Java for the tested workl
   3 UTT versions × 3 conflict policies, 800 cycles, deterministic policy).
 - State simulation, full suite: **1,260/1,260** cases matched (all 140 maps × 3 UTT versions
   × 3 conflict policies, 800 cycles each). Log:
-  [`docs/full-differential.log`](full-differential.log).
+  [`docs/testing/full-differential.log`](../testing/full-differential.log).
 - Observations: **140/140** maps matched for fully and partially observable tensors in the
   all-map sweep; default matrix **36/36** additional cases after the final optimization.
 - Final release run: `cargo test --release` green; default differential **108/108** state
@@ -52,7 +52,7 @@ deterministic differential matrix is byte-identical to Java for the tested workl
 
 ## Performance summary
 
-From `docs/PERFORMANCE.md` (i7-12700K, Windows 11, JDK 21, Rust 1.100.1):
+From `docs/engine/PERFORMANCE.md` (i7-12700K, Windows 11, JDK 21, Rust 1.100.1):
 
 | Workload | Rust speedup |
 | --- | ---: |

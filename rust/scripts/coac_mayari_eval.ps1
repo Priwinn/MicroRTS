@@ -33,7 +33,7 @@ if ($Binary -eq "") {
 $BinaryPath = (Resolve-Path $Binary).Path
 if (-not (Test-Path $BinaryPath)) { throw "missing binary: $BinaryPath" }
 if ($OutFile -eq "") {
-    $OutFile = Join-Path $Root "docs\coac_mayari_eval_games.csv"
+    $OutFile = Join-Path $Root "docs\ai\performance\data\coac_mayari_eval_games.csv"
 }
 $OutFilePath = [IO.Path]::GetFullPath($OutFile)
 

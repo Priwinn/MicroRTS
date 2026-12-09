@@ -14,7 +14,7 @@ param(
 $ErrorActionPreference = "Stop"
 $Root = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
 $Bench = Join-Path $PSScriptRoot "ai_benchmark.ps1"
-$OutDir = Join-Path $Root "docs"
+$OutDir = Join-Path $Root "docs\ai\performance\data"
 
 function Invoke-Bench([hashtable]$Parameters) {
     if ($SkipBuild) { $Parameters.SkipBuild = $true }

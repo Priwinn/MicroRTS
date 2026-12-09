@@ -60,8 +60,8 @@ Final Java-vs-Rust matrix highlights:
 - Budget-bound AHTN 2.02x; Puppet/IDABCD/MonteCarlo ~1.0-1.1x.
 - Stochastic bots 1.00-1.08x wall time; Droplet fixed from 0.53x to 1.06x.
 
-Final CSVs are `docs/ai_benchmark_*_optimized.csv`; the consolidated report is
-`docs/AI_PERFORMANCE.md`.
+Final CSVs are `docs/ai/performance/data/ai_benchmark_*_optimized.csv`; the consolidated report is
+`docs/ai/performance/AI_PERFORMANCE.md`.
 
 ## Cross-agent findings
 

@@ -21,7 +21,7 @@ Useful entry points:
 - `microrts::ai::abstraction` — rush, defense and economy strategies.
 - `microrts::ai::{evaluation, reward, minimax, mcts, portfolio, montecarlo,
   stochastic, machinelearning}` — AI algorithms ported from Java.
-- `docs/AI_PORT_PLAN.md` / `docs/AI_PORT_STATUS.md` — staged AI migration plan
+- `docs/migration/AI_PORT_PLAN.md` / `docs/migration/AI_PORT_STATUS.md` — staged AI migration plan
   and current coverage.
 - `examples/sim_dump.rs` — deterministic simulation dump used by differential tests.
 - `scripts/differential.ps1` — compares the Rust engine with Java master.
@@ -32,9 +32,9 @@ Useful entry points:
 
 See the repository docs:
 
-- `docs/RUST_MIGRATION_PLAN.md`
-- `docs/RUST_MIGRATION_STATUS.md`
-- `docs/PERFORMANCE.md`
-- `docs/BRANCH_COMPARISON.md`
-- `docs/UNIFIED_MIGRATION_PLAN.md`
-- `docs/UNIFIED_PERFORMANCE.md`
+- `docs/migration/RUST_MIGRATION_PLAN.md`
+- `docs/migration/RUST_MIGRATION_STATUS.md`
+- `docs/engine/PERFORMANCE.md`
+- `docs/migration/BRANCH_COMPARISON.md`
+- `docs/migration/UNIFIED_MIGRATION_PLAN.md`
+- `docs/engine/UNIFIED_PERFORMANCE.md`

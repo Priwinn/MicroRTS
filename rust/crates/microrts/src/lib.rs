@@ -1,7 +1,7 @@
 //! Rust port of the microRTS simulation core.
 //!
 //! The port is intentionally faithful to the Java implementation in `src/rts`.
-//! See `docs/RUST_MIGRATION_PLAN.md` for the compatibility contract.
+//! See `docs/migration/RUST_MIGRATION_PLAN.md` for the compatibility contract.
 
 pub mod action;
 pub mod ai;

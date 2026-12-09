@@ -15,7 +15,7 @@ corrected only in separate `*Fixed` registry entries (`AHTNAIFixed`,
 `ai.fixed.<family>.<Name>Fixed`. Corrected variants intentionally produce
 different action streams and are excluded from the Java-exact equivalence
 matrix. Classification, corrected behavior, and per-family flags:
-`docs/JAVA_QUIRK_CORRECTIONS.md`.
+`docs/ai/correctness/JAVA_QUIRK_CORRECTIONS.md`.
 
 ## Step 1: AI core contract — complete
 
@@ -119,7 +119,7 @@ Tests: `tests/ai_minimax.rs`.
   `UCTUnitActionsFixed`, `BS1_NaiveMCTSFixed`, `BS2_NaiveMCTSFixed`,
   `BS3_NaiveMCTSFixed`, `MLPSMCTSFixed`. They are registered under the short
   name and `ai.fixed.mcts.<Name>Fixed`, and are not part of the Java-exact
-  matrix. See `docs/JAVA_QUIRK_CORRECTIONS.md`.
+  matrix. See `docs/ai/correctness/JAVA_QUIRK_CORRECTIONS.md`.
 - Randomized variants are checked with structural tests and seeded smoke
   games; Java’s shared unseedable RNG prevents exact action-stream parity.
 
@@ -237,7 +237,7 @@ checks. `lib/bots/*` is included in the Java equivalence classpath.
 Shared bot infrastructure (managers, configurable scripts/behaviors,
 adaptable-strategy state, unit-script data and asymmetric CMAB nodes) lives in
 `src/ai/bots/common/`; the SSS/PGS controllers remain bot-local because the Java
-classes are different. See `docs/BOTS_PORT_PLAN.md` for source commits,
+classes are different. See `docs/migration/BOTS_PORT_PLAN.md` for source commits,
 dependency maps, deviations and the bot smoke matrix.
 
 ## Verification
@@ -255,7 +255,7 @@ Run `rust/scripts/verify.ps1 -Mode fast|standard|full` for the tiered
 whole-port gates. Per-case progress, elapsed time and ETA are printed.
 
 AI-vs-Java controller speedups and 50 ms scaling measurements are in
-[`AI_PERFORMANCE.md`](AI_PERFORMANCE.md). The harness is
+[`AI_PERFORMANCE.md`](../ai/performance/AI_PERFORMANCE.md). The harness is
 `rust/scripts/ai_benchmark.ps1`; raw results are the `ai_benchmark_*.csv` files.
 
 ## Remaining outside the non-DSL scope

@@ -229,7 +229,7 @@ golden snapshots, and CI-friendly tests that skip gracefully if Java is unavaila
   target is at least 3× on clone/step and at least 2× on full random matches; report the
   actual numbers rather than claiming the target.
 - Final differential suite is green.
-- `docs/RUST_MIGRATION_STATUS.md` records what is complete, what is intentionally deferred
+- `docs/migration/RUST_MIGRATION_STATUS.md` records what is complete, what is intentionally deferred
   and how to reproduce equivalence/benchmarks.
 
 ## 5. Equivalence test design
@@ -327,7 +327,7 @@ Optimization order, driven by measurements:
 - A Java trace can be replayed by Rust with identical outcome.
 - Rust-written traces/states are readable by the Java master.
 - Performance report shows Rust faster on step/clone/match workloads.
-- `docs/RUST_MIGRATION_STATUS.md` contains the final status and reproduction commands.
+- `docs/migration/RUST_MIGRATION_STATUS.md` contains the final status and reproduction commands.
 
 ## 9. Execution log
 
