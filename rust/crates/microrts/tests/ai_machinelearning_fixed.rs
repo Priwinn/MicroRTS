@@ -5,14 +5,13 @@ use std::sync::Arc;
 
 use microrts::ai::evaluation::SimpleSqrtEvaluationFunction;
 use microrts::ai::machinelearning::{
-    assign_folds, choose_best_index, cross_validation_fixed,
-    feature_set_cross_validation_accuracy, feature_set_cross_validation_accuracy_reduced,
-    filter_by_possible_action_indexes, filter_by_possible_action_indexes_fixed,
-    generate_all_possible_unit_actions, shuffle_indexes, ActionInterdependenceModel,
-    ActionInterdependenceModelFixed, BayesianModel, BayesianModelByUnitTypeWithDefaultModel,
-    BayesianModelByUnitTypeWithDefaultModelFixed, BayesianModelDistribution,
-    CalibratedNaiveBayes, CalibratedNaiveBayesFixed, DiscreteCPD, FeatureGenerator,
-    FeatureGeneratorSimple, TrainingInstance, ESTIMATION_LAPLACE,
+    assign_folds, choose_best_index, cross_validation_fixed, feature_set_cross_validation_accuracy,
+    feature_set_cross_validation_accuracy_reduced, filter_by_possible_action_indexes,
+    filter_by_possible_action_indexes_fixed, generate_all_possible_unit_actions, shuffle_indexes,
+    ActionInterdependenceModel, ActionInterdependenceModelFixed, BayesianModel,
+    BayesianModelByUnitTypeWithDefaultModel, BayesianModelByUnitTypeWithDefaultModelFixed,
+    BayesianModelDistribution, CalibratedNaiveBayes, CalibratedNaiveBayesFixed, DiscreteCPD,
+    FeatureGenerator, FeatureGeneratorSimple, TrainingInstance, ESTIMATION_LAPLACE,
 };
 use microrts::ai::mcts::InformedNaiveMCTS;
 use microrts::ai::stochastic::UnitActionProbabilityDistribution;
@@ -202,13 +201,17 @@ fn calibrated_naive_bayes_fixed_xml_is_well_formed_and_round_trips() {
     let loaded =
         CalibratedNaiveBayesFixed::from_xml(microrts::xml::root(&document), utt(), "loaded")
             .unwrap();
-    assert_eq!(loaded.inner.prior_distribution, fixed.inner.prior_distribution);
+    assert_eq!(
+        loaded.inner.prior_distribution,
+        fixed.inner.prior_distribution
+    );
     assert_eq!(loaded.inner.distributions, fixed.inner.distributions);
     assert_eq!(loaded.inner.x_sizes, fixed.inner.x_sizes);
-    assert_eq!(loaded.inner.calibration_factor, fixed.inner.calibration_factor);
-    let before = fixed
-        .predict_distribution(&[1, 1, 2], &instance)
-        .unwrap();
+    assert_eq!(
+        loaded.inner.calibration_factor,
+        fixed.inner.calibration_factor
+    );
+    let before = fixed.predict_distribution(&[1, 1, 2], &instance).unwrap();
     let after = loaded.predict_distribution(&[1, 1, 2], &instance).unwrap();
     for (left, right) in before.iter().zip(after.iter()) {
         assert_close(*left, *right, 1e-15);
@@ -236,15 +239,14 @@ fn fixed_models_reject_swapped_cpd_dimensions() {
     let document = microrts::xml::parse(&swapped).unwrap();
     // Java and the faithful port load the swapped table and silently use the
     // wrong axis.
-    assert!(CalibratedNaiveBayes::from_xml(microrts::xml::root(&document), utt(), "faithful")
-        .is_ok());
-    let error =
-        CalibratedNaiveBayesFixed::from_xml(microrts::xml::root(&document), utt(), "fixed")
-            .err()
-            .expect("swapped CPD dimensions should be rejected");
     assert!(
-        error.to_string().contains("swapped")
-            || error.to_string().contains("dimensions are"),
+        CalibratedNaiveBayes::from_xml(microrts::xml::root(&document), utt(), "faithful").is_ok()
+    );
+    let error = CalibratedNaiveBayesFixed::from_xml(microrts::xml::root(&document), utt(), "fixed")
+        .err()
+        .expect("swapped CPD dimensions should be rejected");
+    assert!(
+        error.to_string().contains("swapped") || error.to_string().contains("dimensions are"),
         "{error}"
     );
 
@@ -265,14 +267,12 @@ fn fixed_models_reject_swapped_cpd_dimensions() {
         "faithful"
     )
     .is_ok());
-    assert!(
-        ActionInterdependenceModelFixed::from_xml(
-            microrts::xml::root(&document),
-            utt(),
-            "fixed"
-        )
-        .is_err()
-    );
+    assert!(ActionInterdependenceModelFixed::from_xml(
+        microrts::xml::root(&document),
+        utt(),
+        "fixed"
+    )
+    .is_err());
 }
 
 #[test]
@@ -288,9 +288,7 @@ fn fixed_clear_training_also_clears_the_stale_prior() {
     assert!(fixed.inner.prior_distribution.is_some());
     fixed.clear_training().unwrap();
     assert!(fixed.inner.prior_distribution.is_none());
-    let prediction = fixed
-        .predict_distribution(&[1, 1, 2], &instance)
-        .unwrap();
+    let prediction = fixed.predict_distribution(&[1, 1, 2], &instance).unwrap();
     for value in prediction {
         assert_close(value, 1.0 / 65.0, 1e-15);
     }
@@ -324,9 +322,8 @@ fn fixed_clear_training_also_clears_the_stale_prior() {
 
 #[test]
 fn fixed_clear_training_on_a_fresh_wrapper_succeeds() {
-    let template = || {
-        Box::new(cnb_fixed(vec![2, 2], 65, ESTIMATION_LAPLACE, 0.0)) as Box<dyn BayesianModel>
-    };
+    let template =
+        || Box::new(cnb_fixed(vec![2, 2], 65, ESTIMATION_LAPLACE, 0.0)) as Box<dyn BayesianModel>;
     let mut fixed =
         BayesianModelByUnitTypeWithDefaultModelFixed::new(utt(), template(), "fresh-fixed");
     fixed.clear_training().unwrap();
@@ -344,11 +341,8 @@ fn fixed_clear_training_on_a_fresh_wrapper_succeeds() {
             "template",
         )) as Box<dyn BayesianModel>
     };
-    let mut faithful = BayesianModelByUnitTypeWithDefaultModel::new(
-        utt(),
-        faithful_template(),
-        "fresh-faithful",
-    );
+    let mut faithful =
+        BayesianModelByUnitTypeWithDefaultModel::new(utt(), faithful_template(), "fresh-faithful");
     assert!(faithful.clear_training().is_err());
 }
 
@@ -403,10 +397,7 @@ fn fixed_tie_break_shuffles_the_index_list() {
     unique[3] = 2.0;
     for seed in 0..64 {
         let mut rng = JavaRandom::new(seed);
-        assert_eq!(
-            choose_best_index(&unique, &indexes, &mut rng).unwrap(),
-            3
-        );
+        assert_eq!(choose_best_index(&unique, &indexes, &mut rng).unwrap(), 3);
     }
 }
 
@@ -638,15 +629,16 @@ fn fixed_action_interdependence_xml_round_trip() {
         ActionInterdependenceModelFixed::from_xml(microrts::xml::root(&document), utt(), "loaded")
             .unwrap();
     loaded.validate_dimensions().unwrap();
-    assert_eq!(loaded.inner.prior_distribution, model.inner.prior_distribution);
+    assert_eq!(
+        loaded.inner.prior_distribution,
+        model.inner.prior_distribution
+    );
     assert_eq!(
         loaded.inner.action_allowed_counts_prior,
         model.inner.action_allowed_counts_prior
     );
     assert_eq!(loaded.inner.distributions, model.inner.distributions);
-    let before = model
-        .predict_distribution(&[1, 1, 2], &instance)
-        .unwrap();
+    let before = model.predict_distribution(&[1, 1, 2], &instance).unwrap();
     let after = loaded.predict_distribution(&[1, 1, 2], &instance).unwrap();
     for (left, right) in before.iter().zip(after.iter()) {
         assert_close(*left, *right, 1e-15);
@@ -709,7 +701,9 @@ fn fixed_pretrained_wrapper_round_trips_and_backs_an_ai_game() {
     let bias = BayesianModelDistribution::new(Box::new(wrapper));
     let worker_unit = unit_with_id(&gs, 8).clone();
     let actions = worker_unit.get_unit_actions(gs.pgs(), gs.utt(), 10);
-    let direct = bias.predict_distribution(&worker_unit, &gs, &actions).unwrap();
+    let direct = bias
+        .predict_distribution(&worker_unit, &gs, &actions)
+        .unwrap();
     assert_eq!(direct.len(), actions.len());
     assert_close(direct.iter().sum::<f64>(), 1.0, 1e-12);
 

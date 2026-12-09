@@ -30,8 +30,8 @@
 
 use std::rc::Rc;
 
-use crate::action::NUMBER_OF_ACTION_TYPES;
 use crate::action::UnitAction;
+use crate::action::NUMBER_OF_ACTION_TYPES;
 use crate::ai::stochastic::UnitActionProbabilityDistribution;
 use crate::error::{Error, Result};
 use crate::rng::JavaRandom;
@@ -299,24 +299,26 @@ pub fn cross_validation_fixed_with_factory(
                 )));
             }
 
-            let predicted_distribution =
-                model.predict_distribution(&x[*test_index], instance)?;
-            let predicted_distribution =
-                filter_by_possible_action_indexes_fixed(&predicted_distribution, &possible_indexes)?;
+            let predicted_distribution = model.predict_distribution(&x[*test_index], instance)?;
+            let predicted_distribution = filter_by_possible_action_indexes_fixed(
+                &predicted_distribution,
+                &possible_indexes,
+            )?;
             let actual_y = y[*test_index];
             if !possible_indexes.contains(&actual_y) {
                 // Same skip as Java: the recorded action is not legal in the
                 // reconstructed state, so it carries no accuracy information.
                 continue;
             }
-            let predicted_y = choose_best_index(&predicted_distribution, &possible_indexes, &mut tie_rng)?;
+            let predicted_y =
+                choose_best_index(&predicted_distribution, &possible_indexes, &mut tie_rng)?;
             if predicted_y == actual_y {
                 fold_correct_per_unit[unit.type_id] += 1.0;
             }
             fold_total_per_unit[unit.type_id] += 1.0;
-            let probability = *predicted_distribution.get(actual_y).ok_or_else(|| {
-                Error::invalid("prediction shorter than actual action index")
-            })?;
+            let probability = *predicted_distribution
+                .get(actual_y)
+                .ok_or_else(|| Error::invalid("prediction shorter than actual action index"))?;
             if !probability.is_finite() || probability <= 0.0 {
                 return Err(Error::invalid(
                     "cross-validation produced a zero or non-finite probability for the observed action",
@@ -498,7 +500,8 @@ impl CalibratedNaiveBayesFixed {
         x: &[i32],
         correction: f64,
     ) -> Result<Vec<f64>> {
-        self.inner.predict_distribution_with_correction(x, correction)
+        self.inner
+            .predict_distribution_with_correction(x, correction)
     }
 
     /// Corrected forward feature selection.
@@ -562,6 +565,7 @@ impl CalibratedNaiveBayesFixed {
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn selection_score(
         &self,
         x: &[Vec<i32>],
@@ -812,11 +816,9 @@ impl ActionInterdependenceModelFixed {
         let x_sizes = self.inner.x_sizes.as_ref().ok_or_else(|| {
             Error::invalid("ActionInterdependenceModel has null Xsizes (Java NPE)")
         })?;
-        let distributions = self
-            .inner
-            .distributions
-            .as_ref()
-            .ok_or_else(|| Error::invalid("ActionInterdependenceModel has null distributions (Java NPE)"))?;
+        let distributions = self.inner.distributions.as_ref().ok_or_else(|| {
+            Error::invalid("ActionInterdependenceModel has null distributions (Java NPE)")
+        })?;
         if x_sizes.len() != distributions.len() {
             return Err(Error::invalid(format!(
                 "ActionInterdependenceModel has {} Xsizes but {} feature distributions",
@@ -857,7 +859,11 @@ impl ActionInterdependenceModelFixed {
             )?;
         }
         if let Some(matrix) = &self.inner.selected_allowed_action_prior {
-            check_len(matrix.len(), self.inner.y_size, "selected_action_pairs_prior")?;
+            check_len(
+                matrix.len(),
+                self.inner.y_size,
+                "selected_action_pairs_prior",
+            )?;
             for row in matrix {
                 check_len(
                     row.len(),
@@ -887,7 +893,8 @@ impl ActionInterdependenceModelFixed {
                 )?;
             }
         }
-        if self.inner.all_possible_action_types.len() != self.inner.base.all_possible_actions.len() {
+        if self.inner.all_possible_action_types.len() != self.inner.base.all_possible_actions.len()
+        {
             return Err(Error::invalid(
                 "all_possible_action_types does not match all_possible_actions".to_string(),
             ));
@@ -959,6 +966,7 @@ impl ActionInterdependenceModelFixed {
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn selection_score(
         &self,
         x: &[Vec<i32>],
@@ -1067,9 +1075,13 @@ impl BayesianModel for ActionInterdependenceModelFixed {
             )));
         }
         self.inner.selected_features = Some(select_features_by_gain_ratio(
-            self.inner.distributions.as_ref().map(Vec::len).ok_or_else(|| {
-                Error::invalid("ActionInterdependenceModel has null distributions (Java NPE)")
-            })?,
+            self.inner
+                .distributions
+                .as_ref()
+                .map(Vec::len)
+                .ok_or_else(|| {
+                    Error::invalid("ActionInterdependenceModel has null distributions (Java NPE)")
+                })?,
             x,
             y,
             fraction_of_features_to_keep,
@@ -1268,7 +1280,8 @@ impl UnitActionProbabilityDistribution for BayesianModelDistribution {
                 "no actions to distribute for this unit".to_string(),
             ));
         }
-        self.model.predict_distribution_for_actions(unit, gs, actions)
+        self.model
+            .predict_distribution_for_actions(unit, gs, actions)
     }
 
     fn clone_box(&self) -> Box<dyn UnitActionProbabilityDistribution> {

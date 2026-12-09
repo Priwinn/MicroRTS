@@ -55,7 +55,11 @@ impl DiscreteCPD {
     ///
     /// Unlike [`DiscreteCPD::add_observation`], invalid indexes are reported
     /// with a `Result` instead of panicking.
-    pub fn try_add_labeled_observation(&mut self, label: usize, feature_value: usize) -> Result<()> {
+    pub fn try_add_labeled_observation(
+        &mut self,
+        label: usize,
+        feature_value: usize,
+    ) -> Result<()> {
         let row = self.counts.get_mut(label).ok_or_else(|| {
             Error::invalid(format!(
                 "DiscreteCPD: label {label} out of bounds for {} labels",
