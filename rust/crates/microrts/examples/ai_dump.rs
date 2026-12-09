@@ -362,6 +362,132 @@ fn make_time_limited_ai(
         "IDRTMinimaxRandomizedFixed" | "ai.fixed.minimax.IDRTMinimaxRandomizedFixed" => Some(Ok(
             apply_time_budget(IDRTMinimaxRandomizedFixed::with_utt(utt), ms),
         )),
+        "AHTNAIFixed" | "ai.fixed.ahtn.AHTNAIFixed" => {
+            Some(AHTNAIFixed::new(utt.clone()).map(|mut ai| {
+                ai.set_time_budget(ms);
+                ai.set_iterations_budget(-1);
+                Box::new(ai) as Box<dyn AI>
+            }))
+        }
+        "UCTFixed" | "ai.fixed.mcts.UCTFixed" => Some(Ok(apply_time_budget(
+            UCTFixed::java_default_with_seed(seed),
+            ms,
+        ))),
+        "UCTUnitActionsFixed" | "ai.fixed.mcts.UCTUnitActionsFixed" => Some(Ok(apply_time_budget(
+            UCTUnitActionsFixed::java_default_with_seed(seed),
+            ms,
+        ))),
+        "BS1_NaiveMCTSFixed" | "ai.fixed.mcts.BS1_NaiveMCTSFixed" => Some(Ok(apply_time_budget(
+            BS1_NaiveMCTSFixed::java_default_with_seed(seed),
+            ms,
+        ))),
+        "BS2_NaiveMCTSFixed" | "ai.fixed.mcts.BS2_NaiveMCTSFixed" => Some(Ok(apply_time_budget(
+            BS2_NaiveMCTSFixed::java_default_with_seed(seed),
+            ms,
+        ))),
+        "BS3_NaiveMCTSFixed" | "ai.fixed.mcts.BS3_NaiveMCTSFixed" => Some(Ok(apply_time_budget(
+            BS3_NaiveMCTSFixed::java_default_with_seed(seed),
+            ms,
+        ))),
+        "MLPSMCTSFixed" | "ai.fixed.mcts.MLPSMCTSFixed" => Some(Ok(apply_time_budget(
+            MLPSMCTSFixed::java_default_with_seed(seed),
+            ms,
+        ))),
+        "PuppetNoPlanFixed" | "ai.fixed.puppet.PuppetNoPlanFixed" => {
+            Some(Ok(apply_time_budget(PuppetNoPlanFixed::new(utt), ms)))
+        }
+        "PuppetSearchAB" | "ai.puppet.PuppetSearchAB" => {
+            let mut ai = PuppetSearchAB::new(utt);
+            ai.set_time_budget(ms);
+            ai.set_iterations_budget(-1);
+            ai.set_plan_time_budget(-1);
+            Some(Ok(Box::new(ai)))
+        }
+        "PuppetSearchABFixed" | "ai.fixed.puppet.PuppetSearchABFixed" => {
+            let mut ai = PuppetSearchABFixed::new(utt);
+            ai.set_time_budget(ms);
+            ai.set_iterations_budget(-1);
+            ai.inner_mut().set_plan_time_budget(-1);
+            Some(Ok(Box::new(ai)))
+        }
+        "PuppetSearchMCTS" | "ai.puppet.PuppetSearchMCTS" => Some(Ok(apply_time_budget(
+            PuppetSearchMCTS::with_utt(utt, -1),
+            ms,
+        ))),
+        "PuppetSearchMCTSFixed" | "ai.fixed.puppet.PuppetSearchMCTSFixed" => Some(Ok(
+            apply_time_budget(PuppetSearchMCTSFixed::with_utt(utt, -1), ms),
+        )),
+        "IDABCDFixed" | "ai.fixed.minimax.IDABCDFixed" => {
+            Some(Ok(apply_time_budget(IDABCDFixed::with_utt(utt), ms)))
+        }
+        "DropletFixed" | "ai.fixed.droplet.DropletFixed" => Some(Ok(apply_time_budget(
+            DropletFixed::with_seed(utt.clone(), seed),
+            ms,
+        ))),
+        "ai.competition.GRojoA3N.GuidedRojoA3N" => {
+            let mut ai = GuidedRojoA3N::with_seed(utt, seed);
+            ai.set_time_budget(ms);
+            ai.set_iterations_budget(-1);
+            Some(Ok(Box::new(ai)))
+        }
+        "GuidedRojoA3NFixed" | "ai.fixed.grojoa3n.GuidedRojoA3NFixed" => {
+            let mut ai = GuidedRojoA3NFixed::with_seed(utt, seed);
+            ai.set_time_budget(ms);
+            ai.set_iterations_budget(-1);
+            Some(Ok(Box::new(ai)))
+        }
+        "ai.competition.IzanagiBot.Izanagi" => Some(Ok(apply_time_budget(
+            Izanagi::with_seed(utt.clone(), seed),
+            ms,
+        ))),
+        "IzanagiFixed" | "ai.fixed.izanagi.IzanagiFixed" => Some(Ok(apply_time_budget(
+            IzanagiFixed::with_seed(utt.clone(), seed),
+            ms,
+        ))),
+        "MixedBot" | "ai.JZ.MixedBot" => {
+            let mut ai = MixedBot::with_seed(utt.clone(), seed);
+            ai.set_time_budget(ms);
+            ai.set_iterations_budget(-1);
+            ai.set_search_budget_override(Some(ms));
+            Some(Ok(Box::new(ai)))
+        }
+        "MixedBotFixed" | "ai.fixed.mixedbot.MixedBotFixed" | "ai.fixed.mixedbot.MixedBot" => {
+            let mut ai = MixedBotFixed::with_seed(utt.clone(), seed);
+            ai.set_time_budget(ms);
+            ai.set_iterations_budget(-1);
+            ai.set_search_budget_override(Some(ms));
+            Some(Ok(Box::new(ai)))
+        }
+        "Tiamat" | "ai.competition.tiamat.Tiamat" => Some(Ok(apply_time_budget(
+            Tiamat::with_config(
+                utt.clone(),
+                TiamatConfig {
+                    seed,
+                    time_budget: ms,
+                    iterations_budget: -1,
+                    inner_time_budget: ms,
+                    lookahead: 200,
+                    sum_playouts: 4,
+                },
+            ),
+            ms,
+        ))),
+        "TiamatFixed" | "ai.fixed.tiamat.TiamatFixed" | "ai.fixed.tiamat.Tiamat" => {
+            Some(Ok(apply_time_budget(
+                TiamatFixed::with_config(
+                    utt.clone(),
+                    TiamatConfig {
+                        seed,
+                        time_budget: ms,
+                        iterations_budget: -1,
+                        inner_time_budget: ms,
+                        lookahead: 200,
+                        sum_playouts: 4,
+                    },
+                ),
+                ms,
+            )))
+        }
         _ => None,
     }
 }
