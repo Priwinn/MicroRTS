@@ -264,6 +264,13 @@ pub struct AdversarialChoicePoint {
     last_bindings: Option<Vec<Binding>>,
 
     execution_state: ExecutionStateMap,
+    /// Small MRU cache of IDs already present in `execution_state`. Entries are
+    /// never removed from the map, so a hit guarantees the saved state exists.
+    /// Pending operators and the active choice point are captured repeatedly
+    /// on every simulated game cycle.
+    recent_capture_ids: [u64; 8],
+    recent_capture_next: usize,
+    choice_point_state_captured: bool,
 
     pub minimax_type: i32,
     pub best_evaluation: f32,
@@ -296,6 +303,9 @@ impl AdversarialChoicePoint {
             updated_clause_had_any_matches: false,
             last_bindings: None,
             execution_state: ExecutionStateMap::default(),
+            recent_capture_ids: [0; 8],
+            recent_capture_next: 0,
+            choice_point_state_captured: false,
             minimax_type: -1,
             best_evaluation: 0.0,
             best_max_plan: None,
@@ -334,6 +344,9 @@ impl AdversarialChoicePoint {
             updated_clause_had_any_matches: false,
             last_bindings: None,
             execution_state: ExecutionStateMap::default(),
+            recent_capture_ids: [0; 8],
+            recent_capture_next: 0,
+            choice_point_state_captured: false,
             minimax_type: -1,
             best_evaluation: 0.0,
             best_max_plan: None,
@@ -387,6 +400,9 @@ impl AdversarialChoicePoint {
             updated_clause_had_any_matches: false,
             last_bindings: None,
             execution_state: ExecutionStateMap::default(),
+            recent_capture_ids: [0; 8],
+            recent_capture_next: 0,
+            choice_point_state_captured: false,
             minimax_type: -1,
             best_evaluation: 0.0,
             best_max_plan: None,
@@ -425,8 +441,9 @@ impl AdversarialChoicePoint {
     }
 
     pub fn capture_execution_state(&mut self, decomposition: &MdRef) {
+        let id = decomposition.borrow().id;
         self.execution_state.insert(
-            decomposition.borrow().id,
+            id,
             (
                 decomposition.clone(),
                 MethodDecompositionState::new(decomposition),
@@ -458,14 +475,20 @@ impl AdversarialChoicePoint {
     }
 
     pub fn capture_execution_state_non_recursive(&mut self, decomposition: &MdRef) {
-        self.execution_state
-            .entry(decomposition.borrow().id)
-            .or_insert_with(|| {
-                (
-                    decomposition.clone(),
-                    MethodDecompositionState::new(decomposition),
-                )
-            });
+        // Drop the `Ref` before hashing/inserting; `MethodDecompositionState`
+        // takes its own borrow only if the entry is vacant.
+        let id = decomposition.borrow().id;
+        if self.recent_capture_ids.contains(&id) {
+            return;
+        }
+        self.recent_capture_ids[self.recent_capture_next] = id;
+        self.recent_capture_next = (self.recent_capture_next + 1) % self.recent_capture_ids.len();
+        self.execution_state.entry(id).or_insert_with(|| {
+            (
+                decomposition.clone(),
+                MethodDecompositionState::new(decomposition),
+            )
+        });
     }
 
     pub fn restore_execution_state(&mut self) {
@@ -498,7 +521,10 @@ impl AdversarialChoicePoint {
         renaming_index: i32,
     ) -> Result<bool> {
         if let Some(choice_point) = self.choice_point_player_max.clone() {
-            self.capture_execution_state_non_recursive(&choice_point);
+            if !self.choice_point_state_captured {
+                self.capture_execution_state_non_recursive(&choice_point);
+                self.choice_point_state_captured = true;
+            }
             let md_type = choice_point.borrow().md_type;
             if md_type == METHOD_METHOD {
                 return self.next_method_expansion(&choice_point, dd, bindings, renaming_index);
@@ -515,7 +541,10 @@ impl AdversarialChoicePoint {
                 "choice point has neither a max nor a min decomposition".to_string(),
             ));
         };
-        self.capture_execution_state_non_recursive(&choice_point);
+        if !self.choice_point_state_captured {
+            self.capture_execution_state_non_recursive(&choice_point);
+            self.choice_point_state_captured = true;
+        }
         let md_type = choice_point.borrow().md_type;
         if md_type == METHOD_METHOD {
             self.next_method_expansion(&choice_point, dd, bindings, renaming_index)
@@ -569,9 +598,13 @@ impl AdversarialChoicePoint {
                     self.last_bindings = Some(matches.clone());
                     self.updated_clause_had_any_matches = true;
                     choice_point.borrow_mut().set_execution_state(1);
-                    for binding in matches {
-                        bindings.insert(0, binding);
-                    }
+                    // Java prepends each binding in order, reversing the match
+                    // list into the front. Two reverses plus an append produce
+                    // the same list with linear work instead of one `insert(0)`
+                    // shift per binding.
+                    bindings.reverse();
+                    bindings.extend(matches);
+                    bindings.reverse();
                     return Ok(true);
                 }
             }
@@ -640,9 +673,8 @@ impl AdversarialChoicePoint {
             // then the planner's bindings) is exactly one ordered scan, so
             // concatenate them and walk the decomposition once.
             method_bindings.extend_from_slice(bindings);
-            method.apply_bindings(&method_bindings);
+            method.apply_bindings_and_rename(&method_bindings, renaming_index);
         }
-        method.rename_variables(renaming_index);
         choice_point.borrow_mut().set_method(Some(method));
         Ok(())
     }
@@ -1267,9 +1299,7 @@ impl<'a> AdversarialBoundedDepthPlannerAlphaBeta<'a> {
         let mut choice_point = self.stack.as_mut()?.pop_front()?;
         choice_point.restore_after_pop();
         let bindings_to_remove = self.trail.pop_front()?;
-        for _ in 0..bindings_to_remove {
-            self.bindings.remove(0);
-        }
+        drop(self.bindings.drain(0..bindings_to_remove));
         if let Some(top) = self.stack.as_mut().and_then(|stack| stack.front_mut()) {
             top.restore_execution_state();
         }
@@ -1334,6 +1364,10 @@ fn simulate_until_next_choice_point(
     let mut actions2 = Vec::new();
     let mut choice_points1 = Vec::new();
     let mut choice_points2 = Vec::new();
+    // The plan roots never change during one simulation, so keep independent
+    // handles instead of bumping two refcounts on every game cycle.
+    let max_plan_root = previous_cp.max_plan_root.clone();
+    let min_plan_root = previous_cp.min_plan_root.clone();
 
     loop {
         let simulate_until = SIMULATE_UNTIL_NEXT_CHOICEPOINT.load(Ordering::Relaxed);
@@ -1354,8 +1388,6 @@ fn simulate_until_next_choice_point(
         actions2.clear();
         choice_points1.clear();
         choice_points2.clear();
-        let max_plan_root = previous_cp.max_plan_root.clone();
-        let min_plan_root = previous_cp.min_plan_root.clone();
         let result1 = execution_cycle_with_previous(
             &max_plan_root,
             &mut gs2,
@@ -1440,16 +1472,14 @@ fn simulate_until_next_choice_point(
                 )));
             }
 
-            let max_root = previous_cp.max_plan_root.clone();
             execute_pending_operators(
-                &max_root,
+                &max_plan_root,
                 previous_cp,
                 &mut gs2,
                 operator_execution_timeout,
             )?;
-            let min_root = previous_cp.min_plan_root.clone();
             execute_pending_operators(
-                &min_root,
+                &min_plan_root,
                 previous_cp,
                 &mut gs2,
                 operator_execution_timeout,
@@ -1465,24 +1495,12 @@ fn simulate_until_next_choice_point(
 
         if result1 == EXECUTION_ACTION_ISSUE {
             for action in actions1.drain(..) {
-                issue_simulated_operator(
-                    previous_cp,
-                    &previous_cp.max_plan_root.clone(),
-                    action,
-                    &mut gs2,
-                    bindings,
-                )?;
+                issue_simulated_operator(previous_cp, &max_plan_root, action, &mut gs2, bindings)?;
             }
         }
         if result2 == EXECUTION_ACTION_ISSUE {
             for action in actions2.drain(..) {
-                issue_simulated_operator(
-                    previous_cp,
-                    &previous_cp.min_plan_root.clone(),
-                    action,
-                    &mut gs2,
-                    bindings,
-                )?;
+                issue_simulated_operator(previous_cp, &min_plan_root, action, &mut gs2, bindings)?;
             }
         }
     }

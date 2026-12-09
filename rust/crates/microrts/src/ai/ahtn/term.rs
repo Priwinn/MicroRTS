@@ -171,6 +171,21 @@ impl Parameter {
         }
     }
 
+    /// `match_symbol` without constructing a `Symbol` for constant matches.
+    pub fn match_symbol_str(&self, value: &str) -> Option<Vec<Binding>> {
+        match self {
+            Parameter::Variable(v) => v.match_symbol(&Symbol::from(value)),
+            Parameter::IntegerConstant(_) => None,
+            Parameter::SymbolConstant(v) if v.get() == value => Some(Vec::new()),
+            Parameter::SymbolConstant(_) => None,
+            Parameter::Function(_) => {
+                eprintln!("Function.match not implemented yet");
+                None
+            }
+            Parameter::Null => None,
+        }
+    }
+
     pub fn clone_parameter(&self) -> Parameter {
         match self {
             Parameter::Variable(v) => v.clone_parameter(),
@@ -203,6 +218,25 @@ impl Parameter {
             }
             Parameter::Null => Parameter::Null,
         }
+    }
+
+    /// Java `Parameter.renameVariables`.
+    pub fn rename_variables(&mut self, renaming: i32) {
+        match self {
+            Parameter::Variable(v) => v.set_renaming(renaming),
+            Parameter::Function(f) => f.rename_variables(renaming),
+            _ => {}
+        }
+    }
+
+    /// Java `applyBindings` followed by `renameVariables`. Keeping both
+    /// mutations in one traversal is observationally identical because the
+    /// binding list and the renaming index are independent.
+    pub fn apply_bindings_and_rename(&mut self, bindings: &[Binding], renaming: i32) {
+        if !bindings.is_empty() {
+            *self = self.apply_bindings_parameter(bindings);
+        }
+        self.rename_variables(renaming);
     }
 }
 
@@ -263,6 +297,13 @@ impl Function {
         }
         for parameter in &mut self.parameters {
             *parameter = parameter.apply_bindings_parameter(bindings);
+        }
+    }
+
+    /// Fused `applyBindings` + `renameVariables`.
+    pub fn apply_bindings_and_rename(&mut self, bindings: &[Binding], renaming: i32) {
+        for parameter in &mut self.parameters {
+            parameter.apply_bindings_and_rename(bindings, renaming);
         }
     }
 
@@ -523,6 +564,13 @@ impl Term {
         }
         for parameter in &mut self.parameters {
             *parameter = parameter.apply_bindings_parameter(bindings);
+        }
+    }
+
+    /// Fused `applyBindings` + `renameVariables`.
+    pub fn apply_bindings_and_rename(&mut self, bindings: &[Binding], renaming: i32) {
+        for parameter in &mut self.parameters {
+            parameter.apply_bindings_and_rename(bindings, renaming);
         }
     }
 

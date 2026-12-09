@@ -522,7 +522,7 @@ fn unit_attribute_matches(
         .parameters
         .get(start + 1)?
         .resolve_parameter(Some(&bindings), gs);
-    bindings.extend(parameter.match_symbol(&Symbol::from(type_name))?);
+    bindings.extend(parameter.match_symbol_str(type_name)?);
 
     let parameter = term
         .parameters
@@ -718,27 +718,30 @@ impl PredefinedOperators {
         gs: &mut GameState,
         mut pa: Option<&mut PlayerAction>,
     ) -> crate::Result<bool> {
-        let term = {
-            let decomposition = state.borrow();
-            decomposition
-                .updated_term
-                .clone()
-                .or_else(|| decomposition.term.clone())
-        }
-        .ok_or_else(|| crate::error::Error::Invalid("operator without a term".to_string()))?;
+        // Hold one mutable borrow of the node for the whole call. `term`
+        // borrows only `updated_term`/`term`, so the state fields this function
+        // mutates remain disjoint, and no `Term` clone is needed per execution
+        // cycle.
+        let mut guard = state.borrow_mut();
+        let state = &mut *guard;
+        let term = state
+            .updated_term
+            .as_ref()
+            .or(state.term.as_ref())
+            .ok_or_else(|| crate::error::Error::Invalid("operator without a term".to_string()))?;
 
         match term.functor.get() {
             "!wait" => {
-                let time = int_parameter(&term, 0)?;
-                if state.borrow().operator_executing_state == 1 {
-                    Ok(gs.get_time() - state.borrow().updated_term_cycle >= time)
+                let time = int_parameter(term, 0)?;
+                if state.operator_executing_state == 1 {
+                    Ok(gs.get_time() - state.updated_term_cycle >= time)
                 } else {
-                    state.borrow_mut().set_operator_executing_state(1);
+                    state.operator_executing_state = 1;
                     Ok(false)
                 }
             }
             "!wait-for-free-unit" => {
-                let player = int_parameter(&term, 0)?;
+                let player = int_parameter(term, 0)?;
                 for unit in gs.get_units() {
                     if unit.player == player && gs.get_action_assignment(unit).is_none() {
                         return Ok(true);
@@ -747,7 +750,7 @@ impl PredefinedOperators {
                 Ok(false)
             }
             "!fill-with-idles" => {
-                let player = int_parameter(&term, 0)?;
+                let player = int_parameter(term, 0)?;
                 match pa.as_deref_mut() {
                     Some(pa) => {
                         for unit in gs.get_units() {
@@ -772,29 +775,29 @@ impl PredefinedOperators {
                 Ok(true)
             }
             "!idle" => {
-                let unit_id = int_parameter(&term, 0)?;
+                let unit_id = int_parameter(term, 0)?;
                 let Some(unit) = gs.get_unit(unit_id as u64).cloned() else {
                     return Ok(true);
                 };
-                if state.borrow().operator_executing_state == 1 {
+                if state.operator_executing_state == 1 {
                     return Ok(gs.get_unit_action(&unit).is_none());
                 }
                 add_action(gs, pa.as_deref_mut(), unit, UnitAction::none(10));
-                state.borrow_mut().set_operator_executing_state(1);
+                state.operator_executing_state = 1;
                 Ok(false)
             }
             "!attack" => {
-                let unit_id = int_parameter(&term, 0)?;
+                let unit_id = int_parameter(term, 0)?;
                 let Some(unit) = gs.get_unit(unit_id as u64).cloned() else {
                     return Ok(true);
                 };
                 if gs.get_unit_action(&unit).is_some() {
                     return Ok(false);
                 }
-                if state.borrow().operator_executing_state == 1 {
+                if state.operator_executing_state == 1 {
                     return Ok(gs.get_unit_action(&unit).is_none());
                 }
-                let target_id = int_parameter(&term, 1)?;
+                let target_id = int_parameter(term, 1)?;
                 let Some(target) = gs.get_unit(target_id as u64).cloned() else {
                     return Ok(true);
                 };
@@ -804,21 +807,21 @@ impl PredefinedOperators {
                     unit,
                     UnitAction::attack_location(target.x, target.y),
                 );
-                state.borrow_mut().set_operator_executing_state(1);
+                state.operator_executing_state = 1;
                 Ok(false)
             }
             "!harvest" | "!return" => {
-                let unit_id = int_parameter(&term, 0)?;
+                let unit_id = int_parameter(term, 0)?;
                 let Some(unit) = gs.get_unit(unit_id as u64).cloned() else {
                     return Ok(true);
                 };
                 if gs.get_unit_action(&unit).is_some() {
                     return Ok(false);
                 }
-                if state.borrow().operator_executing_state == 1 {
+                if state.operator_executing_state == 1 {
                     return Ok(gs.get_unit_action(&unit).is_none());
                 }
-                let target_id = int_parameter(&term, 1)?;
+                let target_id = int_parameter(term, 1)?;
                 let Some(target) = gs.get_unit(target_id as u64).cloned() else {
                     return Ok(true);
                 };
@@ -854,27 +857,27 @@ impl PredefinedOperators {
                         gs.issue(&mut player_action);
                     }
                 }
-                state.borrow_mut().set_operator_executing_state(1);
+                state.operator_executing_state = 1;
                 Ok(false)
             }
             "!produce" => {
-                let unit_id = int_parameter(&term, 0)?;
+                let unit_id = int_parameter(term, 0)?;
                 let Some(unit) = gs.get_unit(unit_id as u64).cloned() else {
                     return Ok(true);
                 };
                 if gs.get_unit_action(&unit).is_some() {
                     return Ok(false);
                 }
-                if state.borrow().operator_executing_state == 1 {
+                if state.operator_executing_state == 1 {
                     return Ok(gs.get_unit_action(&unit).is_none());
                 }
 
-                let direction = int_parameter(&term, 1)?;
+                let direction = int_parameter(term, 1)?;
                 let type_name = match term.parameters.get(2) {
-                    Some(Parameter::SymbolConstant(name)) => name.get().to_string(),
+                    Some(Parameter::SymbolConstant(name)) => name.get(),
                     _ => return Ok(true),
                 };
-                let Some(unit_type_id) = gs.utt().index_of_name(&type_name) else {
+                let Some(unit_type_id) = gs.utt().index_of_name(type_name) else {
                     return Ok(true);
                 };
                 let cost = gs.utt().unit_types[unit_type_id].cost;
@@ -918,7 +921,7 @@ impl PredefinedOperators {
                             gs.issue(&mut player_action);
                         }
                     }
-                    state.borrow_mut().set_operator_executing_state(1);
+                    state.operator_executing_state = 1;
                 }
                 Ok(false)
             }
@@ -929,7 +932,7 @@ impl PredefinedOperators {
                         resource_usage.merge(&action.resource_usage(unit, gs.pgs(), gs.utt()));
                     }
                 }
-                let unit_id = int_parameter(&term, 0)?;
+                let unit_id = int_parameter(term, 0)?;
                 let Some(unit) = gs.get_unit(unit_id as u64).cloned() else {
                     return Ok(true);
                 };
@@ -975,14 +978,14 @@ impl PredefinedOperators {
                         resource_usage.merge(&action.resource_usage(unit, gs.pgs(), gs.utt()));
                     }
                 }
-                let unit_id = int_parameter(&term, 0)?;
+                let unit_id = int_parameter(term, 0)?;
                 let Some(unit) = gs.get_unit(unit_id as u64).cloned() else {
                     return Ok(true);
                 };
                 if gs.get_unit_action(&unit).is_some() {
                     return Ok(false);
                 }
-                let target_id = int_parameter(&term, 1)?;
+                let target_id = int_parameter(term, 1)?;
                 let Some(target) = gs.get_unit(target_id as u64).cloned() else {
                     return Ok(true);
                 };

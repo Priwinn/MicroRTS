@@ -45,6 +45,16 @@ pub const EXECUTION_ACTION_ISSUE: i32 = 2;
 pub const EXECUTION_WAITING_FOR_ACTION: i32 = 3;
 pub const EXECUTION_CHOICE_POINT: i32 = 4;
 
+/// A resolved child clause. Java stores the original clause object itself when
+/// `Clause.resolve` has no bindings to apply (it returns `this`) and a fresh
+/// clause otherwise. Keeping the distinction avoids a deep clause clone on the
+/// common first-clause path.
+#[derive(Debug)]
+enum ResolvedClause {
+    Source(usize),
+    Owned(Clause),
+}
+
 /// A clause (`ai.ahtn.domain.Clause`).
 ///
 /// The `matches_*` fields are Java's mutable backtracking state. `Clone`
@@ -63,7 +73,7 @@ pub struct Clause {
     matches_current: i32,
     matches_previous: i32,
     matches_l: Vec<Binding>,
-    matches_resolved: Vec<Option<Clause>>,
+    matches_resolved: Vec<ResolvedClause>,
     matches_trail: Vec<usize>,
 }
 
@@ -169,6 +179,18 @@ impl Clause {
         }
     }
 
+    /// Fused `applyBindings` + `renameVariables`.
+    pub fn apply_bindings_and_rename(&mut self, bindings: &[Binding], renaming: i32) {
+        if let Some(term) = &mut self.term {
+            term.apply_bindings_and_rename(bindings, renaming);
+        }
+        if let Some(clauses) = &mut self.clauses {
+            for clause in clauses {
+                clause.apply_bindings_and_rename(bindings, renaming);
+            }
+        }
+    }
+
     pub fn rename_variables(&mut self, renaming: i32) {
         if let Some(term) = &mut self.term {
             term.rename_variables(renaming);
@@ -225,9 +247,14 @@ impl Clause {
                 self.matches_left = Some(Vec::new());
                 self.matches_current = 0;
                 self.matches_previous = -1;
-                self.matches_l = Vec::new();
-                self.matches_resolved = vec![None; clause_count];
-                self.matches_trail = vec![0; clause_count];
+                // Reuse the backtracking buffers across repeated evaluations
+                // of the same clause (Java allocates new arrays every time).
+                self.matches_l.clear();
+                self.matches_resolved.clear();
+                self.matches_resolved
+                    .resize_with(clause_count, || ResolvedClause::Source(0));
+                self.matches_trail.clear();
+                self.matches_trail.resize(clause_count, 0);
                 self.and_advance(gs)
             }
             CLAUSE_OR => {
@@ -335,26 +362,39 @@ impl Clause {
         }
     }
 
+    fn resolved_mut(&mut self, index: usize) -> &mut Clause {
+        let source = match &self.matches_resolved[index] {
+            ResolvedClause::Source(source) => Some(*source),
+            ResolvedClause::Owned(_) => None,
+        };
+        if let Some(source) = source {
+            return &mut self.clauses.as_mut().expect("resolved source clause")[source];
+        }
+        match &mut self.matches_resolved[index] {
+            ResolvedClause::Owned(clause) => clause,
+            ResolvedClause::Source(_) => unreachable!("resolved clause changed kind"),
+        }
+    }
+
     fn and_advance(&mut self, gs: &GameState) -> Option<Vec<Binding>> {
         loop {
             let current = self.matches_current;
             let clause_count = self.clauses.as_ref().map_or(0, Vec::len) as i32;
             let resolved = if self.matches_previous < current {
-                // `Clause.resolve` already produces an owned copy (and Java's
-                // version returns `this` only when there are no bindings), so
-                // cloning the child first would duplicate the whole clause.
-                let resolved_clause =
-                    self.clauses.as_ref().unwrap()[current as usize].resolve(&self.matches_l, gs);
-                self.matches_resolved[current as usize] = Some(resolved_clause);
-                self.matches_resolved[current as usize]
-                    .as_mut()
-                    .expect("resolved clause was just stored")
-                    .first_match(gs)
+                if self.matches_l.is_empty() {
+                    // Java's `Clause.resolve` returns `this` when there are no
+                    // bindings, so no copy is needed on the common first pass.
+                    self.matches_resolved[current as usize] =
+                        ResolvedClause::Source(current as usize);
+                } else {
+                    let resolved_clause = self.clauses.as_ref().unwrap()[current as usize]
+                        .resolve(&self.matches_l, gs);
+                    self.matches_resolved[current as usize] =
+                        ResolvedClause::Owned(resolved_clause);
+                }
+                self.resolved_mut(current as usize).first_match(gs)
             } else {
-                self.matches_resolved[current as usize]
-                    .as_mut()
-                    .expect("backtracked clause was resolved before")
-                    .next_match(gs)
+                self.resolved_mut(current as usize).next_match(gs)
             };
             self.matches_previous = current;
 
@@ -933,6 +973,12 @@ impl HtnMethod {
         apply_bindings_to_decomposition(&self.decomposition, bindings);
     }
 
+    /// Fused `applyBindings` + `renameVariables` used by method expansion.
+    pub fn apply_bindings_and_rename(&mut self, bindings: &[Binding], renaming: i32) {
+        self.head.apply_bindings_and_rename(bindings, renaming);
+        apply_bindings_and_rename_to_decomposition(&self.decomposition, bindings, renaming);
+    }
+
     pub fn replace_singletons_by_wildcards(&mut self) {
         let singletons = self.find_singletons();
         self.head.replace_singletons_by_wildcards(&singletons);
@@ -1059,6 +1105,38 @@ pub fn apply_bindings_to_decomposition(md: &MdRef, bindings: &[Binding]) {
     }
     if let Some(method_decomposition) = method {
         apply_bindings_to_decomposition(&method_decomposition, bindings);
+    }
+}
+
+/// Fused `applyBindings` + `renameVariables` over a decomposition tree.
+pub fn apply_bindings_and_rename_to_decomposition(md: &MdRef, bindings: &[Binding], renaming: i32) {
+    let (subelement_count, method) = {
+        let mut decomposition = md.borrow_mut();
+        if let Some(clause) = &mut decomposition.clause {
+            clause.apply_bindings_and_rename(bindings, renaming);
+        }
+        if let Some(term) = &mut decomposition.term {
+            term.apply_bindings_and_rename(bindings, renaming);
+        }
+        if let Some(term) = &mut decomposition.updated_term {
+            term.apply_bindings_and_rename(bindings, renaming);
+        }
+        (
+            decomposition.subelements.as_ref().map(Vec::len),
+            decomposition
+                .method
+                .as_ref()
+                .map(|method| method.decomposition.clone()),
+        )
+    };
+    if let Some(count) = subelement_count {
+        for index in 0..count {
+            let subelement = md.borrow().subelements.as_ref().expect("subelements")[index].clone();
+            apply_bindings_and_rename_to_decomposition(&subelement, bindings, renaming);
+        }
+    }
+    if let Some(method_decomposition) = method {
+        apply_bindings_and_rename_to_decomposition(&method_decomposition, bindings, renaming);
     }
 }
 
