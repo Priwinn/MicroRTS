@@ -38,7 +38,7 @@ thread_local! {
     /// Corrections requested by the controller currently running on this
     /// thread. `AHTNAIFixed` scopes this around each `get_action` call; the
     /// faithful `AHTNAI` never changes it, so its behavior is untouched.
-    static FIXES: Cell<AHTNFixes> = Cell::new(AHTNFixes::NONE);
+    static FIXES: Cell<AHTNFixes> = const { Cell::new(AHTNFixes::NONE) };
 }
 
 pub(crate) fn current_fixes() -> AHTNFixes {
