@@ -41,6 +41,23 @@
 //!
 //! Debug `System.out` traces and `System.exit(1)` calls are not reproduced;
 //! they are replaced by `Result` errors where they affect control flow.
+//!
+//! Corrected variants live in [`fixed`]. They leave the faithful types above
+//! untouched and add:
+//!
+//! * `CalibratedNaiveBayesFixed`, which writes a matching closing XML tag.
+//! * `ActionInterdependenceModelFixed` and
+//!   `BayesianModelByUnitTypeWithDefaultModelFixed`.
+//! * Eager `DiscreteCPD` orientation validation on fixed load/save.
+//! * `clear_training` implementations that also clear the stale prior.
+//! * Seeded, balanced cross-validation (`cross_validation_fixed`) that trains
+//!   fresh models per fold and shuffles the legal index list for tie-breaking.
+//! * `feature_set_cross_validation_accuracy_reduced`, which actually evaluates
+//!   the reduced feature matrix.
+//! * `filter_by_possible_action_indexes_fixed`, which returns a uniform legal
+//!   distribution instead of NaNs on zero mass.
+//! * `BayesianModelDistribution`, a bridge from any model to the
+//!   `UnitActionProbabilityDistribution` used by `InformedNaiveMCTS`.
 
 pub mod action_interdependence_model;
 pub mod bayesian_model;
@@ -49,6 +66,7 @@ pub mod calibrated_naive_bayes;
 pub mod discrete_cpd;
 pub mod feature_selection;
 pub mod featuregeneration;
+pub mod fixed;
 mod model_xml;
 
 pub use action_interdependence_model::ActionInterdependenceModel;
@@ -66,6 +84,12 @@ pub use feature_selection::{
 pub use featuregeneration::{
     FeatureGenerator, FeatureGeneratorComplex, FeatureGeneratorEmpty, FeatureGeneratorSimple,
     TrainingInstance,
+};
+pub use fixed::{
+    assign_folds, choose_best_index, cross_validation_fixed, cross_validation_fixed_with_factory,
+    feature_set_cross_validation_accuracy_reduced, filter_by_possible_action_indexes_fixed,
+    shuffle_indexes, ActionInterdependenceModelFixed, BayesianModelByUnitTypeWithDefaultModelFixed,
+    BayesianModelDistribution, CalibratedNaiveBayesFixed,
 };
 
 /// The Java class this module's `NaiveBayes` primitive grew into. Keeping the

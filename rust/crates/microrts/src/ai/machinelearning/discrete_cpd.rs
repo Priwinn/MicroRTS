@@ -29,6 +29,73 @@ impl DiscreteCPD {
         }
     }
 
+    /// Corrected, self-documenting constructor for the orientation the Bayes
+    /// models actually use: `counts[label][feature_value]`.
+    ///
+    /// Java calls the first dimension `Xvalues` and the second `Yvalues`, but
+    /// every model constructs `new DiscreteCPD(Ysize, Xsize)` and indexes the
+    /// table by `(label, feature_value)`. This constructor makes that ordering
+    /// explicit without changing the Java-compatible XML layout.
+    pub fn new_label_feature(label_values: usize, feature_values: usize) -> Self {
+        Self::new(label_values, feature_values)
+    }
+
+    /// Number of class/label rows (Java's first, misnamed `Xvalues` axis).
+    pub fn label_count(&self) -> usize {
+        self.x_values
+    }
+
+    /// Number of feature values per label (Java's second, misnamed `Yvalues`
+    /// axis).
+    pub fn feature_value_count(&self) -> usize {
+        self.y_values
+    }
+
+    /// Corrected equivalent of `addObservation(label, feature_value)`.
+    ///
+    /// Unlike [`DiscreteCPD::add_observation`], invalid indexes are reported
+    /// with a `Result` instead of panicking.
+    pub fn try_add_labeled_observation(&mut self, label: usize, feature_value: usize) -> Result<()> {
+        let row = self.counts.get_mut(label).ok_or_else(|| {
+            Error::invalid(format!(
+                "DiscreteCPD: label {label} out of bounds for {} labels",
+                self.x_values
+            ))
+        })?;
+        let count = row.get_mut(feature_value).ok_or_else(|| {
+            Error::invalid(format!(
+                "DiscreteCPD: feature value {feature_value} out of bounds for {} values",
+                self.y_values
+            ))
+        })?;
+        *count += 1;
+        Ok(())
+    }
+
+    /// Corrected equivalent of `distribution(label)`: `P(feature | label)`.
+    pub fn label_distribution(&self, label: usize) -> Vec<f64> {
+        self.distribution(label)
+    }
+
+    /// Corrected equivalent of `distributionLaplace(label, beta)`.
+    pub fn label_distribution_laplace(&self, label: usize, beta: f64) -> Vec<f64> {
+        self.distribution_laplace(label, beta)
+    }
+
+    /// Verify that a CPD loaded from a model file has the orientation the
+    /// model indexes with. A file whose `Xvalues`/`Yvalues` attributes are
+    /// swapped loads silently in Java and then returns the wrong row (or a
+    /// uniform fallback), so corrected models validate this eagerly.
+    pub fn validate_orientation(&self, labels: usize, feature_values: usize) -> Result<()> {
+        if self.x_values != labels || self.y_values != feature_values {
+            return Err(Error::Xml(format!(
+                "DiscreteCPD dimensions are (Xvalues={}, Yvalues={}), expected (Xvalues={labels} [label axis], Yvalues={feature_values} [feature-value axis]); the dimensions appear swapped",
+                self.x_values, self.y_values
+            )));
+        }
+        Ok(())
+    }
+
     /// Equivalent to `addObservation(X, Y)`.
     ///
     /// Java throws `ArrayIndexOutOfBoundsException` on an invalid index; this
