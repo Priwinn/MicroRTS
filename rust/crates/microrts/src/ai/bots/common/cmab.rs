@@ -73,6 +73,10 @@ pub struct CmabQuirks {
     /// Report an error when a sampled action references a unit that is no
     /// longer in the node's state (Izanagi's port). MixedBot skips it.
     pub error_on_missing_unit: bool,
+    /// Corrected mode for the `*Fixed` variants: never divide by zero in UCB1
+    /// or the statistics string, and never return a child that has not been
+    /// visited at least once.
+    pub safe_edge_cases: bool,
 }
 
 impl Default for CmabQuirks {
@@ -84,6 +88,7 @@ impl Default for CmabQuirks {
             keep_missing_script_actions: true,
             error_when_no_player_can_act: false,
             error_on_missing_unit: true,
+            safe_edge_cases: false,
         }
     }
 }
@@ -97,7 +102,15 @@ impl CmabQuirks {
             keep_missing_script_actions: false,
             error_when_no_player_can_act: true,
             error_on_missing_unit: false,
+            safe_edge_cases: false,
         }
+    }
+
+    /// Corrected edge-case handling, layered on top of either port's
+    /// representation choices.
+    pub fn with_safe_edge_cases(mut self) -> Self {
+        self.safe_edge_cases = true;
+        self
     }
 
     fn epsilon_distribution(&self, epsilon_l: f32, nactions: usize) -> f64 {
@@ -294,6 +307,16 @@ impl CmabAssymetricMCTSNode {
         self.accum_evaluation / self.visit_count as f64
     }
 
+    /// Average evaluation without the `0 / 0` NaN produced by an unvisited
+    /// node. Used by the corrected edge-case mode.
+    pub fn average_safe(&self) -> f64 {
+        if self.visit_count > 0 {
+            self.accum_evaluation / self.visit_count as f64
+        } else {
+            0.0
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         params: &CmabTreeParams,
@@ -399,18 +422,32 @@ fn select_from_already_sampled_e_greedy(
     rng: &mut JavaRandom,
 ) -> Option<usize> {
     let node = &nodes[index];
+    let safe = node.quirks.safe_edge_cases;
     if rng.next_float() >= epsilon_g {
         let mut best: Option<usize> = None;
         for &child in &node.children {
             let child_node = &nodes[child];
+            if safe && child_node.visit_count == 0 {
+                continue;
+            }
+            let child_average = if safe {
+                child_node.average_safe()
+            } else {
+                child_node.average()
+            };
             let is_better = match best {
                 None => true,
                 Some(best_index) => {
                     let best_node = &nodes[best_index];
-                    if node.node_type == 0 {
-                        child_node.average() > best_node.average()
+                    let best_average = if safe {
+                        best_node.average_safe()
                     } else {
-                        child_node.average() < best_node.average()
+                        best_node.average()
+                    };
+                    if node.node_type == 0 {
+                        child_average > best_average
+                    } else {
+                        child_average < best_average
                     }
                 }
             };
@@ -431,13 +468,37 @@ fn select_from_already_sampled_ucb1(
     index: usize,
 ) -> Option<usize> {
     let node = &nodes[index];
+    let safe = node.quirks.safe_edge_cases;
     let mut best: Option<usize> = None;
     let mut best_score = 0.0f64;
     for &child in &node.children {
         let child_node = &nodes[child];
-        let mut exploitation = child_node.average();
-        let exploration = ((node.visit_count as f64).ln() / child_node.visit_count as f64).sqrt();
-        if node.node_type == 0 {
+        if safe && child_node.visit_count == 0 {
+            continue;
+        }
+        let mut exploitation = if safe {
+            child_node.average_safe()
+        } else {
+            child_node.average()
+        };
+        let exploration = if safe {
+            let parent_visits = node.visit_count.max(1) as f64;
+            let child_visits = child_node.visit_count.max(1) as f64;
+            (parent_visits.ln() / child_visits).sqrt()
+        } else {
+            ((node.visit_count as f64).ln() / child_node.visit_count as f64).sqrt()
+        };
+        if safe {
+            if node.evaluation_bound.abs() > f64::EPSILON {
+                if node.node_type == 0 {
+                    exploitation = (node.evaluation_bound + exploitation)
+                        / (2.0 * node.evaluation_bound);
+                } else {
+                    exploitation = (node.evaluation_bound - exploitation)
+                        / (2.0 * node.evaluation_bound);
+                }
+            }
+        } else if node.node_type == 0 {
             exploitation = (node.evaluation_bound + exploitation) / (2.0 * node.evaluation_bound);
         } else {
             exploitation = (node.evaluation_bound - exploitation) / (2.0 * node.evaluation_bound);
@@ -775,6 +836,7 @@ pub fn propagate_evaluation(
 /// Java's `getMostVisitedActionIdx` on the arena root.
 pub fn get_most_visited_action_idx(nodes: &[CmabAssymetricMCTSNode]) -> i32 {
     let root = &nodes[0];
+    let safe = root.quirks.safe_edge_cases;
     let mut best_index = -1i32;
     let mut best_visits = -1i32;
     for (index, child_index) in root.children.iter().enumerate() {
@@ -783,6 +845,11 @@ pub fn get_most_visited_action_idx(nodes: &[CmabAssymetricMCTSNode]) -> i32 {
             best_index = index as i32;
             best_visits = visits;
         }
+    }
+    if safe && best_visits <= 0 {
+        // No child has been evaluated yet: an empty action is safer than an
+        // arbitrary, unexplored branch.
+        return -1;
     }
     best_index
 }

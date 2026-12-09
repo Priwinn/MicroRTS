@@ -36,7 +36,10 @@ pub use droplet::{Droplet, DropletFixed};
 pub use grojoa3n::{
     GuidedA3NW, GuidedA3NWFixed, GuidedRojoA3N, GuidedRojoA3NFixed, Rojo, RojoFixed,
 };
+pub use izanagi::IzanagiFixed;
 pub use mayari::{Mayari, MayariFixed};
+pub use mixedbot::MixedBotFixed;
 pub use tiamat::{
     BasicExpandedConfigurableScript, ScriptsCreator, SssScriptChoiceRandom, Tiamat, TiamatConfig,
+    TiamatFixed,
 };

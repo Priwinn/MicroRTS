@@ -348,9 +348,10 @@ pub fn make_ai_with_utt(name: &str, seed: i64, utt: &UnitTypeTable) -> Result<Bo
     use crate::ai::bots::grojoa3n::{
         GuidedA3NW, GuidedA3NWFixed, GuidedRojoA3N, GuidedRojoA3NFixed, Rojo, RojoFixed,
     };
-    use crate::ai::bots::izanagi::Izanagi;
+    use crate::ai::bots::izanagi::{Izanagi, IzanagiFixed};
     use crate::ai::bots::mayari::{Mayari, MayariFixed};
-    use crate::ai::bots::tiamat::{Tiamat, TiamatConfig};
+    use crate::ai::bots::mixedbot::MixedBotFixed;
+    use crate::ai::bots::tiamat::{Tiamat, TiamatConfig, TiamatFixed};
     use crate::ai::bots::{Droplet, DropletFixed};
     use crate::ai::mcts::{
         BS1_NaiveMCTS, BS1_NaiveMCTSFixed, BS2_NaiveMCTS, BS2_NaiveMCTSFixed, BS3_NaiveMCTS,
@@ -389,6 +390,9 @@ pub fn make_ai_with_utt(name: &str, seed: i64, utt: &UnitTypeTable) -> Result<Bo
         "CoacAIFixed" | "ai.fixed.coac.CoacAIFixed" => Ok(Box::new(CoacAIFixed::new(utt))),
         "MixedBot" | "ai.JZ.MixedBot" => Ok(Box::new(
             crate::ai::bots::mixedbot::MixedBot::with_seed(utt.clone(), seed),
+        )),
+        "MixedBotFixed" | "ai.fixed.mixedbot.MixedBot" => Ok(Box::new(
+            MixedBotFixed::with_seed(utt.clone(), seed),
         )),
         "WorkerRush" | "ai.abstraction.WorkerRush" => Ok(Box::new(WorkerRush::new(utt.clone()))),
         "LightRush" | "ai.abstraction.LightRush" => Ok(Box::new(LightRush::new(utt.clone()))),
@@ -602,12 +606,22 @@ pub fn make_ai_with_utt(name: &str, seed: i64, utt: &UnitTypeTable) -> Result<Bo
                 ..TiamatConfig::default()
             },
         ))),
+        "TiamatFixed" | "ai.fixed.tiamat.Tiamat" => Ok(Box::new(TiamatFixed::with_config(
+            utt.clone(),
+            TiamatConfig {
+                seed,
+                ..TiamatConfig::default()
+            },
+        ))),
         "Droplet" | "GNS.Droplet" => Ok(Box::new(Droplet::with_seed(utt.clone(), seed))),
         "DropletFixed" | "ai.fixed.droplet.DropletFixed" => {
             Ok(Box::new(DropletFixed::with_seed(utt.clone(), seed)))
         }
         "Izanagi" | "ai.competition.IzanagiBot.Izanagi" => {
             Ok(Box::new(Izanagi::with_seed(utt.clone(), seed)))
+        }
+        "IzanagiFixed" | "ai.fixed.izanagi.Izanagi" => {
+            Ok(Box::new(IzanagiFixed::with_seed(utt.clone(), seed)))
         }
         other => Err(Error::Unsupported(format!("unknown AI '{other}'"))),
     }

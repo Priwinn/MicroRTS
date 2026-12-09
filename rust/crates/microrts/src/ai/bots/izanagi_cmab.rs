@@ -247,6 +247,12 @@ impl CmabAssymetricMCTS {
         }
     }
 
+    /// Enable the corrected CMAB edge-case handling (`*Fixed` variants):
+    /// guarded UCB1/statistics divisions and no unvisited root branch.
+    pub fn enable_fixed_edge_cases(&mut self) {
+        self.params.quirks = self.params.quirks.with_safe_edge_cases();
+    }
+
     pub fn reset_search(&mut self) {
         self.tree = None;
         self.gs_to_start_from = None;
@@ -394,9 +400,18 @@ impl CmabAssymetricMCTS {
     }
 
     pub fn statistics_string(&self) -> String {
-        let runs_per_action = self.total_runs as f64 / self.total_actions_issued as f64;
-        let runs_per_cycle = self.total_runs as f64 / self.total_cycles_executed as f64;
-        let average_time = self.total_time as f64 / self.total_cycles_executed as f64;
+        let safe = self.params.quirks.safe_edge_cases;
+        let (actions, cycles) = if safe {
+            (
+                self.total_actions_issued.max(1),
+                self.total_cycles_executed.max(1),
+            )
+        } else {
+            (self.total_actions_issued, self.total_cycles_executed)
+        };
+        let runs_per_action = self.total_runs as f64 / actions as f64;
+        let runs_per_cycle = self.total_runs as f64 / cycles as f64;
+        let average_time = self.total_time as f64 / cycles as f64;
         format!(
             "Total runs: {}, runs per action: {}, runs per cycle: {}, average time per cycle: {}, max branching factor: {}",
             self.total_runs,
@@ -414,7 +429,7 @@ impl CmabAssymetricMCTS {
             .iter()
             .map(|script| script.clone_box())
             .collect();
-        Self::with_parameters(
+        let mut clone = Self::with_parameters(
             self.time_budget_ms,
             self.iterations_budget,
             self.max_simulation_time,
@@ -434,7 +449,11 @@ impl CmabAssymetricMCTS {
             scripts,
             &self.display_name,
             self.seed,
-        )
+        );
+        if self.params.quirks.safe_edge_cases {
+            clone.enable_fixed_edge_cases();
+        }
+        clone
     }
 }
 

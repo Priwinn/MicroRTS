@@ -26,6 +26,7 @@ use crate::units::{Unit, UnitTypeTable};
 use crate::PlayerAction;
 
 use super::adaptable::{self, AdaptableStratType};
+use crate::ai::bots::common::strat::AdaptableStratState;
 
 /// `ai.asymmetric.common.UnitScriptData` specialised to Tiamat scripts.
 type UnitScriptData = SharedUnitScriptData<PortfolioScript>;
@@ -99,6 +100,10 @@ pub struct SssScriptChoiceRandom {
     time_budget: i32,
     iterations_budget: i32,
     seed: i64,
+    fixed: bool,
+    /// Fixed variants keep their own guarded adaptation state instead of the
+    /// Java static/thread-local state.
+    adaptable: Option<AdaptableStratState>,
 }
 
 impl SssScriptChoiceRandom {
@@ -134,7 +139,36 @@ impl SssScriptChoiceRandom {
             time_budget,
             iterations_budget: -1,
             seed,
+            fixed: false,
+            adaptable: None,
         }
+    }
+
+    pub fn new_with_scripts_fixed(
+        utt: UnitTypeTable,
+        scripts: Vec<Rc<RefCell<PortfolioScript>>>,
+        tupla_in_scripts: &str,
+        qtd_sum_playouts: usize,
+        lookahead: i32,
+        time_budget: i32,
+        seed: i64,
+    ) -> Self {
+        let mut ai = Self::new_with_scripts(
+            utt,
+            scripts,
+            tupla_in_scripts,
+            qtd_sum_playouts,
+            lookahead,
+            time_budget,
+            seed,
+        );
+        ai.fixed = true;
+        ai.adaptable = Some(AdaptableStratState::with_safe_hp_buckets());
+        ai
+    }
+
+    pub fn fixed_mode(&self) -> bool {
+        self.fixed
     }
 
     pub fn time_budget(&self) -> i32 {
@@ -199,6 +233,10 @@ impl SssScriptChoiceRandom {
     }
 
     pub fn get_best_action_so_far(&mut self) -> Result<PlayerAction> {
+        if self.scripts.is_empty() && self.fixed {
+            // A clone with an empty portfolio must not abort the game.
+            return Ok(PlayerAction::new());
+        }
         let Some(gs) = self.gs_to_start_from.clone() else {
             return Err(Error::Invalid(
                 "Tiamat SSS: getBestActionSoFar before startNewComputation".to_string(),
@@ -237,12 +275,39 @@ impl SssScriptChoiceRandom {
             &seed_enemy_script,
         )?;
         if finished {
-            adaptable::increase(self.time_playout, self.time_budget, self.scripts.len());
+            self.increase_adaptation();
         } else {
-            adaptable::decrease(self.number_types);
+            self.decrease_adaptation();
         }
 
         self.get_final_action(&gs, &current_script_data)
+    }
+
+    fn classify_unit(&self, unit: &Unit, gs: &GameState) -> AdaptableStratType {
+        match &self.adaptable {
+            Some(state) => state.classify(unit, gs),
+            None => adaptable::classify(unit, gs),
+        }
+    }
+
+    fn increase_adaptation(&mut self) {
+        let time_playout = self.time_playout;
+        let time_budget = self.time_budget;
+        let portfolio_size = self.scripts.len();
+        if let Some(state) = &mut self.adaptable {
+            state.increase(time_playout, time_budget, portfolio_size);
+        } else {
+            adaptable::increase(time_playout, time_budget, portfolio_size);
+        }
+    }
+
+    fn decrease_adaptation(&mut self) {
+        let number_types = self.number_types;
+        if let Some(state) = &mut self.adaptable {
+            state.decrease(number_types.max(0) as usize);
+        } else {
+            adaptable::decrease(number_types);
+        }
     }
 
     fn get_seed_player(&mut self, player: i32, gs: &GameState) -> Result<Option<usize>> {
@@ -351,7 +416,7 @@ impl SssScriptChoiceRandom {
             if unit.player != player {
                 continue;
             }
-            let strat_type = adaptable::classify(unit, gs);
+            let strat_type = self.classify_unit(unit, gs);
             if let Some((_, units)) = groups
                 .iter_mut()
                 .find(|(existing, _)| *existing == strat_type)
@@ -362,6 +427,9 @@ impl SssScriptChoiceRandom {
             }
         }
         self.number_types = groups.len() as i32;
+        if groups.is_empty() {
+            return Ok(false);
+        }
         let mut has_finished_iteration = false;
 
         let loop_budget = self.time_budget - 4;
@@ -381,11 +449,16 @@ impl SssScriptChoiceRandom {
                     }
 
                     let mut sum = 0.0;
-                    for _ in 0..self.qtd_sum_playouts {
+                    let playouts = if self.fixed {
+                        self.qtd_sum_playouts.max(1)
+                    } else {
+                        self.qtd_sum_playouts
+                    };
+                    for _ in 0..playouts {
                         sum +=
                             self.eval_unit_script(player, gs, current_script_data, seed_enemy)?;
                     }
-                    let score = sum / self.qtd_sum_playouts as f64;
+                    let score = sum / playouts as f64;
                     number_evals += 1;
                     if s_index == 0 || score > best_score_vec[type_index] {
                         best_script_vec[type_index] = Some(s_index);
@@ -467,6 +540,24 @@ impl SssScriptChoiceRandom {
                 player_action.add_unit_action(unit.clone(), action.clone());
             }
         }
+        if self.fixed {
+            for unit in gs.get_units() {
+                if unit.player != self.player_for_this_computation
+                    || gs.get_action_assignment(unit).is_some()
+                {
+                    continue;
+                }
+                if player_action
+                    .actions
+                    .iter()
+                    .any(|(u, _)| u.slot == unit.slot)
+                {
+                    continue;
+                }
+                player_action
+                    .add_unit_action(unit.clone(), crate::action::UnitAction::none(10));
+            }
+        }
         Ok(player_action)
     }
 
@@ -495,9 +586,16 @@ impl SssScriptChoiceRandom {
     }
 
     fn clone_empty(&self) -> Self {
+        // Java's clone drops the script list. The fixed variant keeps it so the
+        // clone can actually play.
+        let scripts = if self.fixed {
+            self.scripts.clone()
+        } else {
+            Vec::new()
+        };
         let mut cloned = Self::new_with_scripts(
             self.utt.clone(),
-            Vec::new(),
+            scripts,
             &self.tupla_in_scripts,
             self.qtd_sum_playouts,
             self.lookahead,
@@ -509,6 +607,10 @@ impl SssScriptChoiceRandom {
         cloned.r = self.r;
         cloned.evaluation = Arc::clone(&self.evaluation);
         cloned.pf = Rc::clone(&self.pf);
+        cloned.fixed = self.fixed;
+        if self.fixed {
+            cloned.adaptable = Some(AdaptableStratState::with_safe_hp_buckets());
+        }
         cloned
     }
 }

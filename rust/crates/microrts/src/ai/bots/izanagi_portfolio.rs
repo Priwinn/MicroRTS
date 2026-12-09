@@ -269,6 +269,9 @@ pub struct ScriptPortfolioAI {
     player: i32,
     cache: Vec<(usize, PlayerAction)>,
     nplayouts: i32,
+    /// Corrected `*Fixed` behavior: tolerate an empty portfolio and fill
+    /// `TYPE_NONE` for units whose selected script proposed no action.
+    fixed: bool,
 }
 
 impl ScriptPortfolioAI {
@@ -305,7 +308,13 @@ impl ScriptPortfolioAI {
             player: 0,
             cache: Vec::new(),
             nplayouts: 0,
+            fixed: false,
         }
+    }
+
+    fn with_fixed_mode(mut self) -> Self {
+        self.fixed = true;
+        self
     }
 
     /// Java `new SSSmRTSScriptChoiceRandom(utt, scripts, tuple, qtd, lookahead)`.
@@ -370,12 +379,48 @@ impl ScriptPortfolioAI {
         )
     }
 
+    pub fn sss_random_fixed(
+        utt: UnitTypeTable,
+        scripts: Vec<Box<dyn AI>>,
+        tuple_name: &str,
+        qtd_sum_playout: i32,
+        lookahead: i32,
+        seed: i64,
+    ) -> Self {
+        Self::sss_random(utt, scripts, tuple_name, qtd_sum_playout, lookahead, seed)
+            .with_fixed_mode()
+    }
+
+    pub fn light_sss_fixed(
+        utt: UnitTypeTable,
+        scripts: Vec<Box<dyn AI>>,
+        lookahead: i32,
+        tuple_name: &str,
+        seed: i64,
+    ) -> Self {
+        Self::light_sss(utt, scripts, lookahead, tuple_name, seed).with_fixed_mode()
+    }
+
+    pub fn light_pgs_fixed(
+        utt: UnitTypeTable,
+        scripts: Vec<Box<dyn AI>>,
+        lookahead: i32,
+        tuple_name: &str,
+        seed: i64,
+    ) -> Self {
+        Self::light_pgs(utt, scripts, lookahead, tuple_name, seed).with_fixed_mode()
+    }
+
     pub fn kind(&self) -> PortfolioKind {
         self.kind
     }
 
     pub fn scripts_len(&self) -> usize {
         self.scripts.len()
+    }
+
+    pub fn fixed_mode(&self) -> bool {
+        self.fixed
     }
 
     fn elapsed_ms(&self) -> f64 {
@@ -404,10 +449,15 @@ impl ScriptPortfolioAI {
                 self.eval_ai(player, gs, script.as_ref(), enemy.as_ref())?
             } else {
                 let mut sum = 0.0;
-                for _ in 0..self.qtd_sum_playout {
+                let playouts = if self.fixed {
+                    self.qtd_sum_playout.max(1)
+                } else {
+                    self.qtd_sum_playout
+                };
+                for _ in 0..playouts {
                     sum += self.eval_ai(player, gs, script.as_ref(), enemy.as_ref())?;
                 }
-                sum / self.qtd_sum_playout as f64
+                sum / playouts as f64
             };
             if t_eval > best_eval {
                 best_eval = t_eval;
@@ -581,10 +631,15 @@ impl ScriptPortfolioAI {
                     }
                     let enemy = self.scripts[seed_enemy].clone_box();
                     let mut sum = 0.0;
-                    for _ in 0..self.qtd_sum_playout {
+                    let playouts = if self.fixed {
+                        self.qtd_sum_playout.max(1)
+                    } else {
+                        self.qtd_sum_playout
+                    };
+                    for _ in 0..playouts {
                         sum += self.eval_unit_script(player, gs, data, enemy.as_ref())?;
                     }
-                    let score = sum / self.qtd_sum_playout as f64;
+                    let score = sum / playouts as f64;
                     number_evals += 1;
                     if script_index == 0 || score > best_scores[type_index] {
                         best_scripts[type_index] = Some(script_index);
@@ -633,10 +688,15 @@ impl ScriptPortfolioAI {
                     current.assign(unit, script.as_ref(), script_index);
                     let enemy = self.scripts[seed_enemy].clone_box();
                     let mut sum = 0.0;
-                    for _ in 0..self.qtd_sum_playout {
+                    let playouts = if self.fixed {
+                        self.qtd_sum_playout.max(1)
+                    } else {
+                        self.qtd_sum_playout
+                    };
+                    for _ in 0..playouts {
                         sum += self.eval_unit_script(player, gs, &mut current, enemy.as_ref())?;
                     }
-                    let score = sum / self.qtd_sum_playout as f64;
+                    let score = sum / playouts as f64;
                     if score > best_score {
                         best_script_data = current.clone_data();
                         best_score = score;
@@ -664,8 +724,22 @@ impl ScriptPortfolioAI {
             };
             if let Some((_, action)) = actions.iter().find(|(index, _)| *index == script_index) {
                 if let Some(unit_action) = find_action_by_id(action, &unit) {
-                    result.add_unit_action(unit, unit_action.clone());
+                    result.add_unit_action(unit.clone(), unit_action.clone());
                 }
+            }
+        }
+        if self.fixed {
+            // Java leaves units without an action unmentioned; the corrected
+            // variant explicitly waits with `TYPE_NONE` so the caller always
+            // sees every ready unit represented.
+            for unit in &gs.pgs().units {
+                if unit.player != self.player || gs.get_action_assignment(unit).is_some() {
+                    continue;
+                }
+                if result.actions.iter().any(|(u, _)| u.slot == unit.slot) {
+                    continue;
+                }
+                result.add_unit_action(unit.clone(), crate::action::UnitAction::none(10));
             }
         }
         Ok(result)
@@ -673,6 +747,10 @@ impl ScriptPortfolioAI {
 
     fn get_best_action_so_far(&mut self) -> Result<PlayerAction> {
         if self.scripts.is_empty() {
+            if self.fixed {
+                // A null/empty script portfolio must not abort the game.
+                return Ok(PlayerAction::new());
+            }
             return Err(Error::Invalid("script portfolio is empty".to_string()));
         }
         let gs = self
@@ -727,6 +805,7 @@ impl ScriptPortfolioAI {
         clone.i_param = self.i_param;
         clone.r_param = self.r_param;
         clone.evaluation = std::sync::Arc::clone(&self.evaluation);
+        clone.fixed = self.fixed;
         clone
     }
 }

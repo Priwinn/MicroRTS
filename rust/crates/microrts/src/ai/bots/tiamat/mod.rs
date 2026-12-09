@@ -100,6 +100,7 @@ pub struct Tiamat {
     config: TiamatConfig,
     time_budget: i32,
     iterations_budget: i32,
+    fixed: bool,
 }
 
 impl Tiamat {
@@ -134,7 +135,18 @@ impl Tiamat {
             time_budget: config.time_budget,
             iterations_budget: config.iterations_budget,
             config,
+            fixed: false,
         })
+    }
+
+    pub fn with_config_fixed(utt: UnitTypeTable, config: TiamatConfig) -> Result<Self> {
+        let mut ai = Self::try_new(utt, config)?;
+        ai.fixed = true;
+        Ok(ai)
+    }
+
+    pub fn fixed_mode(&self) -> bool {
+        self.fixed
     }
 
     /// Java's `Tiamat(int time, int max_playouts)` constructor.  It leaves the
@@ -158,11 +170,17 @@ impl Tiamat {
             time_budget,
             iterations_budget: max_playouts,
             config,
+            fixed: false,
         }
     }
 
     pub fn reset(&mut self) {
         self.started = false;
+        if self.fixed {
+            self.base_ai = None;
+            self.gs_to_start_from = None;
+            self.player_for_this_computation = 0;
+        }
     }
 
     pub fn start_new_computation(&mut self, player: i32, gs: &GameState) {
@@ -176,6 +194,12 @@ impl Tiamat {
     }
 
     pub fn get_best_action_so_far(&mut self) -> Result<PlayerAction> {
+        if self.base_ai.is_none() && self.fixed {
+            if let Some(gs) = self.gs_to_start_from.clone() {
+                self.initialize_ia(&gs)?;
+                self.started = true;
+            }
+        }
         let base_ai = self.base_ai.as_mut().ok_or_else(|| {
             Error::Unsupported(
                 "Tiamat has no base AI (Java would throw NullPointerException)".to_string(),
@@ -207,15 +231,27 @@ impl Tiamat {
             })
             .collect::<Result<Vec<_>>>()?;
 
-        self.base_ai = Some(SssScriptChoiceRandom::new_with_scripts(
-            utt.clone(),
-            scripts,
-            "Tiamat",
-            self.config.sum_playouts,
-            self.config.lookahead,
-            self.config.inner_time_budget,
-            self.config.seed,
-        ));
+        self.base_ai = Some(if self.fixed {
+            SssScriptChoiceRandom::new_with_scripts_fixed(
+                utt.clone(),
+                scripts,
+                "Tiamat",
+                self.config.sum_playouts,
+                self.config.lookahead,
+                self.config.inner_time_budget,
+                self.config.seed,
+            )
+        } else {
+            SssScriptChoiceRandom::new_with_scripts(
+                utt.clone(),
+                scripts,
+                "Tiamat",
+                self.config.sum_playouts,
+                self.config.lookahead,
+                self.config.inner_time_budget,
+                self.config.seed,
+            )
+        });
         Ok(())
     }
 
@@ -247,7 +283,16 @@ impl AI for Tiamat {
 
     fn clone_box(&self) -> Box<dyn AI> {
         match &self.utt {
-            Some(utt) => Box::new(Tiamat::with_config(utt.clone(), self.config.clone())),
+            Some(utt) => {
+                if self.fixed {
+                    Box::new(
+                        Tiamat::with_config_fixed(utt.clone(), self.config.clone())
+                            .expect("TiamatFixed clone requires the standard unit type table"),
+                    )
+                } else {
+                    Box::new(Tiamat::with_config(utt.clone(), self.config.clone()))
+                }
+            }
             None => Box::new(Tiamat::with_budget_only(
                 self.time_budget,
                 self.iterations_budget,
@@ -274,7 +319,11 @@ impl AI for Tiamat {
             ParameterSpecification::new(
                 "PlayoutLookahead",
                 ParameterType::Int,
-                ParameterValue::Int(self.iterations_budget as i64),
+                ParameterValue::Int(if self.fixed {
+                    self.config.lookahead as i64
+                } else {
+                    self.iterations_budget as i64
+                }),
             ),
             ParameterSpecification::new(
                 "EvaluationFunction",
@@ -298,6 +347,13 @@ impl AIWithComputationBudget for Tiamat {
     fn set_time_budget(&mut self, milliseconds: i32) {
         // Java's Tiamat does not forward this to the inner SSS instance.
         self.time_budget = milliseconds;
+        if self.fixed {
+            self.config.time_budget = milliseconds;
+            self.config.inner_time_budget = milliseconds;
+            if let Some(base) = &mut self.base_ai {
+                base.set_time_budget(milliseconds);
+            }
+        }
     }
 
     fn iterations_budget(&self) -> i32 {
@@ -306,16 +362,138 @@ impl AIWithComputationBudget for Tiamat {
 
     fn set_iterations_budget(&mut self, iterations: i32) {
         self.iterations_budget = iterations;
+        if self.fixed {
+            self.config.iterations_budget = iterations;
+            if let Some(base) = &mut self.base_ai {
+                base.set_iterations_budget(iterations);
+            }
+        }
     }
 
     fn clone_budgeted(&self) -> Box<dyn AIWithComputationBudget> {
         match &self.utt {
-            Some(utt) => Box::new(Tiamat::with_config(utt.clone(), self.config.clone())),
+            Some(utt) => {
+                if self.fixed {
+                    Box::new(
+                        Tiamat::with_config_fixed(utt.clone(), self.config.clone())
+                            .expect("TiamatFixed clone requires the standard unit type table"),
+                    )
+                } else {
+                    Box::new(Tiamat::with_config(utt.clone(), self.config.clone()))
+                }
+            }
             None => Box::new(Tiamat::with_budget_only(
                 self.time_budget,
                 self.iterations_budget,
             )),
         }
+    }
+}
+
+/// Corrected Tiamat variant.
+///
+/// Changes relative to the faithful [`Tiamat`]:
+/// * `set_time_budget`/`set_iterations_budget` update the config and any
+///   already-created inner SSS;
+/// * `reset()` drops the base AI so a new game starts clean;
+/// * the inner SSS preserves its scripts when cloned and handles an empty
+///   portfolio without aborting;
+/// * the inner SSS uses guarded HP bucketing and avoids zero-playout
+///   divisions;
+/// * `getParameters` reports the inner playout lookahead;
+/// * `getBestActionSoFar` creates the base AI on demand.
+pub struct TiamatFixed {
+    inner: Tiamat,
+}
+
+impl TiamatFixed {
+    pub fn new(utt: UnitTypeTable) -> Self {
+        Self::with_config(utt, TiamatConfig::default())
+    }
+
+    pub fn with_config(utt: UnitTypeTable, config: TiamatConfig) -> Self {
+        Self {
+            inner: Tiamat::with_config_fixed(utt, config)
+                .expect("TiamatFixed requires the standard unit type table"),
+        }
+    }
+
+    pub fn inner(&self) -> &Tiamat {
+        &self.inner
+    }
+
+    pub fn inner_mut(&mut self) -> &mut Tiamat {
+        &mut self.inner
+    }
+
+    pub fn base_ai(&self) -> Option<&SssScriptChoiceRandom> {
+        self.inner.base_ai()
+    }
+
+    pub fn base_ai_mut(&mut self) -> Option<&mut SssScriptChoiceRandom> {
+        self.inner.base_ai_mut()
+    }
+
+    pub fn start_new_computation(&mut self, player: i32, gs: &GameState) {
+        self.inner.start_new_computation(player, gs);
+    }
+
+    pub fn get_best_action_so_far(&mut self) -> Result<PlayerAction> {
+        self.inner.get_best_action_so_far()
+    }
+}
+
+impl AI for TiamatFixed {
+    fn reset(&mut self) {
+        self.inner.reset();
+    }
+
+    fn get_action(&mut self, player: i32, gs: &GameState) -> Result<PlayerAction> {
+        self.inner.get_action(player, gs)
+    }
+
+    fn clone_box(&self) -> Box<dyn AI> {
+        Box::new(Self {
+            inner: Tiamat::with_config_fixed(self.inner.utt.clone().unwrap(), self.inner.config.clone())
+                .expect("TiamatFixed clone requires the standard unit type table"),
+        })
+    }
+
+    fn name(&self) -> &'static str {
+        "TiamatFixed"
+    }
+
+    fn get_parameters(&self) -> Vec<ParameterSpecification> {
+        self.inner.get_parameters()
+    }
+
+    fn statistics_string(&self) -> Option<String> {
+        self.inner.statistics_string()
+    }
+}
+
+impl AIWithComputationBudget for TiamatFixed {
+    fn time_budget(&self) -> i32 {
+        self.inner.time_budget()
+    }
+
+    fn set_time_budget(&mut self, milliseconds: i32) {
+        self.inner.set_time_budget(milliseconds);
+    }
+
+    fn iterations_budget(&self) -> i32 {
+        self.inner.iterations_budget()
+    }
+
+    fn set_iterations_budget(&mut self, iterations: i32) {
+        self.inner.set_iterations_budget(iterations);
+    }
+
+    fn clone_budgeted(&self) -> Box<dyn AIWithComputationBudget> {
+        Box::new(Self {
+            inner: Tiamat::with_config_fixed(self.inner.utt.clone().unwrap(), self.inner.config.clone())
+                .expect("TiamatFixed clone requires the standard unit type table"),
+        })
     }
 }
 

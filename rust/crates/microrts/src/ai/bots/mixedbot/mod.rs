@@ -130,6 +130,53 @@ fn observable(pgs: &PhysicalGameState, utt: &UnitTypeTable, x: i32, y: i32, play
     false
 }
 
+/// Corrected `ReducedGameState` visibility check: a unit is kept when *its own*
+/// sight radius reaches an enemy of its player. The faithful Java code checks
+/// the enemy's sight radius instead, which is wrong when the two unit types
+/// have different vision.
+pub fn reduced_game_state_fixed(gs: &GameState) -> GameState {
+    let mut reduced = gs.deep_clone();
+    reduced.observer = None;
+    let slots: Vec<u64> = reduced
+        .pgs()
+        .units
+        .iter()
+        .filter(|unit| !observable_fixed(reduced.pgs(), gs.utt(), unit.x, unit.y, unit.player))
+        .map(|unit| unit.slot)
+        .collect();
+    for slot in slots {
+        reduced.remove_unit(slot);
+    }
+    reduced
+}
+
+fn observable_fixed(
+    pgs: &PhysicalGameState,
+    utt: &UnitTypeTable,
+    x: i32,
+    y: i32,
+    player: i32,
+) -> bool {
+    let Some(unit) = pgs.get_unit_at(x, y) else {
+        return false;
+    };
+    let sight = utt
+        .get_unit_type(unit.type_id)
+        .map(|t| t.sight_radius)
+        .unwrap_or(0);
+    for other in &pgs.units {
+        if other.player < 0 || other.player == player {
+            continue;
+        }
+        let dx = other.x - x;
+        let dy = other.y - y;
+        if dx * dx + dy * dy <= (sight + 1) * (sight + 1) {
+            return true;
+        }
+    }
+    false
+}
+
 /// The exact dynamic weight computation from `ImprovedStrategyTactics`.
 pub fn dynamic_weights(
     weight_strategy: i32,
@@ -180,6 +227,8 @@ pub struct ImprovedStrategyTactics {
     time_budget: i32,
     iterations_budget: i32,
     seed: i64,
+    /// Corrected `MixedBotFixed` behavior.
+    fixed: bool,
 }
 
 impl ImprovedStrategyTactics {
@@ -205,7 +254,34 @@ impl ImprovedStrategyTactics {
             time_budget: 100,
             iterations_budget: -1,
             seed,
+            fixed: false,
         }
+    }
+
+    /// Corrected constructor. The supplied sub-AIs should normally come from
+    /// [`ImprovedTiamat::new_fixed`] and [`ImprovedCapivara::new_fixed`].
+    pub fn new_fixed(
+        strategy_ai: ImprovedTiamat,
+        tactics_ai: ImprovedCapivara,
+        weight_strategy: i32,
+        weight_tactics: i32,
+        decay_base: i32,
+        seed: i64,
+    ) -> Self {
+        let mut base = Self::new(
+            strategy_ai,
+            tactics_ai,
+            weight_strategy,
+            weight_tactics,
+            decay_base,
+            seed,
+        );
+        base.fixed = true;
+        base
+    }
+
+    pub fn fixed_mode(&self) -> bool {
+        self.fixed
     }
 
     pub fn set_debug(&mut self, debug: i32) {
@@ -239,7 +315,11 @@ impl ImprovedStrategyTactics {
     pub fn start_new_computation(&mut self, player: i32, gs: &GameState) -> Result<()> {
         let gs = gs.clone();
         self._gs = Some(gs.clone());
-        let reduced = reduced_game_state(&gs);
+        let reduced = if self.fixed {
+            reduced_game_state_fixed(&gs)
+        } else {
+            reduced_game_state(&gs)
+        };
         let mut p0 = false;
         let mut p1 = false;
         let mut attack_unit_count = 0;
@@ -248,6 +328,10 @@ impl ImprovedStrategyTactics {
                 0 => p0 = true,
                 1 => p1 = true,
                 _ => {}
+            }
+            // The corrected weight uses only the acting player's army.
+            if self.fixed && unit.player != player {
+                continue;
             }
             if gs
                 .utt()
@@ -268,17 +352,33 @@ impl ImprovedStrategyTactics {
             if self.debug >= 1 {
                 println!("Strategy only");
             }
-            self.strategy_ai.set_time_budget(self.time_budget - 10);
+            let strategy_budget = if self.fixed {
+                (self.time_budget - 10).max(0)
+            } else {
+                self.time_budget - 10
+            };
+            self.strategy_ai.set_time_budget(strategy_budget);
             self.strategy_ai.start_new_computation(player, &gs);
             self.tactics_ai.set_time_budget(0);
         } else {
-            let strategy_time =
-                self.time_budget * dynamic_strategy / (dynamic_strategy + dynamic_tactics) - 5;
+            let total = dynamic_strategy + dynamic_tactics;
+            let strategy_time = if total == 0 {
+                (self.time_budget - 5).max(0)
+            } else {
+                self.time_budget * dynamic_strategy / total - 5
+            };
+            let strategy_time = if self.fixed {
+                strategy_time.max(0)
+            } else {
+                strategy_time
+            };
             self.strategy_ai.set_time_budget(strategy_time);
             self.strategy_ai.start_new_computation(player, &gs);
-            let tactics_time =
-                (self.time_budget * dynamic_tactics / (dynamic_strategy + dynamic_tactics) - 5)
-                    .max(0);
+            let tactics_time = if total == 0 {
+                0
+            } else {
+                (self.time_budget * dynamic_tactics / total - 5).max(0)
+            };
             self.tactics_ai.set_time_budget(tactics_time);
             self.tactics_ai.start_new_computation(player, &reduced);
         }
@@ -291,6 +391,12 @@ impl ImprovedStrategyTactics {
     }
 
     pub fn get_best_action_so_far(&mut self) -> Result<PlayerAction> {
+        if self.fixed && !self.start {
+            if let Some(gs) = self._gs.clone() {
+                self.pre_game_analysis(&gs, 100)?;
+                self.start = true;
+            }
+        }
         if self.tactics_ai.time_budget() <= 0 {
             return self.strategy_ai.get_best_action_so_far();
         }
@@ -307,9 +413,15 @@ impl ImprovedStrategyTactics {
                 .map(|t| t.can_attack)
                 .unwrap_or(false);
             can_attack
-                && action.action_type != TYPE_PRODUCE
-                && action.action_type != TYPE_HARVEST
-                && action.action_type != TYPE_RETURN
+                && (if self.fixed {
+                    action.action_type == crate::action::TYPE_NONE
+                        || action.action_type == crate::action::TYPE_MOVE
+                        || action.action_type == crate::action::TYPE_ATTACK_LOCATION
+                } else {
+                    action.action_type != TYPE_PRODUCE
+                        && action.action_type != TYPE_HARVEST
+                        && action.action_type != TYPE_RETURN
+                })
         });
 
         let mut pa_full = PlayerAction::new();
@@ -319,7 +431,18 @@ impl ImprovedStrategyTactics {
             .as_ref()
             .ok_or_else(|| Error::invalid("ImprovedStrategyTactics: no game state"))?;
         let pgs = gs.pgs();
+        if self.fixed {
+            // Java starts from an empty reservation set, so a tactical move can
+            // collide with a unit that is already executing another action.
+            pa_full.set_resource_usage(gs.get_resource_usage());
+        }
         for (unit, action) in &pa_tactics.actions {
+            if self.fixed
+                && action.action_type != crate::action::TYPE_NONE
+                && !gs.is_unit_action_allowed(unit, action)
+            {
+                continue;
+            }
             let resource_usage = action.resource_usage(unit, pgs, gs.utt());
             let mut target_occupied = false;
             for position in &resource_usage.positions_used {
@@ -336,7 +459,12 @@ impl ImprovedStrategyTactics {
                     break;
                 }
             }
-            if !target_occupied && resource_usage.consistent_with(&pa_strategy.r, pgs) {
+            let consistent = if self.fixed {
+                pa_full.r.consistent_with(&resource_usage, pgs)
+            } else {
+                resource_usage.consistent_with(&pa_strategy.r, pgs)
+            };
+            if !target_occupied && consistent {
                 pa_full.add_unit_action(unit.clone(), action.clone());
                 pa_full.r.merge(&resource_usage);
                 skip.push(unit.slot);
@@ -347,8 +475,24 @@ impl ImprovedStrategyTactics {
             if skip.contains(&unit.slot) {
                 continue;
             }
+            if self.fixed {
+                if pa_full.actions.iter().any(|(u, _)| u.slot == unit.slot) {
+                    continue;
+                }
+                if action.action_type != crate::action::TYPE_NONE
+                    && !gs.is_unit_action_allowed(unit, action)
+                {
+                    continue;
+                }
+                let usage = action.resource_usage(unit, pgs, gs.utt());
+                if !pa_full.r.consistent_with(&usage, pgs) {
+                    continue;
+                }
+                pa_full.r.merge(&usage);
+            } else {
+                pa_full.r.merge(&action.resource_usage(unit, pgs, gs.utt()));
+            }
             pa_full.add_unit_action(unit.clone(), action.clone());
-            pa_full.r.merge(&action.resource_usage(unit, pgs, gs.utt()));
         }
         Ok(pa_full)
     }
@@ -368,6 +512,7 @@ impl ImprovedStrategyTactics {
             time_budget: self.time_budget,
             iterations_budget: self.iterations_budget,
             seed: self.seed,
+            fixed: self.fixed,
         }
     }
 }
@@ -376,7 +521,12 @@ impl AI for ImprovedStrategyTactics {
     fn reset(&mut self) {
         self.strategy_ai.reset();
         self.tactics_ai.reset();
-        // Java leaves `start` set; preserve that.
+        if self.fixed {
+            // A new game must run pre-game analysis again.
+            self.start = false;
+            self._gs = None;
+        }
+        // Java leaves `start` set; the faithful variant preserves that.
     }
 
     fn get_action(&mut self, player: i32, gs: &GameState) -> Result<PlayerAction> {
@@ -418,12 +568,19 @@ impl AIWithComputationBudget for ImprovedStrategyTactics {
     }
     fn set_time_budget(&mut self, milliseconds: i32) {
         self.time_budget = milliseconds;
+        if self.fixed {
+            self.strategy_ai.set_time_budget(milliseconds);
+        }
     }
     fn iterations_budget(&self) -> i32 {
         self.iterations_budget
     }
     fn set_iterations_budget(&mut self, iterations: i32) {
         self.iterations_budget = iterations;
+        if self.fixed {
+            self.strategy_ai.set_iterations_budget(iterations);
+            self.tactics_ai.set_iterations_budget(iterations);
+        }
     }
     fn clone_budgeted(&self) -> Box<dyn AIWithComputationBudget> {
         Box::new(self.clone_ai())
@@ -444,6 +601,7 @@ pub struct ImprovedTiamat {
     iterations_budget: i32,
     configs: Vec<ScriptConfig>,
     seed: i64,
+    fixed: bool,
 }
 
 impl ImprovedTiamat {
@@ -462,7 +620,18 @@ impl ImprovedTiamat {
             iterations_budget: -1,
             configs: creator.reduced,
             seed,
+            fixed: false,
         }
+    }
+
+    pub fn new_fixed(utt: UnitTypeTable, seed: i64) -> Self {
+        let mut ai = Self::new(utt, seed);
+        ai.fixed = true;
+        ai
+    }
+
+    pub fn fixed_mode(&self) -> bool {
+        self.fixed
     }
 
     fn make_scripts(&self, ids: &[usize]) -> Vec<Box<dyn AI>> {
@@ -540,6 +709,14 @@ impl ImprovedTiamat {
             )
         };
         self.base_ai = Some(base);
+        if self.fixed {
+            // The inner search classes are constructed with Java's default
+            // 100 ms; apply the budget that was set on this wrapper.
+            if let Some(base) = &mut self.base_ai {
+                base.set_time_budget(self.time_budget);
+                base.set_iterations_budget(self.iterations_budget);
+            }
+        }
         Ok(())
     }
 
@@ -557,11 +734,15 @@ impl ImprovedTiamat {
 
     pub fn get_best_action_so_far(&mut self) -> Result<PlayerAction> {
         if !self.started {
-            if let Some(gs) = self.gs_to_start_from.clone() {
-                self.initialize(&gs)?;
-            }
+            let Some(gs) = self.gs_to_start_from.clone() else {
+                return Ok(PlayerAction::new());
+            };
+            self.initialize(&gs)?;
             self.started = true;
-            return Ok(PlayerAction::new());
+            if !self.fixed {
+                // Legacy first-call behavior: initialize only.
+                return Ok(PlayerAction::new());
+            }
         }
         let Some(base) = &mut self.base_ai else {
             return Ok(PlayerAction::new());
@@ -586,6 +767,7 @@ impl ImprovedTiamat {
             iterations_budget: self.iterations_budget,
             configs: self.configs.clone(),
             seed: self.seed,
+            fixed: self.fixed,
         }
     }
 
@@ -673,6 +855,7 @@ pub struct ImprovedCapivara {
     iterations_budget: i32,
     configs: Vec<ScriptConfig>,
     seed: i64,
+    fixed: bool,
 }
 
 impl ImprovedCapivara {
@@ -688,7 +871,18 @@ impl ImprovedCapivara {
             iterations_budget: -1,
             configs: creator.reduced,
             seed,
+            fixed: false,
         }
+    }
+
+    pub fn new_fixed(utt: UnitTypeTable, seed: i64) -> Self {
+        let mut ai = Self::new(utt, seed);
+        ai.fixed = true;
+        ai
+    }
+
+    pub fn fixed_mode(&self) -> bool {
+        self.fixed
     }
 
     fn make_scripts(&self, ids: &[usize]) -> Vec<Box<dyn AI>> {
@@ -721,7 +915,7 @@ impl ImprovedCapivara {
                 (self.make_scripts(&[297, 158, 256]), Arc::clone(&simple))
             };
         let policy = Box::new(RandomBiasedAI::new(mix_seed(self.seed, 0xC0FFEE)));
-        let cmab = CmabAssymetricMCTS::new(
+        let mut cmab = CmabAssymetricMCTS::new(
             self.utt.clone(),
             100,
             -1,
@@ -740,7 +934,16 @@ impl ImprovedCapivara {
             "",
             mix_seed(self.seed, 0xCAFE),
         );
+        if self.fixed {
+            cmab.enable_fixed_edge_cases();
+        }
         self.base_ai = Some(Box::new(cmab));
+        if self.fixed {
+            if let Some(base) = &mut self.base_ai {
+                base.set_time_budget(self.time_budget);
+                base.set_iterations_budget(self.iterations_budget);
+            }
+        }
         Ok(())
     }
 
@@ -758,11 +961,14 @@ impl ImprovedCapivara {
 
     pub fn get_best_action_so_far(&mut self) -> Result<PlayerAction> {
         if !self.started {
-            if let Some(gs) = self.gs_to_start_from.clone() {
-                self.initialize(&gs)?;
-            }
+            let Some(gs) = self.gs_to_start_from.clone() else {
+                return Ok(PlayerAction::new());
+            };
+            self.initialize(&gs)?;
             self.started = true;
-            return Ok(PlayerAction::new());
+            if !self.fixed {
+                return Ok(PlayerAction::new());
+            }
         }
         let Some(base) = &mut self.base_ai else {
             return Ok(PlayerAction::new());
@@ -784,6 +990,7 @@ impl ImprovedCapivara {
             iterations_budget: self.iterations_budget,
             configs: self.configs.clone(),
             seed: self.seed,
+            fixed: self.fixed,
         }
     }
 
@@ -877,6 +1084,7 @@ pub struct MixedBot {
     /// `ImprovedStrategyTactics` (and the 60 ms large-map fallback). `None`
     /// keeps the Java defaults.
     search_budget_override: Option<i32>,
+    fixed: bool,
 }
 
 impl MixedBot {
@@ -898,7 +1106,18 @@ impl MixedBot {
             iterations_budget: 200,
             seed,
             search_budget_override: None,
+            fixed: false,
         }
+    }
+
+    pub fn with_seed_fixed(utt: UnitTypeTable, seed: i64) -> Self {
+        let mut ai = Self::with_seed(utt, seed);
+        ai.fixed = true;
+        ai
+    }
+
+    pub fn fixed_mode(&self) -> bool {
+        self.fixed
     }
 
     /// Test/diagnostic hook used by `tests/ai_bot_mixedbot.rs` to keep smoke
@@ -930,16 +1149,40 @@ impl MixedBot {
         } else {
             (20, 80, 5)
         };
-        let strategy = ImprovedTiamat::new(self.utt.clone(), mix_seed(self.seed, 0x71A7));
-        let tactics = ImprovedCapivara::new(self.utt.clone(), mix_seed(self.seed, 0xCA91));
-        let mut base = ImprovedStrategyTactics::new(
-            strategy,
-            tactics,
-            weight_strategy,
-            weight_tactics,
-            decay_base,
-            self.seed,
-        );
+        let (strategy, tactics) = if self.fixed {
+            (
+                ImprovedTiamat::new_fixed(self.utt.clone(), mix_seed(self.seed, 0x71A7)),
+                ImprovedCapivara::new_fixed(self.utt.clone(), mix_seed(self.seed, 0xCA91)),
+            )
+        } else {
+            (
+                ImprovedTiamat::new(self.utt.clone(), mix_seed(self.seed, 0x71A7)),
+                ImprovedCapivara::new(self.utt.clone(), mix_seed(self.seed, 0xCA91)),
+            )
+        };
+        let mut base = if self.fixed {
+            ImprovedStrategyTactics::new_fixed(
+                strategy,
+                tactics,
+                weight_strategy,
+                weight_tactics,
+                decay_base,
+                self.seed,
+            )
+        } else {
+            ImprovedStrategyTactics::new(
+                strategy,
+                tactics,
+                weight_strategy,
+                weight_tactics,
+                decay_base,
+                self.seed,
+            )
+        };
+        if self.fixed {
+            base.set_time_budget(self.time_budget);
+            base.set_iterations_budget(self.iterations_budget);
+        }
         if let Some(budget) = self.search_budget_override {
             base.set_time_budget(budget);
         }
@@ -960,6 +1203,12 @@ impl MixedBot {
     }
 
     pub fn get_best_action_so_far(&mut self) -> Result<PlayerAction> {
+        if self.base_ai.is_none() && self.fixed {
+            if let Some(gs) = self.gs_to_start_from.clone() {
+                self.initialize_ai(&gs)?;
+                self.started = true;
+            }
+        }
         let Some(base) = &mut self.base_ai else {
             return Ok(PlayerAction::new());
         };
@@ -967,6 +1216,26 @@ impl MixedBot {
             return Ok(PlayerAction::new());
         };
         base.get_action(self.player_for_this_computation, gs)
+    }
+
+    pub fn utt(&self) -> &UnitTypeTable {
+        &self.utt
+    }
+
+    pub fn base_time_budget(&self) -> Option<i32> {
+        self.base_ai.as_ref().map(|base| base.time_budget())
+    }
+
+    pub fn strategy_time_budget(&self) -> Option<i32> {
+        self.base_ai
+            .as_ref()
+            .map(|base| base.strategy_ai().time_budget())
+    }
+
+    pub fn tactics_time_budget(&self) -> Option<i32> {
+        self.base_ai
+            .as_ref()
+            .map(|base| base.tactics_ai().time_budget())
     }
 
     fn clone_ai(&self) -> Self {
@@ -983,6 +1252,7 @@ impl MixedBot {
             iterations_budget: self.iterations_budget,
             seed: self.seed,
             search_budget_override: self.search_budget_override,
+            fixed: self.fixed,
         }
     }
 
@@ -1061,12 +1331,22 @@ impl AIWithComputationBudget for MixedBot {
     }
     fn set_time_budget(&mut self, milliseconds: i32) {
         self.time_budget = milliseconds;
+        if self.fixed {
+            if let Some(base) = &mut self.base_ai {
+                base.set_time_budget(milliseconds);
+            }
+        }
     }
     fn iterations_budget(&self) -> i32 {
         self.iterations_budget
     }
     fn set_iterations_budget(&mut self, iterations: i32) {
         self.iterations_budget = iterations;
+        if self.fixed {
+            if let Some(base) = &mut self.base_ai {
+                base.set_iterations_budget(iterations);
+            }
+        }
     }
     fn clone_budgeted(&self) -> Box<dyn AIWithComputationBudget> {
         Box::new(self.clone_ai())
@@ -1091,6 +1371,133 @@ impl MixedBot {
     }
     pub fn set_r(&mut self, r: i32) {
         self.r = r;
+    }
+}
+
+/// Corrected MixedBot variant.
+///
+/// Changes relative to the faithful [`MixedBot`]:
+/// * the HP bucket mode is the guarded multiply/divide formula shared through
+///   [`crate::ai::bots::common::strat::AdaptableStratState::with_safe_hp_buckets`];
+/// * `set_time_budget`/`set_iterations_budget` reach the strategy/tactics
+///   layers, including a lazily created base AI;
+/// * the first `get_best_action_so_far` runs the initialization and returns a
+///   real action instead of an empty one;
+/// * `reset` clears the pre-analysis flag;
+/// * the reduced state uses the unit's own sight radius;
+/// * dynamic weights count the acting player's army and the strategy/tactics
+///   budget split never goes negative;
+/// * the merged action starts from the board's current reservations and skips
+///   illegal/inconsistent/duplicate unit actions.
+pub struct MixedBotFixed {
+    inner: MixedBot,
+}
+
+impl MixedBotFixed {
+    pub fn new(utt: UnitTypeTable) -> Self {
+        Self::with_seed(utt, 0)
+    }
+
+    pub fn with_seed(utt: UnitTypeTable, seed: i64) -> Self {
+        Self {
+            inner: MixedBot::with_seed_fixed(utt, seed),
+        }
+    }
+
+    pub fn inner(&self) -> &MixedBot {
+        &self.inner
+    }
+
+    pub fn inner_mut(&mut self) -> &mut MixedBot {
+        &mut self.inner
+    }
+
+    pub fn set_search_budget_override(&mut self, budget: Option<i32>) {
+        self.inner.set_search_budget_override(budget);
+    }
+
+    pub fn base_time_budget(&self) -> Option<i32> {
+        self.inner.base_time_budget()
+    }
+
+    pub fn strategy_time_budget(&self) -> Option<i32> {
+        self.inner.strategy_time_budget()
+    }
+
+    pub fn tactics_time_budget(&self) -> Option<i32> {
+        self.inner.tactics_time_budget()
+    }
+
+    pub fn start_new_computation(&mut self, player: i32, gs: &GameState) {
+        self.inner.start_new_computation(player, gs);
+    }
+
+    pub fn get_best_action_so_far(&mut self) -> Result<PlayerAction> {
+        self.inner.get_best_action_so_far()
+    }
+}
+
+impl AI for MixedBotFixed {
+    fn reset(&mut self) {
+        self.inner.reset();
+    }
+
+    fn get_action(&mut self, player: i32, gs: &GameState) -> Result<PlayerAction> {
+        self.inner.get_action(player, gs)
+    }
+
+    fn clone_box(&self) -> Box<dyn AI> {
+        Box::new(Self {
+            inner: self.inner.clone_ai(),
+        })
+    }
+
+    fn name(&self) -> &'static str {
+        "MixedBotFixed"
+    }
+
+    fn get_parameters(&self) -> Vec<ParameterSpecification> {
+        vec![
+            ParameterSpecification::new(
+                "TimeBudget",
+                ParameterType::Int,
+                ParameterValue::Int(self.inner.time_budget as i64),
+            ),
+            ParameterSpecification::new(
+                "IterationsBudget",
+                ParameterType::Int,
+                ParameterValue::Int(self.inner.iterations_budget as i64),
+            ),
+            ParameterSpecification::new(
+                "PlayoutLookahead",
+                ParameterType::Int,
+                ParameterValue::Int(self.inner.lookahead as i64),
+            ),
+        ]
+    }
+
+    fn pre_game_analysis(&mut self, gs: &GameState, milliseconds: i64) -> Result<()> {
+        self.inner.pre_game_analysis(gs, milliseconds)
+    }
+}
+
+impl AIWithComputationBudget for MixedBotFixed {
+    fn time_budget(&self) -> i32 {
+        self.inner.time_budget()
+    }
+    fn set_time_budget(&mut self, milliseconds: i32) {
+        self.inner.set_time_budget(milliseconds);
+    }
+    fn iterations_budget(&self) -> i32 {
+        self.inner.iterations_budget()
+    }
+    fn set_iterations_budget(&mut self, iterations: i32) {
+        self.inner.set_iterations_budget(iterations);
+    }
+    fn clone_budgeted(&self) -> Box<dyn AIWithComputationBudget> {
+        Box::new(Self {
+            inner: self.inner.clone_ai(),
+        })
     }
 }
 

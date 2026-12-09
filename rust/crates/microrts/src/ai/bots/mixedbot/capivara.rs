@@ -155,6 +155,11 @@ impl CmabAssymetricMCTS {
         }
     }
 
+    /// Enable the corrected CMAB edge-case handling (`*Fixed` variants).
+    pub fn enable_fixed_edge_cases(&mut self) {
+        self.params.quirks = self.params.quirks.with_safe_edge_cases();
+    }
+
     fn elapsed_ms(&self) -> i64 {
         self.start_time.elapsed().as_millis() as i64
     }
@@ -164,9 +169,12 @@ impl CmabAssymetricMCTS {
         self.current_iteration = 0;
         self.tree.clear();
         self.tree_root = None;
+        let fixed = self.params.quirks.safe_edge_cases;
         // Java's `getAction` passes `gs.clone()` and the controller keeps that
         // same (possibly advanced) object; the MixedBot port historically kept
         // the pre-advance state here, which also feeds the discount delta.
+        // The fixed variant keeps the advanced root state like Java, so the
+        // discount and returned action refer to the same cycle.
         self.gs_to_start_from = Some(gs.clone());
         let root = CmabAssymetricMCTSNode::new(
             &self.params,
@@ -185,6 +193,9 @@ impl CmabAssymetricMCTS {
                 .as_ref()
                 .map_or(0, |generator| generator.size()),
         );
+        if fixed {
+            self.gs_to_start_from = Some(root.gs.clone());
+        }
         self.tree.push(root);
         self.tree_root = Some(0);
         self.current_iteration = 1;
@@ -342,7 +353,7 @@ impl AI for CmabAssymetricMCTS {
     fn clone_box(&self) -> Box<dyn AI> {
         // Java's clone uses the constructor that forgets utt/behavior/scripts
         // and is unusable. Keep this one functional instead.
-        Box::new(Self::new(
+        let mut clone = Self::new(
             self.params
                 .utt
                 .clone()
@@ -363,7 +374,11 @@ impl AI for CmabAssymetricMCTS {
             self.scripts.clone(),
             &self.name,
             0,
-        ))
+        );
+        if self.params.quirks.safe_edge_cases {
+            clone.enable_fixed_edge_cases();
+        }
+        Box::new(clone)
     }
 
     fn name(&self) -> &'static str {
@@ -410,7 +425,7 @@ impl AIWithComputationBudget for CmabAssymetricMCTS {
         self.iterations_budget = iterations;
     }
     fn clone_budgeted(&self) -> Box<dyn AIWithComputationBudget> {
-        Box::new(Self::new(
+        let mut clone = Self::new(
             self.params
                 .utt
                 .clone()
@@ -431,7 +446,11 @@ impl AIWithComputationBudget for CmabAssymetricMCTS {
             self.scripts.clone(),
             &self.name,
             0,
-        ))
+        );
+        if self.params.quirks.safe_edge_cases {
+            clone.enable_fixed_edge_cases();
+        }
+        Box::new(clone)
     }
 }
 

@@ -88,6 +88,7 @@ pub struct EditedSSSmRTS {
     adaptable: AdaptableStratState,
     number_types: usize,
     time_playout: f64,
+    fixed: bool,
 }
 
 impl EditedSSSmRTS {
@@ -120,7 +121,25 @@ impl EditedSSSmRTS {
             adaptable: AdaptableStratState::with_div_zero_hp_level(-1),
             number_types: 0,
             time_playout: 0.0,
+            fixed: false,
         }
+    }
+
+    pub fn new_fixed(
+        utt: UnitTypeTable,
+        scripts: Vec<Box<dyn AI>>,
+        tupla: &str,
+        qtd_playout: i32,
+        lookahead: i32,
+    ) -> Self {
+        let mut ai = Self::new(utt, scripts, tupla, qtd_playout, lookahead);
+        ai.fixed = true;
+        ai.adaptable = AdaptableStratState::with_safe_hp_buckets();
+        ai
+    }
+
+    pub fn fixed_mode(&self) -> bool {
+        self.fixed
     }
 
     pub fn with_seed(mut self, seed: i64) -> Self {
@@ -314,7 +333,12 @@ impl EditedSSSmRTS {
                         data.set_unit_script(unit.slot, script_index);
                     }
                     let mut sum = 0.0f32;
-                    for _ in 0..self.qtd_sum_playout {
+                    let playouts = if self.fixed {
+                        self.qtd_sum_playout.max(1)
+                    } else {
+                        self.qtd_sum_playout
+                    };
+                    for _ in 0..playouts {
                         let mut enemy = self.scripts[seed_enemy].clone();
                         sum += Self::eval_unit_script(
                             self.evaluation.as_ref(),
@@ -327,7 +351,7 @@ impl EditedSSSmRTS {
                             &self.rand_ai,
                         )?;
                     }
-                    let score = sum / self.qtd_sum_playout as f32;
+                    let score = sum / playouts as f32;
                     number_evals += 1;
                     if script_index == 0 || score > best_scores[type_index] {
                         best_scripts[type_index] = script_index;
@@ -383,6 +407,19 @@ impl EditedSSSmRTS {
                 pa.add_unit_action(unit.clone(), action.clone());
             }
         }
+        if self.fixed {
+            for unit in gs.get_units() {
+                if unit.player != self.player_for_this_computation
+                    || gs.get_action_assignment(unit).is_some()
+                {
+                    continue;
+                }
+                if pa.actions.iter().any(|(u, _)| u.slot == unit.slot) {
+                    continue;
+                }
+                pa.add_unit_action(unit.clone(), crate::action::UnitAction::none(10));
+            }
+        }
         Ok(pa)
     }
 }
@@ -418,9 +455,14 @@ impl AI for EditedSSSmRTS {
             qtd_sum_playout: self.qtd_sum_playout,
             tupla_in_scripts: self.tupla_in_scripts.clone(),
             cache: Vec::new(),
-            adaptable: AdaptableStratState::with_div_zero_hp_level(-1),
+            adaptable: if self.fixed {
+                AdaptableStratState::with_safe_hp_buckets()
+            } else {
+                AdaptableStratState::with_div_zero_hp_level(-1)
+            },
             number_types: 0,
             time_playout: 0.0,
+            fixed: self.fixed,
         })
     }
 
@@ -521,9 +563,14 @@ impl AIWithComputationBudget for EditedSSSmRTS {
             qtd_sum_playout: self.qtd_sum_playout,
             tupla_in_scripts: self.tupla_in_scripts.clone(),
             cache: Vec::new(),
-            adaptable: AdaptableStratState::with_div_zero_hp_level(-1),
+            adaptable: if self.fixed {
+                AdaptableStratState::with_safe_hp_buckets()
+            } else {
+                AdaptableStratState::with_div_zero_hp_level(-1)
+            },
             number_types: 0,
             time_playout: 0.0,
+            fixed: self.fixed,
         };
         Box::new(cloned)
     }
@@ -549,6 +596,7 @@ pub struct EditedPGSmRTS {
     tupla_in_scripts: String,
     cache: Vec<PlayerAction>,
     rand_ai: Rc<RefCell<RandomBiasedAI>>,
+    fixed: bool,
 }
 
 impl EditedPGSmRTS {
@@ -577,7 +625,24 @@ impl EditedPGSmRTS {
             tupla_in_scripts: tupla.to_string(),
             cache: Vec::new(),
             rand_ai: Rc::new(RefCell::new(RandomBiasedAI::new(0))),
+            fixed: false,
         }
+    }
+
+    pub fn new_fixed(
+        utt: UnitTypeTable,
+        scripts: Vec<Box<dyn AI>>,
+        tupla: &str,
+        qtd_playout: i32,
+        lookahead: i32,
+    ) -> Self {
+        let mut ai = Self::new(utt, scripts, tupla, qtd_playout, lookahead);
+        ai.fixed = true;
+        ai
+    }
+
+    pub fn fixed_mode(&self) -> bool {
+        self.fixed
     }
 
     pub fn with_seed(mut self, seed: i64) -> Self {
@@ -770,7 +835,12 @@ impl EditedPGSmRTS {
                 for script_index in 0..self.scripts.len() {
                     current.set_unit_script(unit.slot, script_index);
                     let mut sum = 0.0f32;
-                    for _ in 0..self.qtd_sum_playout {
+                    let playouts = if self.fixed {
+                        self.qtd_sum_playout.max(1)
+                    } else {
+                        self.qtd_sum_playout
+                    };
+                    for _ in 0..playouts {
                         let mut enemy = self.scripts[seed_enemy].clone();
                         sum += Self::eval_unit_script(
                             self.evaluation.as_ref(),
@@ -783,7 +853,7 @@ impl EditedPGSmRTS {
                             &self.rand_ai,
                         )?;
                     }
-                    let score = sum / self.qtd_sum_playout as f32;
+                    let score = sum / playouts as f32;
                     if score > best_score {
                         best_data = current.clone();
                         best_score = score;
@@ -815,6 +885,19 @@ impl EditedPGSmRTS {
             let script = data.get_ai_unit(slot).copied().unwrap_or(0);
             if let Some(action) = actions.get(script).and_then(|pa| pa.get_action(&unit)) {
                 pa.add_unit_action(unit.clone(), action.clone());
+            }
+        }
+        if self.fixed {
+            for unit in gs.get_units() {
+                if unit.player != self.player_for_this_computation
+                    || gs.get_action_assignment(unit).is_some()
+                {
+                    continue;
+                }
+                if pa.actions.iter().any(|(u, _)| u.slot == unit.slot) {
+                    continue;
+                }
+                pa.add_unit_action(unit.clone(), crate::action::UnitAction::none(10));
             }
         }
         Ok(pa)
@@ -852,6 +935,7 @@ impl AI for EditedPGSmRTS {
             tupla_in_scripts: self.tupla_in_scripts.clone(),
             cache: Vec::new(),
             rand_ai: Rc::new(RefCell::new(RandomBiasedAI::new(0))),
+            fixed: self.fixed,
         })
     }
 
@@ -940,6 +1024,7 @@ impl AIWithComputationBudget for EditedPGSmRTS {
             qtd_sum_playout: self.qtd_sum_playout,
             tupla_in_scripts: self.tupla_in_scripts.clone(),
             cache: Vec::new(),
+            fixed: self.fixed,
         };
         Box::new(cloned)
     }
