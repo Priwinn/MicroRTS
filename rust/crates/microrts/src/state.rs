@@ -52,10 +52,7 @@ impl SlotFilter {
         Self::build_from_slots(assignments.iter().map(|a| a.slot), assignments.len())
     }
 
-    pub(crate) fn build_from_slots(
-        slots: impl Iterator<Item = u64>,
-        count: usize,
-    ) -> Option<Self> {
+    pub(crate) fn build_from_slots(slots: impl Iterator<Item = u64>, count: usize) -> Option<Self> {
         if count * 2 > SLOT_FILTER_CAP {
             return None;
         }
@@ -118,9 +115,7 @@ impl UnitSlotMap {
         let mut entries = [EMPTY_UNIT_SLOT_ENTRY; UNIT_SLOT_MAP_CAP];
         for (index, unit) in units.iter().enumerate() {
             let mut slot_index = unit.slot as usize & UNIT_SLOT_MAP_MASK;
-            while entries[slot_index].slot != u64::MAX
-                && entries[slot_index].slot != unit.slot
-            {
+            while entries[slot_index].slot != u64::MAX && entries[slot_index].slot != unit.slot {
                 slot_index = (slot_index + 1) & UNIT_SLOT_MAP_MASK;
             }
             // Keep the first occurrence, matching `get_unit_by_slot`.
@@ -257,9 +252,7 @@ impl GameState {
     #[inline]
     fn unit_slot_map(&self) -> Option<UnitSlotMap> {
         let unit_count = self.pgs.units.len();
-        if unit_count >= 24
-            && unit_count.saturating_mul(self.unit_actions.len()) >= 512
-        {
+        if unit_count >= 24 && unit_count.saturating_mul(self.unit_actions.len()) >= 512 {
             UnitSlotMap::build(&self.pgs.units)
         } else {
             None
@@ -271,9 +264,7 @@ impl GameState {
     #[inline]
     pub(crate) fn assignment_slot_filter(&self) -> Option<SlotFilter> {
         let unit_count = self.pgs.units.len();
-        if unit_count >= 24
-            && unit_count.saturating_mul(self.unit_actions.len()) >= 512
-        {
+        if unit_count >= 24 && unit_count.saturating_mul(self.unit_actions.len()) >= 512 {
             SlotFilter::build(&self.unit_actions)
         } else {
             None
@@ -451,9 +442,7 @@ impl GameState {
                     let old_slot = self.unit_actions[j].slot;
                     let old_time = self.unit_actions[j].time;
                     let old_unit = match &unit_map {
-                        Some(map) => map
-                            .index_of(old_slot)
-                            .map(|index| &self.pgs.units[index]),
+                        Some(map) => map.index_of(old_slot).map(|index| &self.pgs.units[index]),
                         None => self.pgs.get_unit_by_slot(old_slot),
                     };
                     let Some(old_unit) = old_unit else {
@@ -521,7 +510,11 @@ impl GameState {
                 return_value = true;
             }
             pa.actions[i].1 = new_action.clone();
-            self.put_assignment(UnitActionAssignment::new(stored_slot, new_action, self.time));
+            self.put_assignment(UnitActionAssignment::new(
+                stored_slot,
+                new_action,
+                self.time,
+            ));
         }
         return_value
     }
@@ -783,7 +776,9 @@ impl GameState {
                     source_type.min_damage
                 } else {
                     source_type.min_damage
-                        + rng::damage_next_int(1 + (source_type.max_damage - source_type.min_damage))
+                        + rng::damage_next_int(
+                            1 + (source_type.max_damage - source_type.min_damage),
+                        )
                 };
                 let target_index = pgs.index_of_slot(target_slot).unwrap();
                 pgs.units[target_index].hitpoints -= damage;
@@ -822,7 +817,11 @@ impl GameState {
                     pgs.units[target_index].resources -= amount;
                     if pgs.units[target_index].resources <= 0 {
                         pgs.remove_unit(target_slot);
-                        let source_index = if target_index < index { index - 1 } else { index };
+                        let source_index = if target_index < index {
+                            index - 1
+                        } else {
+                            index
+                        };
                         pgs.units[source_index].resources = amount;
                         return Ok(true);
                     }

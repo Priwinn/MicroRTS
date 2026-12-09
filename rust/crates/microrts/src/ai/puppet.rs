@@ -440,12 +440,7 @@ impl PuppetFloodFillPathFinder {
         }
     }
 
-    fn cached_action_in(
-        w: usize,
-        h: usize,
-        distances: &[i32],
-        start: &Unit,
-    ) -> Option<UnitAction> {
+    fn cached_action_in(w: usize, h: usize, distances: &[i32], start: &Unit) -> Option<UnitAction> {
         let x = start.x;
         let y = start.y;
         let dists = [
@@ -2408,14 +2403,7 @@ impl PuppetSearchAB {
         self.base.last_search_frame = root_state.game_state().get_time();
         self.base.last_search_time = Some(Instant::now());
         self.stack.clear();
-        let root = AbcdNode::new(
-            root_state,
-            None,
-            -VICTORY,
-            VICTORY,
-            0,
-            self.max_player,
-        );
+        let root = AbcdNode::new(root_state, None, -VICTORY, VICTORY, 0, self.max_player);
         let root = Rc::new(RefCell::new(root));
         self.stack.push(Rc::clone(&root));
         self.head = Some(root);
@@ -2497,14 +2485,7 @@ impl PuppetSearchAB {
                 let Some(head_gs) = head_gs else {
                     break;
                 };
-                let root = AbcdNode::new(
-                    head_gs,
-                    None,
-                    -VICTORY,
-                    VICTORY,
-                    0,
-                    self.max_player,
-                );
+                let root = AbcdNode::new(head_gs, None, -VICTORY, VICTORY, 0, self.max_player);
                 let root = Rc::new(RefCell::new(root));
                 self.stack.push(Rc::clone(&root));
                 self.head = Some(root);
@@ -2755,14 +2736,7 @@ impl PuppetSearchAB {
                     // unchanged here (it is not XORed with 1 like the first-side
                     // expansion), so depth 2 starts with the same player that
                     // made the previous move. Preserved.
-                    let child = AbcdNode::new(
-                        gs2,
-                        None,
-                        alpha,
-                        beta,
-                        depth + 1,
-                        next_player,
-                    );
+                    let child = AbcdNode::new(gs2, None, alpha, beta, depth + 1, next_player);
                     self.stack.push(Rc::new(RefCell::new(child)));
                 } else {
                     // all children checked, return up

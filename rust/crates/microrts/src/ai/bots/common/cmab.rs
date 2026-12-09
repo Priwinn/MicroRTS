@@ -546,10 +546,7 @@ fn select_leaf_using_local_mabs(
         let node = &nodes[index];
         let node_type = node.node_type;
         let force = node.force_exploration;
-        let table = node
-            .unit_action_table
-            .as_ref()
-            .expect("leaf with a table");
+        let table = node.unit_action_table.as_ref().expect("leaf with a table");
         let multipliers = &node.multipliers;
 
         let mut distributions: Vec<Vec<f64>> = Vec::with_capacity(table.len());
@@ -619,10 +616,7 @@ fn select_leaf_using_local_mabs(
 
             if let Some(action) = entry.actions.get(code).cloned().flatten() {
                 let mut usage = action.resource_usage(&entry.u, node.gs.pgs(), node.gs.utt());
-                if pa2
-                    .resource_usage()
-                    .consistent_with(&usage, node.gs.pgs())
-                {
+                if pa2.resource_usage().consistent_with(&usage, node.gs.pgs()) {
                     chosen_action = Some(action);
                     chosen_usage = Some(usage);
                 } else {
@@ -638,12 +632,8 @@ fn select_leaf_using_local_mabs(
                         let Some(next_action) = entry.actions.get(code).cloned().flatten() else {
                             break;
                         };
-                        usage =
-                            next_action.resource_usage(&entry.u, node.gs.pgs(), node.gs.utt());
-                        if pa2
-                            .resource_usage()
-                            .consistent_with(&usage, node.gs.pgs())
-                        {
+                        usage = next_action.resource_usage(&entry.u, node.gs.pgs(), node.gs.utt());
+                        if pa2.resource_usage().consistent_with(&usage, node.gs.pgs()) {
                             chosen_action = Some(next_action);
                             chosen_usage = Some(usage);
                             break;

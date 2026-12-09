@@ -336,11 +336,8 @@ impl LSI {
             for action in &entry.actions {
                 let mut neighbour = current_player_action.clone();
                 neighbour.actions[i] = (entry.u.clone(), action.clone());
-                if !Self::is_player_action_valid_with_base(
-                    game_state,
-                    &mut neighbour,
-                    &base_usage,
-                ) {
+                if !Self::is_player_action_valid_with_base(game_state, &mut neighbour, &base_usage)
+                {
                     reduced_action_count -= 1;
                 }
             }

@@ -1818,7 +1818,8 @@ impl Turn<'_> {
             let mut worker = self.workers[0].clone();
             for index in 1..self.workers.len() {
                 let selected_score = self.build_barrack_worker_score(selected, &worker);
-                let candidate_score = self.build_barrack_worker_score(selected, &self.workers[index]);
+                let candidate_score =
+                    self.build_barrack_worker_score(selected, &self.workers[index]);
                 if selected_score < candidate_score {
                     worker = self.workers[index].clone();
                 }

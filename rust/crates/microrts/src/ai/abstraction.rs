@@ -100,9 +100,7 @@ pub fn is_action_allowed_with(
             !base.positions_used.contains(&((x2 + y2 * width) as usize))
         }
         TYPE_PRODUCE => {
-            let type_id = action
-                .unit_type
-                .expect("produce action without unit type");
+            let type_id = action.unit_type.expect("produce action without unit type");
             let cost = gs.utt().unit_types[type_id].cost;
             let mut pos = unit.x + unit.y * width;
             match action.parameter {
@@ -129,12 +127,7 @@ pub fn is_action_allowed_with(
 }
 
 /// `is_unit_action_allowed`, using the cached base usage when available.
-fn allowed(
-    gs: &GameState,
-    unit: &Unit,
-    action: &UnitAction,
-    base: Option<&ResourceUsage>,
-) -> bool {
+fn allowed(gs: &GameState, unit: &Unit, action: &UnitAction, base: Option<&ResourceUsage>) -> bool {
     match base {
         Some(base) => is_action_allowed_with(gs, unit, action, base),
         None => gs.is_unit_action_allowed(unit, action),
@@ -560,9 +553,10 @@ impl AbstractionLayerAI {
                 continue;
             }
             if gs.get_action_assignment(unit).is_none() {
-                if let Some(action) = self.actions[index]
-                    .1
-                    .execute_with(gs, &mut usage, Some(&base_usage))
+                if let Some(action) =
+                    self.actions[index]
+                        .1
+                        .execute_with(gs, &mut usage, Some(&base_usage))
                 {
                     let resource_usage = action.resource_usage(unit, pgs, gs.utt());
                     usage.merge(&resource_usage);

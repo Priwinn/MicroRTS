@@ -200,7 +200,8 @@ impl CoacAction {
                         gs,
                         Some(ru),
                     ) {
-                        return is_action_allowed_with(gs, &unit, &action, base_usage).then_some(action);
+                        return is_action_allowed_with(gs, &unit, &action, base_usage)
+                            .then_some(action);
                     }
                     return harvest_or_return_direction(&unit, target)
                         .map(|direction| UnitAction::with_parameter(2, direction));
@@ -213,7 +214,8 @@ impl CoacAction {
                     gs,
                     Some(ru),
                 ) {
-                    return is_action_allowed_with(gs, &unit, &action, base_usage).then_some(action);
+                    return is_action_allowed_with(gs, &unit, &action, base_usage)
+                        .then_some(action);
                 }
                 harvest_or_return_direction(&unit, base)
                     .map(|direction| UnitAction::with_parameter(3, direction))

@@ -248,10 +248,8 @@ impl NaiveMCTSNode {
                         // Store the current multiplier and advance it without a
                         // redundant clone of the limb vector.
                         let next_multiplier = base_multiplier.mul_small(entry.nactions as u32);
-                        multipliers_vec.push(std::mem::replace(
-                            &mut base_multiplier,
-                            next_multiplier,
-                        ));
+                        multipliers_vec
+                            .push(std::mem::replace(&mut base_multiplier, next_multiplier));
                         table.push(entry);
                     }
                     unit_action_table = Some(table);

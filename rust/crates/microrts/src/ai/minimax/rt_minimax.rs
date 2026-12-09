@@ -440,7 +440,10 @@ impl IDRTMinimax {
         result
     }
 
-    fn compute_during_one_game_frame_with_state(&mut self, gs_to_start_from: &GameState) -> Result<()> {
+    fn compute_during_one_game_frame_with_state(
+        &mut self,
+        gs_to_start_from: &GameState,
+    ) -> Result<()> {
         let maxplayer = self.player_for_this_computation;
         let minplayer = 1 - self.player_for_this_computation;
         let mut lookahead = 1;
@@ -753,8 +756,7 @@ impl IDRTMinimax {
                             stack.push_front(RTMiniMaxNode::new(-1, gs2, child_alpha, child_beta));
                         }
                     } else {
-                        let last_value =
-                            self.last_result.as_ref().map_or(0.0, |(_, value)| *value);
+                        let last_value = self.last_result.as_ref().map_or(0.0, |(_, value)| *value);
                         let node = stack.front_mut().unwrap();
                         let improved = if is_max {
                             node.alpha = node.alpha.max(last_value);

@@ -85,12 +85,7 @@ fn path_to_range(
 }
 
 /// `GameState::is_unit_action_allowed` with an optional cached base usage.
-fn allowed(
-    gs: &GameState,
-    unit: &Unit,
-    action: &UnitAction,
-    base: Option<&ResourceUsage>,
-) -> bool {
+fn allowed(gs: &GameState, unit: &Unit, action: &UnitAction, base: Option<&ResourceUsage>) -> bool {
     match base {
         Some(base) => crate::ai::abstraction::is_action_allowed_with(gs, unit, action, base),
         None => gs.is_unit_action_allowed(unit, action),

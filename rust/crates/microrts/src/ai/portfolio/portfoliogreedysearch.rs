@@ -147,9 +147,9 @@ fn execute_action_with_base_usage(
         AbstractAction::Move { unit, x, y, pf } => {
             let unit = gs.pgs().get_unit_by_slot(*unit)?.clone();
             let target = *x + *y * gs.pgs().width();
-            let action = pf
-                .borrow_mut()
-                .find_path(&unit, target as usize, gs, Some(&resource_usage))?;
+            let action =
+                pf.borrow_mut()
+                    .find_path(&unit, target as usize, gs, Some(&resource_usage))?;
             action_allowed_with_base(gs, &unit, &action, base_usage).then_some(action)
         }
         AbstractAction::Train {
@@ -860,7 +860,11 @@ impl<'a> PlayoutScriptsAI<'a> {
 
     fn input_script(&self, id: u64) -> Option<&dyn UnitScript> {
         for (index, script) in self.scripts_input.iter().enumerate() {
-            if self.units_input.get(index).is_some_and(|unit| unit.id == id) {
+            if self
+                .units_input
+                .get(index)
+                .is_some_and(|unit| unit.id == id)
+            {
                 return script.as_deref();
             }
         }
@@ -1138,7 +1142,11 @@ impl PGSAI {
 /// non-neutral unit". Counting is a single pass instead of the per-unit
 /// assignment scan; the debug assertion pins the equivalence in tests.
 fn rollout_is_complete(gs: &GameState) -> bool {
-    let needed = gs.get_units().iter().filter(|unit| unit.player != -1).count();
+    let needed = gs
+        .get_units()
+        .iter()
+        .filter(|unit| unit.player != -1)
+        .count();
     let complete = gs.unit_actions.len() == needed;
     debug_assert_eq!(complete, gs.is_complete());
     complete

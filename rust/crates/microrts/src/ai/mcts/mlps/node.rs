@@ -268,8 +268,7 @@ pub fn select_leaf(
 
                 if !accepted {
                     fallback_actions.clear();
-                    fallback_actions
-                        .extend((0..entry_actions_len).filter(|value| *value != code));
+                    fallback_actions.extend((0..entry_actions_len).filter(|value| *value != code));
                     loop {
                         let exploitation = &nodes[node_index].ucb_exploitation_scores[i];
                         let exploration = &nodes[node_index].ucb_exploration_scores[i];

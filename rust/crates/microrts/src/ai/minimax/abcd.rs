@@ -830,8 +830,7 @@ impl IDABCD {
                             ));
                         }
                     } else {
-                        let last_value =
-                            self.last_result.as_ref().map_or(0.0, |(_, value)| *value);
+                        let last_value = self.last_result.as_ref().map_or(0.0, |(_, value)| *value);
                         let node = stack.front_mut().unwrap();
                         let improved = if is_max {
                             node.alpha = node.alpha.max(last_value);

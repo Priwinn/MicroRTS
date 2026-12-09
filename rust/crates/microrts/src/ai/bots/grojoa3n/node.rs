@@ -511,8 +511,7 @@ fn select_leaf_using_local_mabs(
             }
             if node.base.gs.get_unit(entry.u.id).is_none() {
                 return Err(Error::Invalid(
-                    "GuidedA3NWithinMCTSNode: issuing an action to an inexistent unit!"
-                        .to_string(),
+                    "GuidedA3NWithinMCTSNode: issuing an action to an inexistent unit!".to_string(),
                 ));
             }
             pa2.r.merge(&usage);

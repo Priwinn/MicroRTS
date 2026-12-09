@@ -291,14 +291,7 @@ impl UCT {
     pub fn start_new_computation(&mut self, player: i32, gs: GameState) -> Result<()> {
         let evaluation_bound = self.evaluation.upper_bound(&gs);
         self.player_for_this_computation = player;
-        let root = UCTNode::new(
-            player,
-            1 - player,
-            gs.clone(),
-            None,
-            0,
-            evaluation_bound,
-        )?;
+        let root = UCTNode::new(player, 1 - player, gs.clone(), None, 0, evaluation_bound)?;
         let mut tree = Vec::with_capacity(tree_capacity(self.iterations));
         tree.push(root);
         self.tree = Some(tree);
