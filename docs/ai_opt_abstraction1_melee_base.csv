@@ -1,0 +1,4 @@
+"Mode","AI","Map","Cycles","Repeats","MedianMs","MinMs","MaxMs","MedianRunsPerCycle"
+"fixed","ai.coac.CoacAI","melee14x12Mixed18.xml","40","3","3.39","3.31","3.48",
+"fixed","mayariBot.mayari","melee14x12Mixed18.xml","40","3","11.06","10.89","11.16",
+"fixed","ai.abstraction.WorkerRush","melee14x12Mixed18.xml","40","3","0.67","0.64","0.71",

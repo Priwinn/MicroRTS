@@ -1,0 +1,5 @@
+"Mode","AI","Map","Cycles","Repeats","MedianMs","MinMs","MaxMs","MedianRunsPerCycle"
+"fixed","ai.minimax.RTMiniMax.RTMinimax","basesWorkers8x8.xml","40","3","0.4","0.39","0.45",
+"fixed","ai.minimax.RTMiniMax.IDRTMinimax","basesWorkers8x8.xml","40","3","1.84","1.83","1.95",
+"fixed","ai.minimax.ABCD.ABCD","basesWorkers8x8.xml","40","3","1.84","1.73","1.9",
+"fixed","ai.minimax.ABCD.IDABCD","basesWorkers8x8.xml","40","3","16.67","16.29","17.66",

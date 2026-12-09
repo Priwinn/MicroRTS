@@ -1,0 +1,2 @@
+"Mode","AI","Map","Cycles","Repeats","MedianMs","MinMs","MaxMs","MedianRunsPerCycle"
+"fixed","ai.portfolio.portfoliogreedysearch.PGSAI","basesWorkers8x8.xml","40","5","0.22","0.2","0.28",

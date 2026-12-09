@@ -1,0 +1,7 @@
+"Mode","AI","Map","Cycles","Repeats","MedianMs","MinMs","MaxMs","MedianRunsPerCycle"
+"fixed","ai.puppet.PuppetNoPlan","melee14x12Mixed18.xml","40","3","8133.25","7535.83","8233.18",
+"fixed","ai.ahtn.AHTNAI","melee14x12Mixed18.xml","40","3","7324.2","7286.8","7386.13",
+"fixed","ai.minimax.ABCD.IDABCD","melee14x12Mixed18.xml","40","3","2295.11","2265.66","2311.9",
+"fixed","ai.portfolio.portfoliogreedysearch.PGSAI","melee14x12Mixed18.xml","40","3","108.61","48.7","108.71",
+"fixed","ai.coac.CoacAI","melee14x12Mixed18.xml","40","3","3.48","3.41","3.59",
+"fixed","mayariBot.mayari","melee14x12Mixed18.xml","40","3","11.9","11.87","12.1",

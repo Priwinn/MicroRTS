@@ -1,0 +1,4 @@
+"Mode","AI","Map","Cycles","Repeats","MedianMs","MinMs","MaxMs","MedianRunsPerCycle"
+"fixed","ai.coac.CoacAI","basesWorkers8x8.xml","40","5","0.89","0.82","0.97",
+"fixed","mayariBot.mayari","basesWorkers8x8.xml","40","5","0.38","0.36","0.38",
+"fixed","ai.abstraction.WorkerRush","basesWorkers8x8.xml","40","5","0.15","0.15","0.19",

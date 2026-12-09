@@ -1,0 +1,7 @@
+"Mode","AI","Map","Cycles","Repeats","MedianMs","MinMs","MaxMs","MedianRunsPerCycle"
+"fixed","ai.puppet.PuppetNoPlan","basesWorkers8x8.xml","40","3","421.87","418.25","429.02",
+"fixed","ai.ahtn.AHTNAI","basesWorkers8x8.xml","40","3","598.92","596.38","608.13",
+"fixed","ai.minimax.ABCD.IDABCD","basesWorkers8x8.xml","40","3","10.47","10.43","10.67",
+"fixed","ai.portfolio.portfoliogreedysearch.PGSAI","basesWorkers8x8.xml","40","3","0.4","0.39","0.44",
+"fixed","ai.coac.CoacAI","basesWorkers8x8.xml","40","3","0.87","0.84","0.89",
+"fixed","mayariBot.mayari","basesWorkers8x8.xml","40","3","0.39","0.39","0.4",
