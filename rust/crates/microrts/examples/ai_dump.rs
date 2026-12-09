@@ -1,6 +1,7 @@
 //! Rust side of the AI equivalence harness. Mirrors `rust/tools/java/AiDump.java`.
 
 use microrts::ai::ahtn::AHTNAI;
+use microrts::ai::bots::droplet::Droplet;
 use microrts::ai::mcts::{
     BS1_NaiveMCTS, BS2_NaiveMCTS, BS3_NaiveMCTS, DownsamplingUCT, InformedNaiveMCTS, NaiveMCTS,
     TwoPhaseNaiveMCTS, TwoPhaseNaiveMCTSPerNode, UCTFirstPlayUrgency, UCTUnitActions, MLPSMCTS,
@@ -228,6 +229,14 @@ fn make_time_limited_ai(
         }
         "MonteCarlo" | "ai.montecarlo.MonteCarlo" => Some(Ok(apply_time_budget(
             MonteCarlo::with_parameters(ms, -1, 100, -1, seed),
+            ms,
+        ))),
+        // Java's `GNS.Droplet` extends `AIWithComputationBudget` and builds its
+        // inner `GuidedGreedyNaiveMCTS` with `getTimeBudget()`. The wrapper's
+        // `set_time_budget` already propagates to the lazily created search, so
+        // route it through the same benchmark hook as the other budgeted AIs.
+        "Droplet" | "GNS.Droplet" => Some(Ok(apply_time_budget(
+            Droplet::with_seed(utt.clone(), seed),
             ms,
         ))),
         _ => None,
