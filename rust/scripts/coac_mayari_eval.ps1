@@ -37,6 +37,17 @@ if ($OutFile -eq "") {
 }
 $OutFilePath = [IO.Path]::GetFullPath($OutFile)
 
+# Size-based cycle cap: 4000 up to 14x14, 5000 at 16x16, then +1000 per
+# 8-cell size increase (24x24 -> 6000, 32x32 -> 7000).
+function Get-CycleCap([string]$mapName) {
+    if ($mapName -notmatch '(\d+)x(\d+)') { return $Cycles }
+    $maxDim = [Math]::Max([int]$Matches[1], [int]$Matches[2])
+    if ($maxDim -le 14) { return $Cycles }
+    $steps = 1
+    if ($maxDim -gt 16) { $steps += [int][Math]::Ceiling(($maxDim - 16) / 8.0) }
+    return $Cycles + $steps * 1000
+}
+
 $maps = @(
     @{ Name = "8x8 bases"; Path = "maps/8x8/basesWorkers8x8.xml" },
     @{ Name = "8x8 obstacle"; Path = "maps/8x8/basesWorkers8x8Obstacle.xml" },
@@ -59,6 +70,7 @@ foreach ($map in $maps) {
     } else {
         throw "map not found: $($map.Path)"
     }
+    $map.Cycles = Get-CycleCap $map.Name
 }
 
 $versions = @(
@@ -99,10 +111,11 @@ foreach ($name in $envNames) { $previous[$name] = [Environment]::GetEnvironmentV
 foreach ($name in $envNames) { Remove-Item "Env:\$name" -ErrorAction SilentlyContinue }
 $env:AI_ISOLATE_UNIT_IDS = "1"
 $env:AI_TIMING = "1"
-Write-Host "UTT version $UttVersion, conflict policy $ConflictPolicy, cycles $Cycles"
+Write-Host "UTT version $UttVersion, conflict policy $ConflictPolicy"
+Write-Host ("Cycle caps: " + (($maps | ForEach-Object { "$($_.Name)=$($_.Cycles)" }) -join ", "))
 
-function Invoke-Match([string]$ai1, [string]$ai2, [string]$mapPath, [int]$seed) {
-    $runArgs = @($mapPath, "$UttVersion", "$ConflictPolicy", "$seed", "$Cycles", "1", "1000000", $ai1, $ai2)
+function Invoke-Match([string]$ai1, [string]$ai2, [string]$mapPath, [int]$seed, [int]$cycles) {
+    $runArgs = @($mapPath, "$UttVersion", "$ConflictPolicy", "$seed", "$cycles", "1", "1000000", $ai1, $ai2)
     $stdout = [IO.Path]::GetTempFileName()
     $stderr = [IO.Path]::GetTempFileName()
     try {
@@ -117,7 +130,7 @@ function Invoke-Match([string]$ai1, [string]$ai2, [string]$mapPath, [int]$seed) 
         $lines = Get-Content $stdout
         $err = Get-Content $stderr -ErrorAction SilentlyContinue
         $winner = -2
-        $finalTime = $Cycles
+        $finalTime = $cycles
         $actions = 0
         $totalMs = 0.0
         $decisions = 0
@@ -164,7 +177,7 @@ try {
                     } else {
                         $ai1 = $pair.B.Name; $ai2 = $pair.A.Name; $aPlayer = 1
                     }
-                    $result = Invoke-Match $ai1 $ai2 $map.Path $seed
+                    $result = Invoke-Match $ai1 $ai2 $map.Path $seed $map.Cycles
                     $outcome = "Draw"
                     if ($result.Winner -eq $aPlayer) {
                         $outcome = $pair.A.Label
@@ -179,6 +192,7 @@ try {
                     $cycleSum += $result.Cycles
                     $rows += [pscustomobject]@{
                         Map = $map.Name
+                        CycleCap = $map.Cycles
                         Pair = $pairLabel
                         Kind = $pair.Kind
                         A = $pair.A.Label

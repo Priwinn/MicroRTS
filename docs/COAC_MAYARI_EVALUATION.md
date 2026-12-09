@@ -15,13 +15,21 @@ using **UTT version 2** (`VERSION_ORIGINAL_FINETUNED`) and conflict resolution
   against each of the four rush anchors (22 pairs).
 - Per pair/map: 2 seeds × both side assignments = **4 games**.
   Total: **704 games**.
-- Cycle cap: **4000**. No wall-clock budget: Coac and Mayari are rule-based
-  and do not implement `AIWithComputationBudget`, exactly as in Java.
+- Cycle caps by map size: **4000** for 8x8/14x12, **5000** for 16x16,
+  **6000** for 24x24, **7000** for 32x32. No wall-clock budget: Coac and
+  Mayari are rule-based and do not implement `AIWithComputationBudget`,
+  exactly as in Java.
+- The evaluation was first run at a flat 4000-cycle cap and then repeated with
+  the size-based caps. All 176 map/pair cells kept the same W-L-D result; only
+  the draws extended to the new caps.
 - Harness: `rust/scripts/coac_mayari_eval.ps1`.
-- Data:
-  [`coac_mayari_eval_utt2_games.csv`](coac_mayari_eval_utt2_games.csv),
-  [`coac_mayari_eval_utt2_games.pairs.csv`](coac_mayari_eval_utt2_games.pairs.csv),
-  [`coac_mayari_eval_utt2_games.controllers.csv`](coac_mayari_eval_utt2_games.controllers.csv).
+- Data (size-based caps):
+  [`coac_mayari_eval_utt2_extended_games.csv`](coac_mayari_eval_utt2_extended_games.csv),
+  [`coac_mayari_eval_utt2_extended_games.pairs.csv`](coac_mayari_eval_utt2_extended_games.pairs.csv),
+  [`coac_mayari_eval_utt2_extended_games.controllers.csv`](coac_mayari_eval_utt2_extended_games.controllers.csv).
+  Baseline (flat 4000):
+  [`coac_mayari_eval_utt2_games.csv`](coac_mayari_eval_utt2_games.csv) and its
+  `.pairs.csv` / `.controllers.csv` companions.
 
 A draw means the 4000-cycle cap was reached with no winner.
 
@@ -113,6 +121,20 @@ standard rushes; the versions-only table is the meaningful strength comparison.
   Mayari beating Coac; on 16x16 bases UTT 1 favored Coac. Under UTT 2, Mayari
   sweeps 16x16 bases. The finetuned table’s shorter produce times change the
   economy race enough to flip several matchups.
+
+## Cycle-cap sensitivity
+
+The evaluation was rerun with the size-based caps described above. All 176
+map/pair cells produced identical W-L-D records. The only changes were longer
+draws:
+
+- 24x24 Mayari mirror: 4000 → 6000 cycles (still a draw).
+- 32x32 Mayari mirror: 4000 → 7000 cycles (still a draw).
+- 16x16 barracks Coac–Mayari draws: average 2717.5 → 3217.5 cycles (still
+  draws).
+
+This confirms that the draws are stable defensive equilibria rather than
+artifacts of the 4000-cycle cutoff.
 
 ## Caveats
 
