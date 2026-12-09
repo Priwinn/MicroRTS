@@ -39,21 +39,21 @@ Fixed 8x8: Puppet **−29%**, IDABCD **−41%**, PGSAI −9%, Coac −12%, mayar
 AHTN −1.5%. Fixed melee: Puppet **−52%**, AHTN **−38%**, IDABCD **−58%**,
 PGSAI **−80%**, Coac −8%, mayari **−33%**.
 
-## Evaluation paused
+## Evaluation resumed
 
-All optimization worktrees are merged. The merged branch passes the full release
-test suite; the only post-merge clippy issue was three AHTN `&*Rc<str>` lints,
-fixed in `419df3b`. The standard equivalence run and the final combined
-benchmark matrix are **paused pending user go-ahead**, so no time-sensitive
-measurement is in flight.
-
-## Next steps (after go-ahead)
+The user lifted the pause on time-sensitive evaluation. The current merged
+branch (through minimax batch 2) has passed the full release suite and clippy.
+The remaining sequence is:
 
 1. Run the full standard equivalence profile on the merged branch.
 2. Run the final combined AI benchmark matrix (fixed 8x8/melee, 50 ms
    first-cycle MCTS, randomized bots) and save the final CSVs.
-3. Update `docs/AI_PERFORMANCE.md` with the optimized speedups and commit the
-   status/results.
+3. Validate/merge minimax batch 3 when its agent commits, then re-run the
+   minimax portion and the standard equivalence gate if core changed.
+4. Update `docs/AI_PERFORMANCE.md` and commit the final optimization results.
+
+Minimax batch 3 (shared `PlayerActionGenerator` last-action clone removal) is
+in progress in its worktree; no timing is being run against it yet.
 
 ## Cross-agent findings
 
