@@ -1362,27 +1362,12 @@ impl fmt::Display for PGSAI {
 mod tests {
     use super::*;
     use crate::action::PlayerActionGenerator;
-    use crate::ai::abstraction::shared_path_finder;
-    use crate::pathfinding::AStarPathFinder;
     use std::path::{Path, PathBuf};
 
     fn map_path(name: &str) -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../..")
             .join(name)
-    }
-
-    fn script_templates(utt: &UnitTypeTable) -> Vec<Box<dyn UnitScript>> {
-        let pf = shared_path_finder(AStarPathFinder::default());
-        vec![
-            Box::new(UnitScriptHarvest::new(pf.clone(), utt)),
-            Box::new(UnitScriptBuild::new(pf.clone(), utt.index_of_name("Barracks"))),
-            Box::new(UnitScriptBuild::new(pf.clone(), utt.index_of_name("Base"))),
-            Box::new(UnitScriptAttack::new(pf.clone())),
-            Box::new(UnitScriptIdle::new()),
-            Box::new(UnitScriptTrain::new(utt.index_of_name("Worker"))),
-            Box::new(UnitScriptTrain::new(utt.index_of_name("Light"))),
-        ]
     }
 
     fn next_action(gs: &GameState, player: i32) -> Option<PlayerAction> {
@@ -1393,20 +1378,32 @@ mod tests {
     /// The cached-base executor must accept/reject and return exactly what
     /// `AbstractAction::execute` (and therefore `GameState::is_unit_action_allowed`)
     /// does on states with pending actions.
+    ///
+    /// The fixture applies PGSAI's real per-unit-type script lists. Neutral
+    /// units (resources) are skipped: `PGSAI::get_action` only partitions the
+    /// two players' units, so a script is never assigned to a resource, and
+    /// `UnitAction::resource_usage` is not defined for a `player == -1`
+    /// produce action.
     #[test]
     fn cached_base_execution_matches_shared_execution() {
         for map in ["maps/8x8/basesWorkers8x8.xml", "maps/melee14x12Mixed18.xml"] {
             let utt = UnitTypeTable::new(1, 1);
             let pgs = PhysicalGameState::load(map_path(map).to_str().unwrap(), &utt).unwrap();
             let mut gs = GameState::new(pgs, utt.clone());
-            let templates = script_templates(&utt);
+            let templates = PGSAI::with_limits(&utt, 0, 0, 1, 0).scripts;
             for round in 0..3 {
                 for player in 0..2 {
                     if let Some(mut action) = next_action(&gs, player) {
                         gs.issue(&mut action);
                     }
                     for unit in gs.get_units() {
-                        for template in &templates {
+                        if unit.player < 0 {
+                            continue;
+                        }
+                        let Some(type_templates) = templates.get(&unit.type_id) else {
+                            continue;
+                        };
+                        for template in type_templates {
                             let mut slow = match template.instantiate(unit, &gs) {
                                 Some(script) => script,
                                 None => continue,
