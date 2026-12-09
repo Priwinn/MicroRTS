@@ -160,12 +160,7 @@ impl ABCD {
         }
     }
 
-    fn playout(
-        &mut self,
-        gs: &GameState,
-        maxplayer: i32,
-        minplayer: i32,
-    ) -> Result<MiniMaxResult> {
+    fn playout(&mut self, gs: &GameState, maxplayer: i32, minplayer: i32) -> Result<MiniMaxResult> {
         let mut gs2 = match self.playout_state.take() {
             Some(mut scratch) => {
                 scratch.clone_from(gs);
