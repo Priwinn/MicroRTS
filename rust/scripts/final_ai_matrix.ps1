@@ -16,15 +16,13 @@ $Root = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
 $Bench = Join-Path $PSScriptRoot "ai_benchmark.ps1"
 $OutDir = Join-Path $Root "docs"
 
-function Invoke-Bench([string[]]$Arguments) {
-    & $Bench @Arguments
+function Invoke-Bench([hashtable]$Parameters) {
+    if ($SkipBuild) { $Parameters.SkipBuild = $true }
+    & $Bench @Parameters
     if ($LASTEXITCODE -ne 0) {
-        throw "ai_benchmark.ps1 failed: $($Arguments -join ' ')"
+        throw "ai_benchmark.ps1 failed"
     }
 }
-
-$common = @()
-if ($SkipBuild) { $common += "-SkipBuild" }
 
 $mcts = @(
     "ai.mcts.uct.UCT",
@@ -51,32 +49,51 @@ $unboundedMinimax = @(
 )
 
 Write-Host "=== fixed 8x8 ==="
-Invoke-Bench (@("-Mode", "fixed", "-Maps", @("maps/8x8/basesWorkers8x8.xml"),
-    "-Cycles", "40", "-Warmup", "1",
-    "-OutFile", (Join-Path $OutDir "ai_benchmark_fixed_8x8_optimized.csv")) + $common)
+Invoke-Bench @{
+    Mode = "fixed"
+    Maps = @("maps/8x8/basesWorkers8x8.xml")
+    Cycles = 40
+    Warmup = 1
+    OutFile = (Join-Path $OutDir "ai_benchmark_fixed_8x8_optimized.csv")
+}
 
 Write-Host "=== fixed melee (tractable subset) ==="
-Invoke-Bench (@("-Mode", "fixed", "-Maps", @("maps/melee14x12Mixed18.xml"),
-    "-Cycles", "40", "-Warmup", "1", "-ExcludeAi", $unboundedMinimax,
-    "-OutFile", (Join-Path $OutDir "ai_benchmark_fixed_melee_optimized.csv")) + $common)
+Invoke-Bench @{
+    Mode = "fixed"
+    Maps = @("maps/melee14x12Mixed18.xml")
+    Cycles = 40
+    Warmup = 1
+    ExcludeAi = $unboundedMinimax
+    OutFile = (Join-Path $OutDir "ai_benchmark_fixed_melee_optimized.csv")
+}
 
 Write-Host "=== 50 ms full game ==="
-Invoke-Bench (@("-Mode", "time50", "-Maps", @(
-        "maps/8x8/basesWorkers8x8.xml",
-        "maps/melee14x12Mixed18.xml"),
-    "-Cycles", "20", "-Warmup", "1",
-    "-OutFile", (Join-Path $OutDir "ai_benchmark_time50_optimized.csv")) + $common)
+Invoke-Bench @{
+    Mode = "time50"
+    Maps = @("maps/8x8/basesWorkers8x8.xml", "maps/melee14x12Mixed18.xml")
+    Cycles = 20
+    Warmup = 1
+    OutFile = (Join-Path $OutDir "ai_benchmark_time50_optimized.csv")
+}
 
 Write-Host "=== 50 ms first-cycle MCTS ==="
-Invoke-Bench (@("-Mode", "time50", "-Maps", @(
-        "maps/8x8/basesWorkers8x8.xml",
-        "maps/melee14x12Mixed18.xml"),
-    "-Ai", $mcts, "-Cycles", "1", "-Warmup", "1",
-    "-OutFile", (Join-Path $OutDir "ai_benchmark_time50_first_optimized.csv")) + $common)
+Invoke-Bench @{
+    Mode = "time50"
+    Maps = @("maps/8x8/basesWorkers8x8.xml", "maps/melee14x12Mixed18.xml")
+    Ai = $mcts
+    Cycles = 1
+    Warmup = 1
+    OutFile = (Join-Path $OutDir "ai_benchmark_time50_first_optimized.csv")
+}
 
 Write-Host "=== 50 ms randomized bots ==="
-Invoke-Bench (@("-Mode", "time50", "-Maps", @("maps/8x8/basesWorkers8x8.xml"),
-    "-Ai", $bots, "-Cycles", "10", "-Warmup", "1",
-    "-OutFile", (Join-Path $OutDir "ai_benchmark_time50_bots_optimized.csv")) + $common)
+Invoke-Bench @{
+    Mode = "time50"
+    Maps = @("maps/8x8/basesWorkers8x8.xml")
+    Ai = $bots
+    Cycles = 10
+    Warmup = 1
+    OutFile = (Join-Path $OutDir "ai_benchmark_time50_bots_optimized.csv")
+}
 
 Write-Host "final matrix complete"

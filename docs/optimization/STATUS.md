@@ -19,7 +19,7 @@ queued so parallel editing could not pollute timing measurements.
 | AHTN | `079fdf7`, `957da2c` | `ai_ahtn` 8/8 | 8x8 **569.9 → 271.6 ms (−52%)**; planner-only **551.3 → 229.7 ms (−58%)**; melee **6761 → 4989 ms (−26%)**; stats/FINAL identical |
 | Puppet | `8500300` | `ai_puppet` 7/7 | 8x8 **557.7 → 378.8 ms (−32%)**; melee **7916 → 4943 ms (−38%)**; 50 ms neutral |
 | MCTS | `ab25298`, `1d52c0c` | MCTS tests 20/20 | 8x8 mostly 0–5%, MLPS +12%; melee 0–5%; below 10% local bar |
-| Minimax | `7c04584` | full suite + fast equivalence 8/8 | ABCD **1.84 → 1.46 ms (−21%)**, IDABCD **16.67 → 13.42 ms (−20%)**; RT neutral, IDRT +4% noise |
+| Minimax | `7c04584`, `ef04b8d`, `87d17a3` | full suite + standard 252/252 | batch 1 ABCD/IDABCD ≈−20%; batch 3 ABCD **0.92 → 0.81 ms (−12%)**, IDRT −5%, RT/IDABCD flat |
 | Randomized bots | `d4610d2`, `353130a` | all five bot suites + clippy | Droplet **200.1 → 100.1 ms (−50%)**; GRojo/Izanagi/Mixed/Tiamat flat (budget-bound) |
 | Portfolio | `98c0457`, `987cce4` | lib 29 + PGS 10 + LSI 11 + clippy | PGSAI **0.44 → 0.22 ms 8x8 (−50%)**; **45.6 → 28.6 ms melee (−37%)** |
 | Abstraction/Coac/mayari | `2913c42` | full suite | mayari melee **11.06 → 3.13 ms (−72%)**; Coac melee 3.39 → 3.21 ms (−5%); WorkerRush melee 0.67 → 0.56 ms (−16%); 8x8 sub-ms/noise |
@@ -41,19 +41,18 @@ PGSAI **−80%**, Coac −8%, mayari **−33%**.
 
 ## Evaluation resumed
 
-The user lifted the pause on time-sensitive evaluation. The current merged
-branch (through minimax batch 2) has passed the full release suite and clippy.
+The user lifted the pause on time-sensitive evaluation. The merged branch
+(through minimax batch 3) has passed the full release suite, clippy, and the
+full standard equivalence gate: **252/252 exact, 0 known gaps, 11m12s**.
 The remaining sequence is:
 
-1. Run the full standard equivalence profile on the merged branch.
-2. Run the final combined AI benchmark matrix (fixed 8x8/melee, 50 ms
+1. Run the final combined AI benchmark matrix (fixed 8x8/melee, 50 ms
    first-cycle MCTS, randomized bots) and save the final CSVs.
-3. Validate/merge minimax batch 3 when its agent commits, then re-run the
-   minimax portion and the standard equivalence gate if core changed.
-4. Update `docs/AI_PERFORMANCE.md` and commit the final optimization results.
+2. Update `docs/AI_PERFORMANCE.md` with the final Java-vs-Rust numbers.
+3. Commit the final optimization results.
 
-Minimax batch 3 (shared `PlayerActionGenerator` last-action clone removal) is
-in progress in its worktree; no timing is being run against it yet.
+Minimax batch 3 is merged (`87d17a3`): ABCD −12% in the batch-3 A/B, IDRT −5%,
+RT/IDABCD flat; fast 8/8 and standard 24/24 equivalence pass.
 
 ## Cross-agent findings
 
