@@ -327,28 +327,33 @@ Differences between the original baseline and `python/examples/ppo.py`:
 | Shuffle -> sequential minibatches | neutral for a full batch; matters for smaller minibatches |
 
 Per-env auto-reset is the more standard behavior; reset-all was a benchmark
-simplification. With the original PPO settings (minibatch 512, shuffled,
-batch-mean losses, reset-all, seed 0), active-cell CPU sampling alone gives
-**6,300-6,800 steps/s**, about **2.3x** over the 2,835 baseline. The rest of
-the gain to ~9,500 is a mix of the full-rollout minibatch, preallocated
-buffers, and the reset/seeding/normalization changes; it is not all
-implementation speed.
+simplification.
 
-To preserve the original dynamics, keep minibatch 512, shuffle each epoch, use
-`entropy.mean()` and `surrogate.mean()` over the full batch, and keep the
-reset/seeding behavior. Active-only `entropy.mean()` matches the original
-all-cell entropy because the inactive all-masked cells have zero entropy
-gradient. The example is a throughput benchmark; it has not been compared with
-the baseline on time-to-target win rate or sample efficiency.
+`python/examples/ppo.py --reference-dynamics` selects the dynamics-preserving
+preset: minibatch 512, shuffled epochs, reset-all, uniform seeding and
+batch-mean losses. It keeps the CPU sampler and preallocated buffers but
+overrides `--minibatch` and `--epochs`.
+
+| Preset | Rust steps/s | Relative to baseline |
+| --- | ---: | ---: |
+| Reference dynamics (`--reference-dynamics`) | 7,700-7,950 | ~2.7x |
+| Fast default | 9,000-9,900 | ~3.35x |
+
+Active-only `entropy.mean()` matches the original all-cell entropy because the
+inactive all-masked cells have zero entropy gradient. The reference preset is
+therefore the one to use for controlled comparisons; the fast preset's
+additional ~1.2x comes from the dynamics-changing settings above. The example
+is a throughput benchmark; it has not been compared with the baseline on
+time-to-target win rate or sample efficiency.
 
 Caveats: the CPU runs use Python 3.13 + torch 2.15 (Rust) and Python 3.10 +
 torch 2.14 (Java); the GPU runs use torch 2.11.0+cu128 in both. One process,
 one GPU. The Java numbers include JPype/JVM overhead while the Rust numbers
 include PyO3/NumPy conversion. The PPO network is a small local benchmark, not
-the full MicroRTS-Py gridnet architecture. The optimized Rust figure is from
-`python/examples/ppo.py`; the Java figure uses the same sampling and minibatch
-changes without the preallocated buffers or the example's reset, seeding and
-loss-normalization changes.
+the full MicroRTS-Py gridnet architecture. The Rust figures are from
+`python/examples/ppo.py` with and without `--reference-dynamics`; the Java
+figure uses the same sampling and minibatch changes without the preallocated
+buffers or the example's reset, seeding and loss-normalization changes.
 
 ## Relation to MicroRTS-Py
 

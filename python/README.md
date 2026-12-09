@@ -68,5 +68,9 @@ independent seeds, active-cell loss normalization). See "Training dynamics" in
 `docs/ai/gym/GYM_RTS.md`; the throughput numbers are not a sample-efficiency
 claim.
 
+For controlled comparisons, add `--reference-dynamics`. It keeps the original
+minibatch-512, shuffled, reset-all, uniform-seed and batch-mean settings while
+retaining the CPU sampler and buffers, and reaches about 7,700-7,950 steps/s.
+
 The native module is built from `rust/crates/microrts-py` by maturin. See
 `docs/ai/gym/GYM_RTS.md` for the full observation/action/reward contract.

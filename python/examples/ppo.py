@@ -9,13 +9,18 @@ Gym-RTS action space:
 * use a large PPO minibatch (the full rollout by default) to amortize
   per-minibatch Python and CUDA launch overhead.
 
-The example also changes PPO dynamics relative to a minibatch-512 baseline:
-full-rollout updates, per-env auto-reset, independent seeds and active-cell
-loss normalization. See the "Training dynamics" section in
-``docs/ai/gym/GYM_RTS.md``. The sampler and buffer changes are dynamics-neutral.
+The default configuration also changes PPO dynamics relative to a
+minibatch-512 baseline: full-rollout updates, per-env auto-reset, independent
+seeds and active-cell loss normalization. See the "Training dynamics" section
+in ``docs/ai/gym/GYM_RTS.md``.
+
+Pass ``--reference-dynamics`` to keep the baseline PPO settings (minibatch 512,
+shuffled epochs, reset-all, uniform seeding, batch-mean losses) while retaining
+the dynamics-neutral CPU sampler and buffer improvements.
 
 Usage:
     python python/examples/ppo.py
+    python python/examples/ppo.py --reference-dynamics
     python python/examples/ppo.py --envs 16 --rollout 32 --updates 4
 """
 
@@ -57,6 +62,7 @@ class Config:
     value_coef: float = 0.5
     max_grad_norm: float = 0.5
     seed: int = 0
+    reference_dynamics: bool = False
     device: str = "cuda" if torch.cuda.is_available() else "cpu"
 
 
@@ -98,14 +104,20 @@ class VecEnv:
     """Auto-resetting vector wrapper over independent Rust environments."""
 
     def __init__(self, config: Config) -> None:
+        self.reference_dynamics = config.reference_dynamics
+        seeds = (
+            [config.seed] * config.num_envs
+            if self.reference_dynamics
+            else [config.seed + index for index in range(config.num_envs)]
+        )
         self.envs = [
             MicroRTSEnv(
                 config.map_path,
                 opponent=config.opponent,
                 max_steps=1_000_000,
-                seed=config.seed + index,
+                seed=seed,
             )
-            for index in range(config.num_envs)
+            for seed in seeds
         ]
         self.num_envs = len(self.envs)
         first = self.envs[0]
@@ -137,12 +149,16 @@ class VecEnv:
         for index, (env, action) in enumerate(zip(self.envs, actions)):
             observation, reward, terminated, truncated, _ = env.step(action.reshape(-1))
             done = bool(terminated or truncated)
-            if done:
+            if done and not self.reference_dynamics:
                 observation, _ = env.reset()
             self.obs[index] = observation
             self._refresh_masks(index, env)
             rewards[index] = reward
             dones[index] = done
+        if self.reference_dynamics and dones.any():
+            # Match the baseline benchmark: reset every lane when any ends.
+            self.reset()
+            dones[:] = True
         return rewards, dones
 
 
@@ -254,20 +270,26 @@ def ppo_update(policy, optimizer, batch: Batch, env: VecEnv, config: Config) -> 
     observations = batch.observations.reshape(total, *batch.observations.shape[2:])
     masks = batch.masks.reshape(total, env.cells, env.mask_dim)
     actions = batch.actions.reshape(total, env.cells, len(env.action_dims))
+    log_probs = batch.log_probs.reshape(total)
 
-    minibatch = config.minibatch or total
-    for _ in range(config.epochs):
+    minibatch = 512 if config.reference_dynamics else (config.minibatch or total)
+    epochs = 2 if config.reference_dynamics else config.epochs
+    for _ in range(epochs):
+        order = (
+            torch.randperm(total, device=device)
+            if config.reference_dynamics
+            else None
+        )
         for start in range(0, total, minibatch):
             end = min(start + minibatch, total)
-            source = batch.sources[start:end].reshape(-1)
+            index = order[start:end] if order is not None else slice(start, end)
+            source = batch.sources[index].reshape(-1)
             active = source.nonzero(as_tuple=False).squeeze(1)
-            active_mask = masks[start:end].reshape(-1, env.mask_dim)[active]
-            active_action = actions[start:end].reshape(-1, len(env.action_dims))[active]
+            active_mask = masks[index].reshape(-1, env.mask_dim)[active]
+            active_action = actions[index].reshape(-1, len(env.action_dims))[active]
             active_env = active // env.cells
-            active_env_mask = torch.zeros(end - start, dtype=torch.bool, device=device)
-            active_env_mask[active_env] = True
 
-            logits, new_values = policy(observations[start:end])
+            logits, new_values = policy(observations[index])
             new_log_probs = torch.zeros(end - start, device=device)
             entropy = torch.zeros(end - start, device=device)
             offset = 0
@@ -284,19 +306,27 @@ def ppo_update(policy, optimizer, batch: Batch, env: VecEnv, config: Config) -> 
                 entropy.index_add_(0, active_env, distribution.entropy())
                 offset += dim
 
-            ratio = torch.exp(new_log_probs - batch.log_probs[start:end].reshape(-1))
-            advantage = advantages[start:end]
+            ratio = torch.exp(new_log_probs - log_probs[index])
+            advantage = advantages[index]
             surrogate = torch.min(
                 ratio * advantage,
                 torch.clamp(ratio, 1.0 - config.clip, 1.0 + config.clip) * advantage,
             )
-            value_loss = F.mse_loss(new_values, returns[start:end])
-            if active_env_mask.any():
-                policy_loss = -surrogate[active_env_mask].mean()
-                entropy_mean = entropy.sum() / active.numel()
+            value_loss = F.mse_loss(new_values, returns[index])
+            if config.reference_dynamics:
+                policy_loss = -surrogate.mean()
+                entropy_mean = entropy.mean()
             else:
-                policy_loss = torch.zeros((), device=device)
-                entropy_mean = torch.zeros((), device=device)
+                active_env_mask = torch.zeros(
+                    end - start, dtype=torch.bool, device=device
+                )
+                active_env_mask[active_env] = True
+                if active_env_mask.any():
+                    policy_loss = -surrogate[active_env_mask].mean()
+                    entropy_mean = entropy.sum() / active.numel()
+                else:
+                    policy_loss = torch.zeros((), device=device)
+                    entropy_mean = torch.zeros((), device=device)
             loss = (
                 policy_loss
                 + config.value_coef * value_loss
@@ -329,6 +359,13 @@ def parse_args() -> Config:
     parser.add_argument("--width", type=int, default=Config.width)
     parser.add_argument("--seed", type=int, default=Config.seed)
     parser.add_argument("--device", default=Config.device)
+    parser.add_argument(
+        "--reference-dynamics",
+        action="store_true",
+        help="keep the original PPO dynamics: minibatch 512, shuffled epochs, "
+        "reset-all, uniform seeding and batch-mean losses; overrides "
+        "--minibatch and --epochs",
+    )
     return Config(**vars(parser.parse_args()))
 
 
@@ -366,10 +403,16 @@ def main() -> None:
 
     elapsed = rollout_seconds + update_seconds
     steps = config.updates * config.rollout * config.num_envs
+    effective_minibatch = (
+        512
+        if config.reference_dynamics
+        else (config.minibatch or config.rollout * config.num_envs)
+    )
     print(
-        f"device={device} envs={config.num_envs} rollout={config.rollout} "
-        f"minibatch={config.minibatch or config.rollout * config.num_envs} "
-        f"steps={steps} elapsed={elapsed:.3f}s "
+        f"device={device} preset={'reference' if config.reference_dynamics else 'fast'} "
+        f"envs={config.num_envs} rollout={config.rollout} "
+        f"epochs={2 if config.reference_dynamics else config.epochs} "
+        f"minibatch={effective_minibatch} steps={steps} elapsed={elapsed:.3f}s "
         f"steps_per_sec={steps / elapsed:,.0f} "
         f"rollout_s={rollout_seconds:.3f} update_s={update_seconds:.3f} "
         f"active_cells_per_env={batch.mean_active_cells:.2f}"
