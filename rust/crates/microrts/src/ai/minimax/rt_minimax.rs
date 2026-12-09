@@ -1271,6 +1271,24 @@ impl IDRTMinimaxRandomizedFixed {
         self.base.stack = None;
         Ok(action.unwrap_or_default())
     }
+
+    /// One randomized iterative-deepening frame on the state saved by
+    /// `start_new_computation`. Mirrors `IDRTMinimax`'s take/restore so a
+    /// later `get_best_action_so_far` call still has its fallback state.
+    fn compute_randomized_inner(&mut self) -> Result<()> {
+        let gs_to_start_from = self
+            .base
+            .gs_to_start_from
+            .take()
+            .expect("start_new_computation must be called first");
+        let result = self.base.compute_during_one_game_frame_with_mode(
+            &gs_to_start_from,
+            true,
+            self.repeats,
+        );
+        self.base.gs_to_start_from = Some(gs_to_start_from);
+        result
+    }
 }
 
 impl Default for IDRTMinimaxRandomizedFixed {
@@ -1290,8 +1308,7 @@ impl AI for IDRTMinimaxRandomizedFixed {
         }
         self.base
             .start_new_computation_inner(player, shallow_clone(gs));
-        self.base
-            .compute_during_one_game_frame_with_mode(true, self.repeats)?;
+        self.compute_randomized_inner()?;
         Ok(self.base.get_best_action_so_far_inner())
     }
 
@@ -1353,18 +1370,7 @@ impl InterruptibleAI for IDRTMinimaxRandomizedFixed {
     }
 
     fn compute_during_one_game_frame(&mut self) -> Result<()> {
-        let gs_to_start_from = self
-            .base
-            .gs_to_start_from
-            .take()
-            .expect("start_new_computation must be called first");
-        let result = self.base.compute_during_one_game_frame_with_mode(
-            &gs_to_start_from,
-            true,
-            self.repeats,
-        );
-        self.base.gs_to_start_from = Some(gs_to_start_from);
-        result
+        self.compute_randomized_inner()
     }
 
     fn get_best_action_so_far(&mut self) -> Result<PlayerAction> {
