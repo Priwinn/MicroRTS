@@ -7,8 +7,8 @@
 use std::path::Path;
 
 use microrts::action::{
-    PlayerAction, ResourceUsage, UnitAction, DIRECTION_DOWN, DIRECTION_LEFT, DIRECTION_UP,
-    TYPE_MOVE, TYPE_NONE, TYPE_PRODUCE,
+    PlayerAction, ResourceUsage, UnitAction, DIRECTION_DOWN, DIRECTION_LEFT, DIRECTION_RIGHT,
+    DIRECTION_UP, TYPE_MOVE, TYPE_NONE, TYPE_PRODUCE,
 };
 use microrts::ai::abstraction::{
     AbstractionLayerAI, CRangedTacticAction, CRush_V1, CRush_V1Fixed, UnitMemory,
@@ -336,7 +336,10 @@ fn c_ranged_tactic_fixed_excludes_neutral_bases() {
     let faithful = run(false);
     let fixed = run(true);
     assert_eq!(faithful.action_type, TYPE_MOVE);
-    assert_eq!(faithful.parameter, DIRECTION_LEFT, "moves to the ally");
+    assert_eq!(
+        faithful.parameter, DIRECTION_RIGHT,
+        "moves right towards the ally at (6,1)"
+    );
     assert_eq!(fixed.action_type, TYPE_MOVE);
     assert_eq!(
         fixed.parameter, DIRECTION_DOWN,

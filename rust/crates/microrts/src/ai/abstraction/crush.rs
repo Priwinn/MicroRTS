@@ -1123,23 +1123,27 @@ impl CRush_V2 {
             let mut enemy_base_distance = 0;
             for u2 in &gs.pgs().units {
                 let d = (u2.x - unit.x).abs() + (u2.y - unit.y).abs();
-                if u2.type_id == self.barracks_type && u2.player == player {
-                    if closest_racks.is_none() || d < racks_distance {
-                        closest_racks = Some(u2.clone());
-                        racks_distance = d;
-                    }
+                if u2.type_id == self.barracks_type
+                    && u2.player == player
+                    && (closest_racks.is_none() || d < racks_distance)
+                {
+                    closest_racks = Some(u2.clone());
+                    racks_distance = d;
                 }
-                if u2.type_id == self.base_type && u2.player == player {
-                    if closest_base.is_none() || d < base_distance {
-                        closest_base = Some(u2.clone());
-                        base_distance = d;
-                    }
+                if u2.type_id == self.base_type
+                    && u2.player == player
+                    && (closest_base.is_none() || d < base_distance)
+                {
+                    closest_base = Some(u2.clone());
+                    base_distance = d;
                 }
-                if u2.type_id == self.base_type && u2.player >= 0 && u2.player != player {
-                    if closest_enemy_base.is_none() || d < enemy_base_distance {
-                        closest_enemy_base = Some(u2.clone());
-                        enemy_base_distance = d;
-                    }
+                if u2.type_id == self.base_type
+                    && u2.player >= 0
+                    && u2.player != player
+                    && (closest_enemy_base.is_none() || d < enemy_base_distance)
+                {
+                    closest_enemy_base = Some(u2.clone());
+                    enemy_base_distance = d;
                 }
             }
         } else {
@@ -1205,23 +1209,27 @@ impl CRush_V2 {
             let mut enemy_base_distance = 0;
             for u2 in &gs.pgs().units {
                 let d = (u2.x - unit.x).abs() + (u2.y - unit.y).abs();
-                if u2.type_id == self.base_type && u2.player == player {
-                    if closest_base.is_none() || d < base_distance {
-                        closest_base = Some(u2.clone());
-                        base_distance = d;
-                    }
+                if u2.type_id == self.base_type
+                    && u2.player == player
+                    && (closest_base.is_none() || d < base_distance)
+                {
+                    closest_base = Some(u2.clone());
+                    base_distance = d;
                 }
-                if u2.type_id == self.barracks_type && u2.player == player {
-                    if closest_racks.is_none() || d < racks_distance {
-                        closest_racks = Some(u2.clone());
-                        racks_distance = d;
-                    }
+                if u2.type_id == self.barracks_type
+                    && u2.player == player
+                    && (closest_racks.is_none() || d < racks_distance)
+                {
+                    closest_racks = Some(u2.clone());
+                    racks_distance = d;
                 }
-                if u2.type_id == self.base_type && u2.player >= 0 && u2.player != player {
-                    if closest_enemy_base.is_none() || d < enemy_base_distance {
-                        closest_enemy_base = Some(u2.clone());
-                        enemy_base_distance = d;
-                    }
+                if u2.type_id == self.base_type
+                    && u2.player >= 0
+                    && u2.player != player
+                    && (closest_enemy_base.is_none() || d < enemy_base_distance)
+                {
+                    closest_enemy_base = Some(u2.clone());
+                    enemy_base_distance = d;
                 }
             }
         } else {
@@ -1377,20 +1385,19 @@ impl CRush_V2 {
                 let mut enemy_base_distance = 0;
                 for u2 in &gs.pgs().units {
                     let d = (u2.x - unit.x).abs() + (u2.y - unit.y).abs();
-                    if gs.utt().unit_types[u2.type_id].is_resource {
-                        if closest_resource.is_none() || d < resource_distance {
-                            closest_resource = Some(u2.clone());
-                            resource_distance = d;
-                        }
+                    if gs.utt().unit_types[u2.type_id].is_resource
+                        && (closest_resource.is_none() || d < resource_distance)
+                    {
+                        closest_resource = Some(u2.clone());
+                        resource_distance = d;
                     }
                     if u2.type_id == self.base_type
                         && u2.player >= 0
                         && u2.player != player
+                        && (closest_enemy_base.is_none() || d < enemy_base_distance)
                     {
-                        if closest_enemy_base.is_none() || d < enemy_base_distance {
-                            closest_enemy_base = Some(u2.clone());
-                            enemy_base_distance = d;
-                        }
+                        closest_enemy_base = Some(u2.clone());
+                        enemy_base_distance = d;
                     }
                 }
             } else {
@@ -1651,6 +1658,7 @@ macro_rules! crush_fixed_wrapper {
         /// Corrected `cRush` variant: separate nearest-distance bookkeeping,
         /// neutral units excluded from enemy scans, and the corrected
         /// building-position search.
+        #[allow(non_camel_case_types)]
         pub struct $name {
             inner: $inner,
         }
