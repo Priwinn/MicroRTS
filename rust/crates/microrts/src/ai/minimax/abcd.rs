@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use crate::action::{PlayerAction, PlayerActionGenerator};
 use crate::ai::evaluation::{EvaluationFunction, VICTORY};
 use crate::ai::minimax::java_evaluation::SimpleSqrtEvaluationFunction3;
-use crate::ai::minimax::rt_minimax::shallow_clone;
+use crate::ai::minimax::rt_minimax::{clone_issue_keeping_action, shallow_clone};
 use crate::ai::minimax::worker_rush_playout::WorkerRushPlayout;
 use crate::ai::minimax::MiniMaxResult;
 use crate::ai::{
@@ -29,6 +29,10 @@ pub struct ABCDNode {
     pub alpha: f32,
     pub beta: f32,
     pub best: Option<(Option<PlayerAction>, f32)>,
+    /// The unmutated action that produced the child currently on top of the
+    /// stack (max/min nodes only). Kept on the node instead of cloning every
+    /// candidate into the generator's `last_action`.
+    pub pending_action: Option<PlayerAction>,
     pub next_player_in_simultaneous_node: i32,
 }
 
@@ -49,6 +53,7 @@ impl ABCDNode {
             alpha,
             beta,
             best: None,
+            pending_action: None,
             next_player_in_simultaneous_node,
         }
     }
@@ -79,6 +84,9 @@ pub struct ABCD {
     /// keeps the unit/player/assignment allocations instead of rebuilding them
     /// for every playout.
     playout_state: Option<GameState>,
+    /// Concrete template for the built-in playout, used by the allocation-free
+    /// playout loop (`get_action_into`). `None` for custom playout AIs.
+    builtin_playout: Option<WorkerRushPlayout>,
     // Statistics, reset per search in the same order as Java.
     pub n_leaves: i32,
     pub n_nodes: i32,
@@ -101,26 +109,30 @@ impl ABCD {
 
     /// Constructor matching the Java `UnitTypeTable` signature.
     pub fn with_utt(utt: &UnitTypeTable) -> Self {
+        let playout = WorkerRushPlayout::new(utt.clone());
         let mut ai = Self::with_playout(
             4,
-            Box::new(WorkerRushPlayout::new(utt.clone())),
+            Box::new(playout.clone_playout()),
             100,
             Arc::new(SimpleSqrtEvaluationFunction3::new()),
         );
         ai.playout_fills_actions = true;
+        ai.builtin_playout = Some(playout);
         ai
     }
 
     /// Java defaults with an explicit depth/playout horizon, used by the
     /// equivalence harness to keep per-cycle cost bounded.
     pub fn with_limits(utt: &UnitTypeTable, max_depth: i32, max_playout_time: i32) -> Self {
+        let playout = WorkerRushPlayout::new(utt.clone());
         let mut ai = Self::with_playout(
             max_depth,
-            Box::new(WorkerRushPlayout::new(utt.clone())),
+            Box::new(playout.clone_playout()),
             max_playout_time,
             Arc::new(SimpleSqrtEvaluationFunction3::new()),
         );
         ai.playout_fills_actions = true;
+        ai.builtin_playout = Some(playout);
         ai
     }
 
@@ -138,6 +150,7 @@ impl ABCD {
             default_none_duration: 8,
             playout_fills_actions: false,
             playout_state: None,
+            builtin_playout: None,
             n_leaves: 0,
             n_nodes: 0,
             max_depth_so_far: 0,
@@ -160,23 +173,45 @@ impl ABCD {
             }
             None => gs.clone(),
         };
-        let mut playout_ai1 = self.playout_ai.clone();
-        let mut playout_ai2 = self.playout_ai.clone();
         let time_out = gs2.get_time() + self.max_playout_time;
-        let mut gameover = false;
-        while !gameover && gs2.get_time() < time_out {
-            if !gs2.is_complete() {
-                let mut pa1 = playout_ai1.get_action(0, &gs2)?;
-                gs2.issue(&mut pa1);
-                let mut pa2 = playout_ai2.get_action(1, &gs2)?;
-                gs2.issue(&mut pa2);
-                if !self.playout_fills_actions {
-                    // Literal Java loop shape for custom playout AIs: re-test
-                    // `is_complete` on the next iteration before cycling.
-                    continue;
+        let builtin_pair = if self.playout_fills_actions {
+            self.builtin_playout
+                .as_ref()
+                .map(|template| (template.clone_playout(), template.clone_playout()))
+        } else {
+            None
+        };
+        if let Some((mut playout_ai1, mut playout_ai2)) = builtin_pair {
+            // Built-in WorkerRush fills an action for every free unit, so after
+            // issuing both players every unit is assigned and `cycle` is the
+            // next step. The shared action buffer keeps this loop
+            // allocation-free.
+            let mut action = PlayerAction::new();
+            let mut gameover = false;
+            while !gameover && gs2.get_time() < time_out {
+                if !gs2.is_complete() {
+                    playout_ai1.get_action_into(0, &gs2, &mut action)?;
+                    gs2.issue(&mut action);
+                    playout_ai2.get_action_into(1, &gs2, &mut action)?;
+                    gs2.issue(&mut action);
+                }
+                gameover = gs2.cycle()?;
+            }
+        } else {
+            // Literal Java loop shape for custom playout AIs.
+            let mut playout_ai1 = self.playout_ai.clone();
+            let mut playout_ai2 = self.playout_ai.clone();
+            let mut gameover = false;
+            while !gameover && gs2.get_time() < time_out {
+                if gs2.is_complete() {
+                    gameover = gs2.cycle()?;
+                } else {
+                    let mut pa1 = playout_ai1.get_action(0, &gs2)?;
+                    gs2.issue(&mut pa1);
+                    let mut pa2 = playout_ai2.get_action(1, &gs2)?;
+                    gs2.issue(&mut pa2);
                 }
             }
-            gameover = gs2.cycle()?;
         }
         let evaluation = self.evaluation.evaluate(maxplayer, minplayer, &gs2);
         self.playout_state = Some(gs2);
@@ -253,7 +288,7 @@ impl ABCD {
             let mut best: Option<MiniMaxResult> = None;
             let mut alpha = alpha;
             loop {
-                let next = actions.get_next_action(None);
+                let next = actions.get_next_action_owned(None);
                 let Some(mut next) = next else {
                     break;
                 };
@@ -290,7 +325,7 @@ impl ABCD {
             let mut best: Option<MiniMaxResult> = None;
             let mut beta = beta;
             loop {
-                let next = actions.get_next_action(None);
+                let next = actions.get_next_action_owned(None);
                 let Some(mut next) = next else {
                     break;
                 };
@@ -379,6 +414,10 @@ impl AI for ABCD {
             Arc::clone(&self.evaluation),
         );
         ai.playout_fills_actions = self.playout_fills_actions;
+        ai.builtin_playout = self
+            .builtin_playout
+            .as_ref()
+            .map(|playout| playout.clone_playout());
         Box::new(ai)
     }
 
@@ -441,6 +480,8 @@ pub struct IDABCD {
     playout_fills_actions: bool,
     /// See `ABCD::playout_state`.
     playout_state: Option<GameState>,
+    /// See `ABCD::builtin_playout`.
+    builtin_playout: Option<WorkerRushPlayout>,
     pub max_consecutive_frames_searching_so_far: i32,
     pub gs_to_start_from: Option<GameState>,
     pub consecutive_frames_searching: i32,
@@ -472,15 +513,17 @@ impl IDABCD {
     }
 
     pub fn with_utt(utt: &UnitTypeTable) -> Self {
+        let playout = WorkerRushPlayout::new(utt.clone());
         let mut ai = Self::with_playout(
             100,
             -1,
-            Box::new(WorkerRushPlayout::new(utt.clone())),
+            Box::new(playout.clone_playout()),
             100,
             Arc::new(SimpleSqrtEvaluationFunction3::new()),
             true,
         );
         ai.playout_fills_actions = true;
+        ai.builtin_playout = Some(playout);
         ai
     }
 
@@ -519,6 +562,7 @@ impl IDABCD {
             perform_greedy_action_scan,
             playout_fills_actions: false,
             playout_state: None,
+            builtin_playout: None,
             max_consecutive_frames_searching_so_far: 0,
             gs_to_start_from: None,
             consecutive_frames_searching: 0,
@@ -687,7 +731,7 @@ impl IDABCD {
         let mut best_score = 0.0f32;
         let mut generator = PlayerActionGenerator::new(gs, player, 10)?;
         loop {
-            let next = generator.get_next_action(cutoff);
+            let next = generator.get_next_action_owned(cutoff);
             let no_more = next.is_none();
             // `clone_issue` mutates the action on move conflicts; the previous
             // code cloned the candidate first and stored that same mutated
@@ -786,24 +830,41 @@ impl IDABCD {
                         if !gameover {
                             self.tree_is_complete = false;
                         }
-                        let mut playout_ai1 = self.playout_ai.clone();
-                        let mut playout_ai2 = self.playout_ai.clone();
-                        let fills_actions = self.playout_fills_actions;
+                        let builtin_pair = if self.playout_fills_actions {
+                            self.builtin_playout.as_ref().map(|template| {
+                                (template.clone_playout(), template.clone_playout())
+                            })
+                        } else {
+                            None
+                        };
                         let time_out = gs2.get_time() + self.max_playout_time;
-                        let mut playout_gameover = false;
-                        while !playout_gameover && gs2.get_time() < time_out {
-                            if !gs2.is_complete() {
-                                let mut pa1 = playout_ai1.get_action(0, &gs2)?;
-                                gs2.issue(&mut pa1);
-                                let mut pa2 = playout_ai2.get_action(1, &gs2)?;
-                                gs2.issue(&mut pa2);
-                                if !fills_actions {
-                                    // Literal Java loop shape for custom
-                                    // playout AIs (see `ABCD::playout`).
-                                    continue;
+                        if let Some((mut playout_ai1, mut playout_ai2)) = builtin_pair {
+                            let mut action = PlayerAction::new();
+                            let mut playout_gameover = false;
+                            while !playout_gameover && gs2.get_time() < time_out {
+                                if !gs2.is_complete() {
+                                    playout_ai1.get_action_into(0, &gs2, &mut action)?;
+                                    gs2.issue(&mut action);
+                                    playout_ai2.get_action_into(1, &gs2, &mut action)?;
+                                    gs2.issue(&mut action);
+                                }
+                                playout_gameover = gs2.cycle()?;
+                            }
+                        } else {
+                            // Literal Java loop shape for custom playout AIs.
+                            let mut playout_ai1 = self.playout_ai.clone();
+                            let mut playout_ai2 = self.playout_ai.clone();
+                            let mut playout_gameover = false;
+                            while !playout_gameover && gs2.get_time() < time_out {
+                                if gs2.is_complete() {
+                                    playout_gameover = gs2.cycle()?;
+                                } else {
+                                    let mut pa1 = playout_ai1.get_action(0, &gs2)?;
+                                    gs2.issue(&mut pa1);
+                                    let mut pa2 = playout_ai2.get_action(1, &gs2)?;
+                                    gs2.issue(&mut pa2);
                                 }
                             }
-                            playout_gameover = gs2.cycle()?;
                         }
                         let value = self.evaluation.evaluate(maxplayer, minplayer, &gs2);
                         self.playout_state = Some(gs2);
@@ -843,14 +904,15 @@ impl IDABCD {
                         self.avg_potential_branching_so_far += l as i64;
                         self.count_potential_branching_so_far += 1;
                         node.best = None;
-                        let next = generator.get_next_action(cut_off_time);
+                        let next = generator.get_next_action_owned(cut_off_time);
                         node.actions = Some(generator);
-                        if let Some(mut next) = next {
-                            let gs2 = node.gs.clone_issue(&mut next);
+                        if let Some(next) = next {
+                            let (gs2, pending) = clone_issue_keeping_action(&node.gs, next);
                             let child_depth = node.depth + 1;
                             let child_alpha = node.alpha;
                             let child_beta = node.beta;
                             let child_npsn = node.next_player_in_simultaneous_node;
+                            node.pending_action = Some(pending);
                             stack.push_front(ABCDNode::new(
                                 -1,
                                 child_depth,
@@ -875,11 +937,9 @@ impl IDABCD {
                                 .is_none_or(|(_, best)| last_value < *best)
                         };
                         if improved {
-                            let mut action = node
-                                .actions
-                                .as_ref()
-                                .and_then(|a| a.get_last_action())
-                                .cloned();
+                            // Java labels the best child with the pre-`issue`
+                            // action from `getLastAction`; the node now owns it.
+                            let mut action = node.pending_action.take();
                             if action.is_none() {
                                 action = self
                                     .last_result
@@ -887,20 +947,24 @@ impl IDABCD {
                                     .and_then(|(action, _)| action.clone());
                             }
                             node.best = Some((action, last_value));
+                        } else {
+                            node.pending_action = None;
                         }
                         let pruned = node.beta <= node.alpha;
-                        let mut next = node
+                        let next = node
                             .actions
                             .as_mut()
                             .expect("action node generator")
-                            .get_next_action(cut_off_time);
+                            .get_next_action_owned(cut_off_time);
                         let child = if pruned {
                             None
                         } else {
-                            next.as_mut().map(|next_action| {
-                                let gs2 = node.gs.clone_issue(next_action);
+                            next.map(|next_action| {
+                                let (gs2, pending) =
+                                    clone_issue_keeping_action(&node.gs, next_action);
                                 (
                                     gs2,
+                                    pending,
                                     node.depth + 1,
                                     node.alpha,
                                     node.beta,
@@ -922,8 +986,9 @@ impl IDABCD {
                             self.count_branching_so_far += 1;
                             stack.pop_front();
                         } else {
-                            let (gs2, child_depth, child_alpha, child_beta, child_npsn) =
+                            let (gs2, pending, child_depth, child_alpha, child_beta, child_npsn) =
                                 child.unwrap();
+                            node.pending_action = Some(pending);
                             stack.push_front(ABCDNode::new(
                                 -1,
                                 child_depth,
@@ -1032,6 +1097,10 @@ impl AI for IDABCD {
             self.perform_greedy_action_scan,
         );
         ai.playout_fills_actions = self.playout_fills_actions;
+        ai.builtin_playout = self
+            .builtin_playout
+            .as_ref()
+            .map(|playout| playout.clone_playout());
         Box::new(ai)
     }
 
@@ -1117,6 +1186,10 @@ impl AIWithComputationBudget for IDABCD {
             self.perform_greedy_action_scan,
         );
         ai.playout_fills_actions = self.playout_fills_actions;
+        ai.builtin_playout = self
+            .builtin_playout
+            .as_ref()
+            .map(|playout| playout.clone_playout());
         Box::new(ai)
     }
 }
@@ -1142,6 +1215,10 @@ impl InterruptibleAI for IDABCD {
             self.perform_greedy_action_scan,
         );
         ai.playout_fills_actions = self.playout_fills_actions;
+        ai.builtin_playout = self
+            .builtin_playout
+            .as_ref()
+            .map(|playout| playout.clone_playout());
         Box::new(ai)
     }
 }

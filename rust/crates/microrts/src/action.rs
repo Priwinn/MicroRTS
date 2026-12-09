@@ -1256,7 +1256,30 @@ impl PlayerActionGenerator {
         }
     }
 
+    /// Generate the next joint action, retaining a copy for `get_last_action`
+    /// (Java's `getLastAction` contract). All existing callers keep this
+    /// behavior.
     pub fn get_next_action(&mut self, cutoff_time: Option<Instant>) -> Option<PlayerAction> {
+        self.next_action(cutoff_time, true)
+    }
+
+    /// Same candidate sequence, RNG use, conflict handling and `generated`
+    /// statistics as [`Self::get_next_action`], but does not retain a clone in
+    /// `last_action`; `get_last_action` returns `None` after this call.
+    ///
+    /// Minimax is the only consumer of `get_last_action`, and its stack nodes
+    /// keep the returned action themselves. Using this variant removes one
+    /// joint-action clone (`actions` + `positions_used` allocations) per
+    /// generated candidate.
+    pub fn get_next_action_owned(&mut self, cutoff_time: Option<Instant>) -> Option<PlayerAction> {
+        self.next_action(cutoff_time, false)
+    }
+
+    fn next_action(
+        &mut self,
+        cutoff_time: Option<Instant>,
+        remember_last: bool,
+    ) -> Option<PlayerAction> {
         let mut count = 0;
         while self.more_actions {
             let mut consistent = true;
@@ -1285,7 +1308,11 @@ impl PlayerActionGenerator {
             }
             self.increment_current_choice(i);
             if consistent {
-                self.last_action = Some(pa.clone());
+                self.last_action = if remember_last {
+                    Some(pa.clone())
+                } else {
+                    None
+                };
                 self.generated += 1;
                 return Some(pa);
             }

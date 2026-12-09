@@ -5,7 +5,7 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use crate::action::{PlayerAction, PlayerActionGenerator};
+use crate::action::{PlayerAction, PlayerActionGenerator, TYPE_MOVE, TYPE_PRODUCE};
 use crate::ai::evaluation::{EvaluationFunction, VICTORY};
 use crate::ai::minimax::java_evaluation::SimpleSqrtEvaluationFunction3;
 use crate::ai::minimax::MiniMaxResult;
@@ -28,6 +28,10 @@ pub struct RTMiniMaxNode {
     pub beta: f32,
     /// Java's `Pair<PlayerAction, Float> best`.
     pub best: Option<(Option<PlayerAction>, f32)>,
+    /// The unmutated action that produced the child currently on top of the
+    /// stack (max/min nodes only). Java kept this in the generator's
+    /// `lastAction`; keeping it on the node avoids cloning every candidate.
+    pub pending_action: Option<PlayerAction>,
     /// Only used by the randomized root (type 3).
     pub iterations_run: i32,
     pub scores: Option<Vec<f32>>,
@@ -42,6 +46,7 @@ impl RTMiniMaxNode {
             alpha,
             beta,
             best: None,
+            pending_action: None,
             iterations_run: 0,
             scores: None,
         }
@@ -80,6 +85,64 @@ pub(crate) fn shallow_clone(gs: &GameState) -> GameState {
     out.unit_cancellation_counter = gs.unit_cancellation_counter;
     out.observer = gs.observer;
     out
+}
+
+/// Whether `GameState::issue` can rewrite one of `action`'s unit actions.
+///
+/// This is the conflict test `issue` performs for move/produce actions. It is
+/// deliberately conservative: any reservation conflict returns `true`, even
+/// when the conflict policy would only cancel the existing assignment. That is
+/// enough for minimax, which only uses the answer to decide whether an
+/// unmutated copy of the action must be kept for Java's `getLastAction`
+/// semantics. It consumes no RNG and mutates no state.
+pub(crate) fn issue_would_rewrite_action(gs: &GameState, action: &PlayerAction) -> bool {
+    let pgs = gs.pgs();
+    for (stored_unit, unit_action) in &action.actions {
+        if unit_action.action_type != TYPE_MOVE && unit_action.action_type != TYPE_PRODUCE {
+            continue;
+        }
+        let unit = pgs
+            .get_unit_by_slot(stored_unit.slot)
+            .unwrap_or(stored_unit);
+        let new_reservation = unit_action.reservation(unit, pgs, gs.utt());
+        let skip_empty_old = unit_action.action_type == TYPE_MOVE;
+        for assignment in &gs.unit_actions {
+            if skip_empty_old
+                && assignment.action.action_type != TYPE_MOVE
+                && assignment.action.action_type != TYPE_PRODUCE
+            {
+                continue;
+            }
+            let Some(old_unit) = pgs.get_unit_by_slot(assignment.slot) else {
+                continue;
+            };
+            let old_reservation = assignment.action.reservation(old_unit, pgs, gs.utt());
+            if !old_reservation.consistent_with(&new_reservation, pgs) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// `GameState::clone_issue` plus the pre-`issue` action that Java's
+/// `getLastAction` would report.
+///
+/// When `issue` cannot rewrite the action, the owned action is issued directly
+/// and returned unchanged. Only a real (or conservatively possible) move
+/// conflict pays for a clone, so the per-candidate `PlayerAction` clone that
+/// `get_last_action` used to require is gone from the common path.
+pub(crate) fn clone_issue_keeping_action(
+    gs: &GameState,
+    mut action: PlayerAction,
+) -> (GameState, PlayerAction) {
+    let child = if issue_would_rewrite_action(gs, &action) {
+        let mut issued = action.clone();
+        gs.clone_issue(&mut issued)
+    } else {
+        gs.clone_issue(&mut action)
+    };
+    (child, action)
 }
 
 /// `RTMinimax`: recursive real-time alpha-beta with a game-time horizon.
@@ -130,7 +193,7 @@ impl RTMinimax {
         let mut generator = PlayerActionGenerator::new(gs, player, 10)
             .expect("greedyActionScan requires a player with executable actions");
         loop {
-            let next = generator.get_next_action(Some(cutoff));
+            let next = generator.get_next_action_owned(Some(cutoff));
             let no_more = next.is_none();
             // The previous code cloned the candidate and stored that same
             // clone after `clone_issue` mutated it; issuing the owned action
@@ -533,7 +596,7 @@ impl IDRTMinimax {
         let mut generator = PlayerActionGenerator::new(gs, player, 10)
             .expect("greedyActionScan requires a player with executable actions");
         loop {
-            let next = generator.get_next_action(Some(cutoff));
+            let next = generator.get_next_action_owned(Some(cutoff));
             let no_more = next.is_none();
             // The previous code cloned the candidate and stored that same
             // clone after `clone_issue` mutated it; issuing the owned action
@@ -752,13 +815,13 @@ impl IDRTMinimax {
                             self.max_potential_branching_so_far = l;
                         }
                         node.best = None;
-                        let next = generator.get_next_action(cutoff);
+                        let next = generator.get_next_action_owned(cutoff);
                         node.actions = Some(generator);
                         if let Some(next) = next {
-                            let mut next = next;
-                            let gs2 = node.gs.clone_issue(&mut next);
+                            let (gs2, pending) = clone_issue_keeping_action(&node.gs, next);
                             let child_alpha = node.alpha;
                             let child_beta = node.beta;
+                            node.pending_action = Some(pending);
                             stack.push_front(RTMiniMaxNode::new(-1, gs2, child_alpha, child_beta));
                         }
                     } else {
@@ -776,11 +839,10 @@ impl IDRTMinimax {
                                 .is_none_or(|(_, best)| last_value < *best)
                         };
                         if improved {
-                            let mut action = node
-                                .actions
-                                .as_ref()
-                                .and_then(|a| a.get_last_action())
-                                .cloned();
+                            // Java labels the best child with the action returned
+                            // by `getLastAction` (the pre-`issue` action); our node
+                            // holds it, so no generator-side clone is needed.
+                            let mut action = node.pending_action.take();
                             if action.is_none() {
                                 action = self
                                     .last_result
@@ -788,19 +850,20 @@ impl IDRTMinimax {
                                     .and_then(|(action, _)| action.clone());
                             }
                             node.best = Some((action, last_value));
+                        } else {
+                            node.pending_action = None;
                         }
                         let pruned = node.beta <= node.alpha;
-                        let mut next = node
+                        let next = node
                             .actions
                             .as_mut()
                             .expect("action node generator")
-                            .get_next_action(cutoff);
+                            .get_next_action_owned(cutoff);
                         let child = if pruned {
                             None
                         } else {
-                            next.as_mut().map(|next_action| {
-                                let gs2 = node.gs.clone_issue(next_action);
-                                (gs2, node.alpha, node.beta)
+                            next.map(|next_action| {
+                                clone_issue_keeping_action(&node.gs, next_action)
                             })
                         };
                         if pruned || child.is_none() {
@@ -815,7 +878,10 @@ impl IDRTMinimax {
                             }
                             stack.pop_front();
                         } else {
-                            let (gs2, child_alpha, child_beta) = child.unwrap();
+                            let (gs2, pending) = child.unwrap();
+                            let child_alpha = node.alpha;
+                            let child_beta = node.beta;
+                            node.pending_action = Some(pending);
                             stack.push_front(RTMiniMaxNode::new(-1, gs2, child_alpha, child_beta));
                         }
                     }
