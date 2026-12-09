@@ -1,0 +1,6 @@
+"Mode","AI","Map","Cycles","JavaAiMs","RustAiMs","Speedup","JavaMsPerAction","RustMsPerAction","JavaRunsPerCycle","RustRunsPerCycle","RunsRatio"
+"time50","GNS.Droplet","basesWorkers8x8.xml","10","106","100.1","1.06","5.3","5",,,
+"time50","ai.competition.GRojoA3N.GuidedRojoA3N","basesWorkers8x8.xml","10","2014.8","2000.6","1.01","100.74","100.03",,,
+"time50","ai.competition.IzanagiBot.Izanagi","basesWorkers8x8.xml","10","210.8","200.1","1.05","10.54","10.01",,,
+"time50","ai.JZ.MixedBot","basesWorkers8x8.xml","10","196.7","181.5","1.08","9.84","9.07",,,
+"time50","ai.competition.tiamat.Tiamat","basesWorkers8x8.xml","10","191.9","192.6","1","9.6","9.63",,,

@@ -19,7 +19,7 @@ $OutDir = Join-Path $Root "docs"
 function Invoke-Bench([hashtable]$Parameters) {
     if ($SkipBuild) { $Parameters.SkipBuild = $true }
     & $Bench @Parameters
-    if ($LASTEXITCODE -ne 0) {
+    if (-not $?) {
         throw "ai_benchmark.ps1 failed"
     }
 }

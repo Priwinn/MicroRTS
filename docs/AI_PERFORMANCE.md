@@ -35,10 +35,73 @@ Timing at this granularity is sensitive to JIT state, turbo/thermal behavior and
 Windows scheduling. Treat differences below roughly 5% as noise, and treat the
 sub-millisecond abstraction totals as order-of-magnitude measurements.
 
+## Final optimized results
+
+These are the post-optimization Java-vs-Rust numbers and supersede the
+pre-optimization tables later in this report. Raw data:
+[`ai_benchmark_fixed_8x8_optimized.csv`](ai_benchmark_fixed_8x8_optimized.csv),
+[`ai_benchmark_fixed_melee_optimized.csv`](ai_benchmark_fixed_melee_optimized.csv),
+[`ai_benchmark_time50_optimized.csv`](ai_benchmark_time50_optimized.csv),
+[`ai_benchmark_time50_first_optimized.csv`](ai_benchmark_time50_first_optimized.csv),
+[`ai_benchmark_time50_bots_optimized.csv`](ai_benchmark_time50_bots_optimized.csv).
+
+### Fixed computation
+
+| Controller family | 8x8 | Melee |
+| --- | ---: | ---: |
+| Abstraction rushes/defenses/PO (20) | 24–42x | 27–34x |
+| `PGSAI` | 37.8x | 8.4x |
+| `RTMinimax` | 80–129x | not tractable |
+| `IDRTMinimax` | 18.6x | not tractable |
+| `ABCD` | 26.0x | not tractable |
+| `IDABCD` | 9.9x | 2.7x |
+| `AHTNAI` | **2.13x** | **2.35x** |
+| `PuppetNoPlan` | **3.74x** | **1.89x** |
+| `CoacAI` | 52.7x | 18.4x |
+| `mayari` | 29.4x | 37.7x |
+
+### 50 ms MCTS first-cycle runs/cycle
+
+| Controller | 8x8 | Melee |
+| --- | ---: | ---: |
+| `UCT` | 4.29x | 2.67x |
+| `NaiveMCTS` | 3.76x | 2.84x |
+| `TwoPhaseNaiveMCTS` | 4.95x | 3.12x |
+| `TwoPhaseNaiveMCTSPerNode` | 4.17x | 3.27x |
+| `InformedNaiveMCTS` | **18.97x** | **12.48x** |
+| `BS1_NaiveMCTS` | 4.39x | 3.02x |
+| `BS2_NaiveMCTS` | 4.11x | 3.17x |
+| `BS3_NaiveMCTS` | 4.06x | 5.56x |
+| `MLPSMCTS` | 3.10x | 3.20x |
+
+### Budget-bound controllers and randomized bots
+
+| Controller | 8x8 | Melee |
+| --- | ---: | ---: |
+| `AHTNAI` 50 ms | 2.02x | 2.02x |
+| `PuppetNoPlan` 50 ms | 1.05x | 1.03x |
+| `IDABCD` 50 ms | 0.97x | 1.03x |
+| `MonteCarlo` 50 ms | 1.11x | 1.10x |
+
+| Bot (50 ms, 8x8) | Ratio |
+| --- | ---: |
+| `Droplet` | 1.06x |
+| `GuidedRojoA3N` | 1.01x |
+| `Izanagi` | 1.05x |
+| `MixedBot` | 1.08x |
+| `Tiamat` | 1.00x |
+
+Sub-millisecond Rust totals are timer-resolution limited; use the ranges as
+order-of-magnitude figures. The melee table excludes `RTMinimax`,
+`IDRTMinimax` and `ABCD`, whose joint-action search does not terminate on the
+36-unit map at the fixed settings.
+
 ## Fixed-computation benchmark
 
 `-Mode fixed` gives each controller a deterministic computation budget so the
-Java and Rust versions explore the same amount of work:
+Java and Rust versions explore the same amount of work. The detailed tables in
+this section are the initial pre-optimization baseline; see
+[Final optimized results](#final-optimized-results) for the current numbers.
 
 | Controller family | Fixed setting |
 | --- | --- |
@@ -184,7 +247,9 @@ Melee observations:
 ## 50 ms per-cycle benchmark
 
 `-Mode time50` sets `AI_TIME_BUDGET_MS=50`, disables iteration budgets and runs
-20 cycles with one warmup. Time-budgeted controllers use the full budget when
+20 cycles with one warmup. The tables in this section are the initial
+pre-optimization baseline; see [Final optimized results](#final-optimized-results)
+for the current iteration throughput. Time-budgeted controllers use the full budget when
 they have an action to compute, so the useful comparison is not wall time (both
 sides are capped) but **how much search each side completes in the budget**.
 MCTS controllers report this as `runs per cycle` through
@@ -276,6 +341,41 @@ proven throughput loss. The other four bots are within 15% of Java, consistent
 with both sides being budget-bound. Raw data:
 [`ai_benchmark_time50_bots.csv`](ai_benchmark_time50_bots.csv).
 
+## Optimization pass (post-port)
+
+After the initial Java-vs-Rust measurements, each AI family was optimized
+against a fixed Rust-only baseline while preserving Java behavior. These are
+same-binary A/B medians, not the final Java-vs-Rust matrix:
+
+| Area | Before | After | Delta |
+| --- | ---: | ---: | ---: |
+| AHTN fixed 8x8 (100 playouts) | 569.9 ms | 271.6 ms | **−52%** |
+| AHTN planner-only 8x8 | 551.3 ms | 229.7 ms | **−58%** |
+| AHTN fixed melee | 6761 ms | 4989 ms | **−26%** |
+| Puppet 1000 leaves 8x8 | 557.7 ms | 378.8 ms | **−32%** |
+| Puppet 1000 leaves melee | 7916 ms | 4943 ms | **−38%** |
+| PGSAI fixed 8x8 | 0.44 ms | 0.22 ms | **−50%** |
+| PGSAI fixed melee | 45.6 ms | 28.6 ms | **−37%** |
+| mayari melee | 11.06 ms | 3.13 ms | **−72%** |
+| Coac melee | 3.39 ms | 3.21 ms | −5% |
+| Droplet 50 ms | 200.1 ms | 100.1 ms | **−50%** |
+| Minimax ABCD 8x8 | 1.84 ms | 1.46 ms | **−21%** |
+| Minimax IDABCD 8x8 | 16.67 ms | 13.42 ms | **−20%** |
+
+The environment/core pass also cut engine `step` by **41%**, full matches by
+**35–36%**, and partial observation by **67%**. That translated into large AI
+gains on melee: Puppet −52%, AHTN −38%, IDABCD −58%, PGSAI −80%, mayari −33%.
+At 50 ms, first-cycle MCTS runs/cycle improved by **18–35% on 8x8** and
+**111–121% on melee**.
+
+Puppet batch 2 was rejected after measuring flat/slightly negative. Droplet’s
+2x gap was a benchmark-driver budget-propagation bug (Rust received 100 ms
+instead of the Java-aligned 50 ms), not a search regression. The remaining
+budget-saturated bots (`GRojoA3N`, `Izanagi`, `MixedBot`, `Tiamat`) stay at
+their hard-coded 100 ms budgets on both sides, so their wall time is unchanged.
+
+
+
 ## Caveats
 
 - Controllers run in mirror matches. This isolates controller cost but means
@@ -359,3 +459,8 @@ variables when it exits.
 - [`ai_benchmark_time50.csv`](ai_benchmark_time50.csv)
 - [`ai_benchmark_time50_first.csv`](ai_benchmark_time50_first.csv)
 - [`ai_benchmark_time50_bots.csv`](ai_benchmark_time50_bots.csv)
+- [`ai_benchmark_fixed_8x8_optimized.csv`](ai_benchmark_fixed_8x8_optimized.csv)
+- [`ai_benchmark_fixed_melee_optimized.csv`](ai_benchmark_fixed_melee_optimized.csv)
+- [`ai_benchmark_time50_optimized.csv`](ai_benchmark_time50_optimized.csv)
+- [`ai_benchmark_time50_first_optimized.csv`](ai_benchmark_time50_first_optimized.csv)
+- [`ai_benchmark_time50_bots_optimized.csv`](ai_benchmark_time50_bots_optimized.csv)

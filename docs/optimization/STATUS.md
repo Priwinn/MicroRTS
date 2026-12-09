@@ -39,20 +39,25 @@ Fixed 8x8: Puppet **−29%**, IDABCD **−41%**, PGSAI −9%, Coac −12%, mayar
 AHTN −1.5%. Fixed melee: Puppet **−52%**, AHTN **−38%**, IDABCD **−58%**,
 PGSAI **−80%**, Coac −8%, mayari **−33%**.
 
-## Evaluation resumed
+## Final evaluation
 
-The user lifted the pause on time-sensitive evaluation. The merged branch
-(through minimax batch 3) has passed the full release suite, clippy, and the
-full standard equivalence gate: **252/252 exact, 0 known gaps, 11m12s**.
-The remaining sequence is:
+The merged branch (through minimax batch 3) passed the full release suite,
+clippy, and the full standard equivalence gate: **252/252 exact, 0 known gaps,
+11m12s**.
 
-1. Run the final combined AI benchmark matrix (fixed 8x8/melee, 50 ms
-   first-cycle MCTS, randomized bots) and save the final CSVs.
-2. Update `docs/AI_PERFORMANCE.md` with the final Java-vs-Rust numbers.
-3. Commit the final optimization results.
+The final Java-vs-Rust matrix is complete. Key 8x8 speedups: AHTN **2.13x**,
+Puppet **3.74x**, RTMinimax **80–129x**, IDRT **18.6x**, ABCD **26.0x**,
+IDABCD **9.9x**, PGSAI **37.8x**, Coac **52.7x**, mayari **29.4x**, abstraction
+**24–42x**. Melee: AHTN **2.35x**, Puppet **1.89x**, IDABCD **2.7x**, PGSAI
+**8.4x**, Coac **18.4x**, mayari **37.7x**, abstraction **27–34x**.
 
-Minimax batch 3 is merged (`87d17a3`): ABCD −12% in the batch-3 A/B, IDRT −5%,
-RT/IDABCD flat; fast 8/8 and standard 24/24 equivalence pass.
+At 50 ms, first-cycle MCTS runs/cycle are **3.1–19.0x** on 8x8 and
+**2.7–12.5x** on melee. Budget-bound AHTN is **2.02x**; Puppet/IDABCD/
+MonteCarlo are ~1.0–1.1x. The randomized bots are 1.00–1.08x, with Droplet
+fixed from 0.53x to 1.06x.
+
+Final CSVs are the `docs/ai_benchmark_*_optimized.csv` files; the consolidated
+report is `docs/AI_PERFORMANCE.md`.
 
 ## Cross-agent findings
 
