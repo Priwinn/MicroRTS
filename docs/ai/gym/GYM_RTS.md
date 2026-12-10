@@ -338,6 +338,13 @@ and Adam `eps=1e-5`. It does not implement the paper's LR annealing, clipped
 value loss, GridNet architecture or the 6x6 map; those are not in the current
 source.
 
+The original Java wrapper has no environment seed: `reset([0] * N)` passes
+player ids, not seeds, and `ppo_gridnet.py` seeds only Python/NumPy/Torch. Java
+CoacAI also falls back to a time-seeded `Random` on A* failure. The Rust port
+fixes that fallback at seed 0, so the Rust reference preset is deterministic;
+its uniform seed (and fast mode's `seed + index`) are reproducibility choices,
+not a copy of the original unseeded behaviour.
+
 | Preset | Rust steps/s | Relative to baseline |
 | --- | ---: | ---: |
 | Reference dynamics (`--reference-dynamics`) | 7,700-7,950 | ~2.7x |

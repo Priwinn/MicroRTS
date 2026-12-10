@@ -70,7 +70,9 @@ claim.
 
 For controlled comparisons, add `--reference-dynamics`. It keeps the original
 minibatch-512, shuffled, uniform-seed and batch-mean settings while retaining
-the CPU sampler and buffers.
+the CPU sampler and buffers. Note that the original Java wrapper had no
+environment seed; the Rust seed settings are reproducibility controls, not a
+copy of the original unseeded behaviour.
 
 ## Backend implementations
 
