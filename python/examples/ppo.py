@@ -371,9 +371,11 @@ def ppo_update(policy, optimizer, batch: Batch, env: VecEnv, config: Config) -> 
             end = min(start + minibatch, total)
             if order is None:
                 index_gpu = slice(start, end)
-                selected = (active_rows >= start) & (active_rows < end)
-                local_rows = active_rows[selected] - start
-                local_cells = active_cells[selected]
+                lo = int(torch.searchsorted(active_rows, start))
+                hi = int(torch.searchsorted(active_rows, end))
+                selected = slice(lo, hi)
+                local_rows = active_rows[lo:hi] - start
+                local_cells = active_cells[lo:hi]
             else:
                 index_cpu = order[start:end]
                 index_gpu = index_cpu.to(device, non_blocking=True)
