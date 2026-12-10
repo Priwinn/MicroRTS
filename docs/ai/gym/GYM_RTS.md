@@ -220,8 +220,9 @@ sampler and preallocated rollout buffers, and supports two presets:
 Both presets use per-env auto-reset and `max_steps=2000`. `--seed` controls
 Python/NumPy/Torch/action sampling; `--env-seed` controls the Rust environment
 and opponents, and both default to unseeded. The reference preset does not
-implement the paper's LR annealing, clipped value loss, GridNet architecture or
-6x6 map.
+implement the paper's LR annealing, clipped value loss or GridNet architecture.
+The released paper code defaults to `maps/16x16/basesWorkers16x16A.xml`, which
+this repository provides; the paper text also mentions a 6x6 map.
 
 Earlier throughput and training numbers from the superseded reference/fast
 implementations have been removed. Rerun `python/examples/ppo.py` on this
