@@ -69,6 +69,50 @@ impl JavaRandom {
     }
 }
 
+/// Small Rust-native RNG for corrected (`*Fixed`) AI variants.
+///
+/// SplitMix64 is deliberately independent of `java.util.Random`; fixed variants
+/// are allowed to use native randomness rather than reproducing Java RNG quirks.
+#[derive(Debug, Clone)]
+pub struct RustRng {
+    state: u64,
+}
+
+impl RustRng {
+    pub fn new(seed: i64) -> Self {
+        Self {
+            state: (seed as u64) ^ 0x9E37_79B9_7F4A_7C15,
+        }
+    }
+
+    #[inline]
+    pub fn next_u64(&mut self) -> u64 {
+        self.state = self.state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.state;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    }
+
+    #[inline]
+    pub fn next_int(&mut self, bound: i32) -> i32 {
+        assert!(bound > 0, "bound must be positive");
+        (self.next_u64() % bound as u64) as i32
+    }
+}
+
+static SEED_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+/// Entropy seed for unseeded faithful/fixed AIs.
+pub fn entropy_seed() -> i64 {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_nanos() as u64)
+        .unwrap_or(0);
+    let counter = SEED_COUNTER.fetch_add(0x9E37_79B9_7F4A_7C15, Ordering::Relaxed);
+    (nanos ^ counter.rotate_left(17) ^ std::process::id() as u64) as i64
+}
+
 static NEXT_ID: AtomicU64 = AtomicU64::new(0);
 static NEXT_SLOT: AtomicU64 = AtomicU64::new(1);
 

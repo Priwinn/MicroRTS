@@ -1320,7 +1320,7 @@ impl AI for IDRTMinimaxRandomizedFixed {
     }
 
     fn name(&self) -> &'static str {
-        "IDRTMinimaxRandomizedFixed"
+        "IDRTMinimaxRandomized"
     }
 
     fn get_parameters(&self) -> Vec<ParameterSpecification> {

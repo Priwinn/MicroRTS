@@ -574,7 +574,7 @@ impl AI for IzanagiFixed {
     }
 
     fn name(&self) -> &'static str {
-        "IzanagiFixed"
+        "Izanagi"
     }
 
     fn get_parameters(&self) -> Vec<ParameterSpecification> {

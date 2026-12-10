@@ -336,7 +336,7 @@ impl EvaluationFunction for SimpleSqrtEvaluationFunction3Fixed {
     }
 
     fn name(&self) -> &'static str {
-        "SimpleSqrtEvaluationFunction3Fixed"
+        "SimpleSqrtEvaluationFunction3"
     }
 }
 

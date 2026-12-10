@@ -103,7 +103,7 @@ macro_rules! po_fixed_wrapper {
     };
 }
 
-po_fixed_wrapper!(POWorkerRushFixed, RushKind::Worker, "POWorkerRushFixed");
-po_fixed_wrapper!(POLightRushFixed, RushKind::Light, "POLightRushFixed");
-po_fixed_wrapper!(POHeavyRushFixed, RushKind::Heavy, "POHeavyRushFixed");
-po_fixed_wrapper!(PORangedRushFixed, RushKind::Ranged, "PORangedRushFixed");
+po_fixed_wrapper!(POWorkerRushFixed, RushKind::Worker, "POWorkerRush");
+po_fixed_wrapper!(POLightRushFixed, RushKind::Light, "POLightRush");
+po_fixed_wrapper!(POHeavyRushFixed, RushKind::Heavy, "POHeavyRush");
+po_fixed_wrapper!(PORangedRushFixed, RushKind::Ranged, "PORangedRush");

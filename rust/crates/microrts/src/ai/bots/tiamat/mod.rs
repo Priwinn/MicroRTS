@@ -463,7 +463,7 @@ impl AI for TiamatFixed {
     }
 
     fn name(&self) -> &'static str {
-        "TiamatFixed"
+        "Tiamat"
     }
 
     fn get_parameters(&self) -> Vec<ParameterSpecification> {

@@ -6,8 +6,8 @@ using **UTT version 2** (`VERSION_ORIGINAL_FINETUNED`) and conflict resolution
 
 ## Setup
 
-- Controllers: `CoacAI`, `CoacAIFixed`, `Mayari` (`mayariBot.mayari`),
-  `MayariFixed`.
+- Controllers: `CoacAIJava`, `CoacAI`, `MayariJava` (`mayariBot.mayari`),
+  `Mayari`.
 - Anchors: `WorkerRush`, `LightRush`, `HeavyRush`, `RangedRush`.
 - Maps (8): 8x8 bases, 8x8 obstacles, 16x16 bases, 16x16 barracks,
   14x12 melee, 16x16 melee, 24x24 bases, 32x32 bases.
@@ -35,7 +35,7 @@ A draw means the 4000-cycle cap was reached with no winner.
 
 ## Direct faithful vs fixed
 
-| Map | Coac vs CoacFixed | Mayari vs MayariFixed |
+| Map | CoacAIJava vs CoacAI | MayariJava vs Mayari |
 | --- | ---: | ---: |
 | 8x8 bases | 2–2–0 | 2–2–0 |
 | 8x8 obstacle | 2–2–0 | 2–2–0 |
@@ -58,8 +58,8 @@ Neither corrected variant has a measurable head-to-head advantage:
 
 ## Cross-play: Coac family vs Mayari family
 
-Each cell sums the four cross pairs (`Coac/CoacFixed` against
-`Mayari/MayariFixed`), so 16 games per map.
+Each cell sums the four cross pairs (`CoacAIJava`/`CoacAI` against
+`MayariJava`/`Mayari`), so 16 games per map.
 
 | Map | Coac wins | Mayari wins | Draws |
 | --- | ---: | ---: | ---: |
@@ -76,12 +76,12 @@ Version-level aggregates across all maps:
 
 | Pair | A wins | B wins | Draws |
 | --- | ---: | ---: | ---: |
-| Coac vs Mayari | 10 | **18** | 4 |
-| Coac vs MayariFixed | 8 | **18** | 6 |
-| CoacFixed vs Mayari | 10 | **18** | 4 |
-| CoacFixed vs MayariFixed | 8 | **18** | 6 |
+| CoacAIJava vs MayariJava | 10 | **18** | 4 |
+| CoacAIJava vs Mayari | 8 | **18** | 6 |
+| CoacAI vs MayariJava | 10 | **18** | 4 |
+| CoacAI vs Mayari | 8 | **18** | 6 |
 
-`Coac` and `CoacFixed` produce identical cross-play records, again indicating
+`CoacAIJava` and `CoacAI` produce identical cross-play records, again indicating
 that the Coac corrections do not change behavior in these matchups.
 
 ## Overall records
@@ -91,19 +91,19 @@ Versions only (each controller plays the other three versions on all maps;
 
 | Controller | W–L–D | Win rate | Decisive win rate |
 | --- | ---: | ---: | ---: |
-| Mayari | 44–28–24 | 45.8% | 61.1% |
-| MayariFixed | 44–24–28 | 45.8% | **64.7%** |
-| Coac | 34–52–10 | 35.4% | 39.5% |
-| CoacFixed | 34–52–10 | 35.4% | 39.5% |
+| MayariJava | 44–28–24 | 45.8% | 61.1% |
+| Mayari | 44–24–28 | 45.8% | **64.7%** |
+| CoacAIJava | 34–52–10 | 35.4% | 39.5% |
+| CoacAI | 34–52–10 | 35.4% | 39.5% |
 
-Including the four rush anchors (224 games each): `MayariFixed` 170–26–28
-(75.9%), `Mayari` 166–34–24 (74.1%), `Coac` and `CoacFixed` both 140–66–18
+Including the four rush anchors (224 games each): `Mayari` 170–26–28
+(75.9%), `MayariJava` 166–34–24 (74.1%), `CoacAIJava` and `CoacAI` both 140–66–18
 (62.5%). The anchor games mostly measure that all four versions beat the
 standard rushes; the versions-only table is the meaningful strength comparison.
 
 ## Interpretation
 
-- **The Coac fixes are invisible in this evaluation.** Faithful and fixed Coac
+- **The Coac fixes are invisible in this evaluation.** `CoacAIJava` and `CoacAI`
   have identical direct (16–16) and cross-play records. Either the corrected
   conditions (dead-base harvest, terrain-aware building, etc.) do not occur in
   these matchups, or they occur without changing the outcome.
@@ -111,14 +111,14 @@ standard rushes; the versions-only table is the meaningful strength comparison.
   8–8–16, with no fixed-only wins. The fixed variant has a slightly better
   decisive record against the other versions (64.7% vs 61.1%) because it
   converts some losses into draws, but it does not win more games.
-- **UTT 2 favors Mayari over Coac.** On the standard 8x8 bases, 16x16 bases,
+- **UTT 2 favors MayariJava over CoacAIJava.** On the standard 8x8 bases, 16x16 bases,
   and 16x16 melee maps, the Mayari family wins all 16 cross games. Coac wins
   the 16x16 barracks map (8–0–8) and is favored on 14x12 melee (4–0–12).
   8x8 obstacles, 24x24, and 32x32 are exact 8–8 side splits.
 - **Large maps produce draws**: Mayari mirrors on 24x24 and 32x32 hit the
   4000-cycle cap four times, and the 16x16 bases mirror is also all draws.
 - **UTT 2 changes the family balance.** Under UTT 1 the earlier 8x8 pilot had
-  Mayari beating Coac; on 16x16 bases UTT 1 favored Coac. Under UTT 2, Mayari
+  MayariJava beating CoacAIJava; on 16x16 bases UTT 1 favored CoacAIJava. Under UTT 2, MayariJava
   sweeps 16x16 bases. The finetuned table’s shorter produce times change the
   economy race enough to flip several matchups.
 

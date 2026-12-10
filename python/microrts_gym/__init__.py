@@ -6,6 +6,7 @@ Gymnasium wrapper, a simple vector env, and access to the Rust AI registry.
 
 from __future__ import annotations
 
+import secrets
 from typing import Any, Iterable, Sequence
 
 import gymnasium as gym
@@ -47,7 +48,7 @@ class MicroRTSEnv(gym.Env):
         max_steps: int = 2000,
         partial_obs: bool = False,
         opponent: str = "passive",
-        seed: int = 0,
+        seed: int | None = None,
         utt_version: int = 1,
         conflict_policy: int = 1,
         agent_player: int = 0,
@@ -63,7 +64,7 @@ class MicroRTSEnv(gym.Env):
             agent_player=agent_player,
             reward_weights=None if reward_weights is None else list(map(float, reward_weights)),
         )
-        self._seed = int(seed)
+        self._seed = int(seed) if seed is not None else secrets.randbits(63)
         self._env = _native.GymRtsEnv(seed=self._seed, **self._args)
 
         height = int(self._env.height)

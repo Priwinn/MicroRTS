@@ -42,11 +42,12 @@
 //!
 //! # Quirk audit and corrected variant
 //!
-//! `AHTNAI` is unchanged and remains the faithful reference. `AHTNAIFixed`
-//! (registry names `AHTNAIFixed` and `ai.fixed.ahtn.AHTNAIFixed`) is a separate
-//! wrapper that enables the corrections classified as **Bug**:
+//! `AHTNAIJava` is unchanged and remains the faithful reference. `AHTNAI`
+//! (implementation type `AHTNAIFixed`, scoped alias
+//! `ai.fixed.ahtn.AHTNAIFixed`) is a separate wrapper that enables the
+//! corrections classified as **Bug**:
 //!
-//! | Documented behavior | Class | `AHTNAIFixed` |
+//! | Documented behavior | Class | `AHTNAI` |
 //! | --- | --- | --- |
 //! | `can-produce` uses `p1` for the `p2` lookup | Bug | corrected |
 //! | `direction.firstMatch` returns null for a variable | Bug | corrected |

@@ -313,7 +313,7 @@ impl AI for MayariFixed {
     }
 
     fn name(&self) -> &'static str {
-        "MayariFixed"
+        "Mayari"
     }
 
     fn get_parameters(&self) -> Vec<ParameterSpecification> {

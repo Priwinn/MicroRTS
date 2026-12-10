@@ -23,11 +23,11 @@ class FastMicroRTSVecEnv:
         map_path: str = "maps/16x16/basesWorkers16x16.xml",
         num_envs: int = 1,
         *,
-        opponent: str = "CoacAI",
+        opponent: str = "CoacAIJava",
         max_steps: int = 2000,
         partial_obs: bool = False,
         reward_weights: np.ndarray | None = None,
-        seed: int = 0,
+        seed: int | None = None,
         reference_dynamics: bool = False,
         window_games: int = 100,
     ):
@@ -37,14 +37,15 @@ class FastMicroRTSVecEnv:
         self.partial_obs = bool(partial_obs)
         self.reward_weights = reward_weights
         self.reference_dynamics = bool(reference_dynamics)
-        self.seed = int(seed)
+        self.seed = int(seed) if seed is not None else None
         self.rolling = deque(maxlen=window_games)
         self.map_path = resolve_map_path(map_path)
-        seeds = (
-            [self.seed] * self.num_envs
-            if self.reference_dynamics
-            else [self.seed + index for index in range(self.num_envs)]
-        )
+        if self.seed is None:
+            seeds = [None] * self.num_envs
+        elif self.reference_dynamics:
+            seeds = [self.seed] * self.num_envs
+        else:
+            seeds = [self.seed + index for index in range(self.num_envs)]
         self.envs = [
             make_env(
                 self.map_path,

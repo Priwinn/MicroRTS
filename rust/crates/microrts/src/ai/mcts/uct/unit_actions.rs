@@ -536,11 +536,7 @@ impl AI for UCTUnitActions {
     }
 
     fn name(&self) -> &'static str {
-        if self.fixes.is_faithful() {
-            "UCTUnitActions"
-        } else {
-            "UCTUnitActionsFixed"
-        }
+        "UCTUnitActions"
     }
 
     fn get_parameters(&self) -> Vec<ParameterSpecification> {
@@ -685,7 +681,7 @@ impl AI for UCTUnitActionsFixed {
     }
 
     fn name(&self) -> &'static str {
-        "UCTUnitActionsFixed"
+        "UCTUnitActions"
     }
 
     fn get_parameters(&self) -> Vec<ParameterSpecification> {

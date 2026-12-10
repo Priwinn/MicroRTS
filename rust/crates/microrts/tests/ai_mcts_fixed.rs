@@ -426,12 +426,12 @@ fn mlps_fixed_highest_evaluation_ignores_nan_children() {
 fn fixed_registry_names_are_available() {
     let utt = UnitTypeTable::new(1, 1);
     let names = [
-        ("UCTFixed", "ai.fixed.mcts.UCTFixed"),
-        ("UCTUnitActionsFixed", "ai.fixed.mcts.UCTUnitActionsFixed"),
-        ("BS1_NaiveMCTSFixed", "ai.fixed.mcts.BS1_NaiveMCTSFixed"),
-        ("BS2_NaiveMCTSFixed", "ai.fixed.mcts.BS2_NaiveMCTSFixed"),
-        ("BS3_NaiveMCTSFixed", "ai.fixed.mcts.BS3_NaiveMCTSFixed"),
-        ("MLPSMCTSFixed", "ai.fixed.mcts.MLPSMCTSFixed"),
+        ("UCT", "ai.fixed.mcts.UCTFixed"),
+        ("UCTUnitActions", "ai.fixed.mcts.UCTUnitActionsFixed"),
+        ("BS1_NaiveMCTS", "ai.fixed.mcts.BS1_NaiveMCTSFixed"),
+        ("BS2_NaiveMCTS", "ai.fixed.mcts.BS2_NaiveMCTSFixed"),
+        ("BS3_NaiveMCTS", "ai.fixed.mcts.BS3_NaiveMCTSFixed"),
+        ("MLPSMCTS", "ai.fixed.mcts.MLPSMCTSFixed"),
     ];
     for (short, scoped) in names {
         assert_eq!(make_ai_with_utt(short, 0, &utt).unwrap().name(), short);

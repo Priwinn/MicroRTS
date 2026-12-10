@@ -18,16 +18,16 @@ python -m pip install --force-reinstall --no-deps `
 import numpy as np
 from microrts_gym import MicroRTSEnv, MicroRTSVecEnv, Agent, run_match, list_agents
 
-env = MicroRTSEnv("maps/16x16/basesWorkers16x16.xml", opponent="WorkerRush")
-obs, info = env.reset()          # (h, w, 29)
+env = MicroRTSEnv("maps/16x16/basesWorkers16x16.xml", opponent="WorkerRushJava")
+obs, info = env.reset()          # (h, w, 29); unseeded unless seed= is passed
 mask = env.action_mask()         # (h, w, 78) full per-cell mask
 source = env.source_mask()       # (h, w) cells with an idle agent unit
 action = env.action_space.sample()  # MultiDiscrete(h*w*7), compact Gym-RTS layout
 obs, reward, terminated, truncated, info = env.step(action)
 
-agent = Agent("CoacAI")
+agent = Agent("CoacAIJava")
 print(agent.name)
-print(run_match("WorkerRush", "CoacAI", "maps/8x8/basesWorkers8x8.xml", 500))
+print(run_match("WorkerRushJava", "CoacAIJava", "maps/8x8/basesWorkers8x8.xml", 500))
 print(list_agents())
 ```
 
@@ -36,6 +36,10 @@ print(list_agents())
   mask.
 - `MicroRTSVecEnv` batches independent envs sequentially.
 - `Agent` exposes a registry AI; `run_match()` plays two agents by name.
+- Registry naming: `XJava` is the faithful Java port, `X` is the corrected
+  variant. For example, `CoacAIJava` reproduces the Java bot and `CoacAI`
+  applies the documented fixes. AIs and the environment accept `seed=None`
+  (default, entropy) or an integer seed.
 - `python/examples/bench.py` measures Python-side step throughput.
 
 ## Training
@@ -48,7 +52,7 @@ on a 16x16 map the active set is usually a few cells per environment.
 import numpy as np
 from microrts_gym import MicroRTSEnv, sample_active_actions
 
-env = MicroRTSEnv("maps/16x16/basesWorkers16x16.xml", opponent="CoacAI")
+env = MicroRTSEnv("maps/16x16/basesWorkers16x16.xml", opponent="CoacAIJava")
 obs, _ = env.reset()
 source = env.source_mask()
 active = np.flatnonzero(source.reshape(-1))
@@ -70,9 +74,10 @@ claim.
 
 For controlled comparisons, add `--reference-dynamics`. It keeps the original
 minibatch-512, shuffled, uniform-seed and batch-mean settings while retaining
-the CPU sampler and buffers. Note that the original Java wrapper had no
-environment seed; the Rust seed settings are reproducibility controls, not a
-copy of the original unseeded behaviour.
+the CPU sampler and buffers. `--seed` controls Python/Torch/action sampling;
+`--env-seed` controls the Rust environment and opponents. Both default to
+unseeded, matching the original wrapper, which passed player IDs rather than
+seeds to `reset([0] * N)`.
 
 ## Backend implementations
 

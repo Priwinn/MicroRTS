@@ -165,7 +165,7 @@ fn fixed_evaluation_uses_float_hit_point_ratio() {
         corrected.evaluate(0, 1, &gs),
         "an undamaged board should evaluate identically"
     );
-    assert_eq!(corrected.name(), "SimpleSqrtEvaluationFunction3Fixed");
+    assert_eq!(corrected.name(), "SimpleSqrtEvaluationFunction3");
 
     // Damaging player 0's Base to half HP: Java's integer division yields
     // sqrt(5 / 10) == 0 for the Base, the corrected evaluator yields sqrt(0.5).
@@ -194,18 +194,18 @@ fn fixed_evaluation_uses_float_hit_point_ratio() {
 #[test]
 fn fixed_registry_names_and_clone_preserve_fixes() {
     let utt = UnitTypeTable::new(1, 1);
-    for name in ["AHTNAIFixed", "ai.fixed.ahtn.AHTNAIFixed"] {
+    for name in ["AHTNAI", "ai.fixed.ahtn.AHTNAIFixed"] {
         let ai = make_ai_with_utt(name, 0, &utt).unwrap();
-        assert_eq!(ai.name(), "AHTNAIFixed", "registry name {name}");
+        assert_eq!(ai.name(), "AHTNAI", "registry name {name}");
     }
 
     let ai = AHTNAIFixed::new(utt.clone()).unwrap();
     assert_eq!(ai.fixes(), AHTNFixes::all());
     assert_eq!(
         ai.get_evaluation_function().name(),
-        "SimpleSqrtEvaluationFunction3Fixed"
+        "SimpleSqrtEvaluationFunction3"
     );
-    assert_eq!(ai.clone_box().name(), "AHTNAIFixed");
+    assert_eq!(ai.clone_box().name(), "AHTNAI");
 
     // A partial correction set keeps the faithful evaluator and is preserved
     // by clone_box.
@@ -220,7 +220,7 @@ fn fixed_registry_names_and_clone_preserve_fixes() {
         "SimpleSqrtEvaluationFunction3"
     );
     let cloned = ai.clone_box();
-    assert_eq!(cloned.name(), "AHTNAIFixed");
+    assert_eq!(cloned.name(), "AHTNAI");
 }
 
 #[test]

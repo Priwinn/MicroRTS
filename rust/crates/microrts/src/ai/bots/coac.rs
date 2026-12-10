@@ -31,7 +31,8 @@
 //! - `CoacAttack` falls back to `new Random().nextInt(4)` when A* fails or the
 //!   move is not allowed. The JVM seeds that generator from
 //!   `nanoTime()`, so the jar itself is not deterministic on those states.
-//!   This port uses a fixed-seed `JavaRandom` fallback to stay reproducible.
+//!   The faithful port uses a seeded `JavaRandom` fallback; the fixed variant
+//!   uses a native Rust RNG.
 //! - On maps at most 8 wide, `computeBasesAction` trains in both of its loops,
 //!   charging `resourceUsed` twice even though the second put replaces the
 //!   first action.
@@ -40,6 +41,7 @@
 //! - The defense-position helpers and `AttackPosition` are dead code in the
 //!   jar; they are omitted.
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
@@ -141,6 +143,7 @@ impl CoacAction {
         gs: &GameState,
         ru: &mut ResourceUsage,
         base_usage: &ResourceUsage,
+        rng: &mut CoacRng,
     ) -> Option<UnitAction> {
         match self {
             CoacAction::Standard(action) => action.execute_with(gs, ru, Some(base_usage)),
@@ -261,12 +264,10 @@ impl CoacAction {
                         return Some(action);
                     }
                 }
-                // Java constructs `new Random()` on each fallback. A
-                // time-seeded generator cannot be compared exactly; the port
-                // uses a fixed-seed Java generator so the fallback is at least
-                // deterministic. The direction order matches Java.
-                let mut random = crate::rng::JavaRandom::new(0);
-                let m = random.next_int(4);
+                // Java constructs `new Random()` on each fallback. Faithful
+                // CoacAI uses the harness-seeded JavaRandom; CoacAI (fixed)
+                // uses a native Rust RNG. The direction order matches Java.
+                let m = rng.next_int(4);
                 for offset in 0..4 {
                     let action = UnitAction::with_parameter(TYPE_MOVE, (m + offset) % 4);
                     if is_action_allowed_with(gs, &unit, &action, base_usage) {
@@ -302,6 +303,51 @@ impl Position {
     }
 }
 
+#[derive(Debug, Clone)]
+enum CoacRng {
+    Java {
+        seed: i64,
+        rng: crate::rng::JavaRandom,
+    },
+    Rust {
+        seed: i64,
+        rng: crate::rng::RustRng,
+    },
+}
+
+impl CoacRng {
+    fn java(seed: i64) -> Self {
+        Self::Java {
+            seed,
+            rng: crate::rng::JavaRandom::new(seed),
+        }
+    }
+
+    fn rust(seed: i64) -> Self {
+        Self::Rust {
+            seed,
+            rng: crate::rng::RustRng::new(seed),
+        }
+    }
+
+    fn next_int(&mut self, bound: i32) -> i32 {
+        match self {
+            Self::Java { rng, .. } => rng.next_int(bound),
+            Self::Rust { rng, .. } => rng.next_int(bound),
+        }
+    }
+
+    /// A fresh generator at the original seed, matching Java's clone
+    /// constructors that build a new controller rather than copying search
+    /// state.
+    fn fresh_clone(&self) -> Self {
+        match self {
+            Self::Java { seed, .. } => Self::java(*seed),
+            Self::Rust { seed, .. } => Self::rust(*seed),
+        }
+    }
+}
+
 /// Port of `ai.coac.CoacAI` (jar build).
 pub struct CoacAI {
     utt: UnitTypeTable,
@@ -311,6 +357,7 @@ pub struct CoacAI {
     ranged_type: UnitTypeId,
     heavy_type: UnitTypeId,
     pf: SharedPathFinder,
+    rng: RefCell<CoacRng>,
 
     /// Java's insertion-ordered `LinkedHashMap<Unit, AbstractAction>`, keyed by
     /// the stable unit ID (Java's `Unit.equals` is identity and IDs are never
@@ -360,14 +407,37 @@ pub struct CoacAI {
 
 impl CoacAI {
     pub fn new(utt: &UnitTypeTable) -> Self {
-        Self::with_path_finder(utt, shared_path_finder(AStarPathFinder::default()), false)
+        Self::with_seed(utt, 0)
+    }
+
+    pub fn with_seed(utt: &UnitTypeTable, seed: i64) -> Self {
+        Self::with_path_finder(
+            utt,
+            shared_path_finder(AStarPathFinder::default()),
+            false,
+            CoacRng::java(seed),
+        )
     }
 
     pub fn new_fixed(utt: &UnitTypeTable) -> Self {
-        Self::with_path_finder(utt, shared_path_finder(AStarPathFinder::default()), true)
+        Self::new_fixed_with_seed(utt, 0)
     }
 
-    fn with_path_finder(utt: &UnitTypeTable, pf: SharedPathFinder, fixed: bool) -> Self {
+    pub fn new_fixed_with_seed(utt: &UnitTypeTable, seed: i64) -> Self {
+        Self::with_path_finder(
+            utt,
+            shared_path_finder(AStarPathFinder::default()),
+            true,
+            CoacRng::rust(seed),
+        )
+    }
+
+    fn with_path_finder(
+        utt: &UnitTypeTable,
+        pf: SharedPathFinder,
+        fixed: bool,
+        rng: CoacRng,
+    ) -> Self {
         let mut ai = CoacAI {
             utt: utt.clone(),
             worker_type: 0,
@@ -376,6 +446,7 @@ impl CoacAI {
             ranged_type: 0,
             heavy_type: 0,
             pf,
+            rng: RefCell::new(rng),
             actions: Vec::new(),
             player: 0,
             enemy_player: 1,
@@ -420,7 +491,12 @@ impl CoacAI {
     }
 
     fn clone_coac(&self) -> Self {
-        CoacAI::with_path_finder(&self.utt, Rc::clone(&self.pf), self.fixed)
+        CoacAI::with_path_finder(
+            &self.utt,
+            Rc::clone(&self.pf),
+            self.fixed,
+            self.rng.borrow().fresh_clone(),
+        )
     }
 
     fn put_action(&mut self, unit_id: u64, action: CoacAction) {
@@ -1347,6 +1423,7 @@ impl CoacAI {
         let base_usage = gs.get_resource_usage();
         let mut desires: Vec<(Unit, UnitAction, ResourceUsage)> = Vec::new();
         let mut usage = ResourceUsage::default();
+        let rng = self.rng.get_mut();
 
         let mut index = 0;
         while index < self.actions.len() {
@@ -1360,7 +1437,9 @@ impl CoacAI {
                 continue;
             }
             if gs.get_action_assignment(unit).is_none() {
-                let action = self.actions[index].1.execute(gs, &mut usage, &base_usage);
+                let action = self.actions[index]
+                    .1
+                    .execute(gs, &mut usage, &base_usage, rng);
                 if let Some(action) = action {
                     let resource_usage = action.resource_usage(unit, pgs, gs.utt());
                     usage.merge(&resource_usage);
@@ -1566,8 +1645,12 @@ pub struct CoacAIFixed {
 
 impl CoacAIFixed {
     pub fn new(utt: &UnitTypeTable) -> Self {
+        Self::with_seed(utt, 0)
+    }
+
+    pub fn with_seed(utt: &UnitTypeTable, seed: i64) -> Self {
         Self {
-            inner: CoacAI::new_fixed(utt),
+            inner: CoacAI::new_fixed_with_seed(utt, seed),
         }
     }
 }
@@ -1592,7 +1675,7 @@ impl AI for CoacAIFixed {
     }
 
     fn name(&self) -> &'static str {
-        "CoacAIFixed"
+        "CoacAI"
     }
 
     fn get_parameters(&self) -> Vec<ParameterSpecification> {

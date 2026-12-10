@@ -593,14 +593,14 @@ fn fixed_search_interruption_starts_a_tree_on_the_new_state() {
 fn fixed_variants_are_registered_by_short_and_scoped_names() {
     let utt = utt();
     for (name, expected) in [
-        ("DropletFixed", "DropletFixed"),
-        ("ai.fixed.droplet.DropletFixed", "DropletFixed"),
-        ("GuidedRojoA3NFixed", "GuidedRojoA3NFixed"),
-        ("ai.fixed.grojoa3n.GuidedRojoA3NFixed", "GuidedRojoA3NFixed"),
-        ("GuidedA3NWFixed", "GuidedA3NWFixed"),
-        ("ai.fixed.grojoa3n.GuidedA3NWFixed", "GuidedA3NWFixed"),
-        ("RojoFixed", "RojoFixed"),
-        ("ai.fixed.grojoa3n.RojoFixed", "RojoFixed"),
+        ("Droplet", "Droplet"),
+        ("ai.fixed.droplet.DropletFixed", "Droplet"),
+        ("GuidedRojoA3N", "GuidedRojoA3N"),
+        ("ai.fixed.grojoa3n.GuidedRojoA3NFixed", "GuidedRojoA3N"),
+        ("GuidedA3NW", "GuidedA3NW"),
+        ("ai.fixed.grojoa3n.GuidedA3NWFixed", "GuidedA3NW"),
+        ("Rojo", "Rojo"),
+        ("ai.fixed.grojoa3n.RojoFixed", "Rojo"),
     ] {
         let ai = make_ai_with_utt(name, 7, &utt).unwrap_or_else(|error| panic!("{name}: {error}"));
         assert_eq!(ai.name(), expected, "registry name {name}");

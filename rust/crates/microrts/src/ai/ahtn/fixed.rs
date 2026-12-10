@@ -16,8 +16,9 @@
 //!
 //! Every other Java quirk is preserved: this controller shares the planner,
 //! domain representation, playout policy and execution path with [`AHTNAI`].
-//! It is registered as `AHTNAIFixed` and `ai.fixed.ahtn.AHTNAIFixed`, and must
-//! not be added to the Java-exact equivalence matrix.
+//! It is registered as `AHTNAI` (implementation type `AHTNAIFixed`, scoped
+//! alias `ai.fixed.ahtn.AHTNAIFixed`) and must not be added to the Java-exact
+//! equivalence matrix.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -234,7 +235,7 @@ impl AI for AHTNAIFixed {
     }
 
     fn name(&self) -> &'static str {
-        "AHTNAIFixed"
+        "AHTNAI"
     }
 
     fn statistics_string(&self) -> Option<String> {

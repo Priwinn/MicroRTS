@@ -4239,7 +4239,7 @@ impl AI for PuppetSearchABFixed {
     }
 
     fn name(&self) -> &'static str {
-        "PuppetSearchABFixed"
+        "PuppetSearchAB"
     }
 
     fn statistics_string(&self) -> Option<String> {
@@ -4378,7 +4378,7 @@ impl AI for PuppetNoPlanFixed {
     }
 
     fn name(&self) -> &'static str {
-        "PuppetNoPlanFixed"
+        "PuppetNoPlan"
     }
 
     fn statistics_string(&self) -> Option<String> {
@@ -4527,7 +4527,7 @@ impl AI for PuppetSearchMCTSFixed {
     }
 
     fn name(&self) -> &'static str {
-        "PuppetSearchMCTSFixed"
+        "PuppetSearchMCTS"
     }
 
     fn statistics_string(&self) -> Option<String> {

@@ -183,22 +183,14 @@ macro_rules! fixed_defense_wrapper {
     };
 }
 
-fixed_rush_wrapper!(WorkerRushFixed, RushKind::Worker, "WorkerRushFixed");
-fixed_rush_wrapper!(LightRushFixed, RushKind::Light, "LightRushFixed");
-fixed_rush_wrapper!(HeavyRushFixed, RushKind::Heavy, "HeavyRushFixed");
-fixed_rush_wrapper!(RangedRushFixed, RushKind::Ranged, "RangedRushFixed");
-fixed_defense_wrapper!(
-    WorkerDefenseFixed,
-    DefenseKind::Worker,
-    "WorkerDefenseFixed"
-);
-fixed_defense_wrapper!(LightDefenseFixed, DefenseKind::Light, "LightDefenseFixed");
-fixed_defense_wrapper!(HeavyDefenseFixed, DefenseKind::Heavy, "HeavyDefenseFixed");
-fixed_defense_wrapper!(
-    RangedDefenseFixed,
-    DefenseKind::Ranged,
-    "RangedDefenseFixed"
-);
+fixed_rush_wrapper!(WorkerRushFixed, RushKind::Worker, "WorkerRush");
+fixed_rush_wrapper!(LightRushFixed, RushKind::Light, "LightRush");
+fixed_rush_wrapper!(HeavyRushFixed, RushKind::Heavy, "HeavyRush");
+fixed_rush_wrapper!(RangedRushFixed, RushKind::Ranged, "RangedRush");
+fixed_defense_wrapper!(WorkerDefenseFixed, DefenseKind::Worker, "WorkerDefense");
+fixed_defense_wrapper!(LightDefenseFixed, DefenseKind::Light, "LightDefense");
+fixed_defense_wrapper!(HeavyDefenseFixed, DefenseKind::Heavy, "HeavyDefense");
+fixed_defense_wrapper!(RangedDefenseFixed, DefenseKind::Ranged, "RangedDefense");
 
 #[derive(Clone, Copy, Debug)]
 enum EconomyKind {

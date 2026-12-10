@@ -193,7 +193,7 @@ impl AI for DropletFixed {
     }
 
     fn name(&self) -> &'static str {
-        "DropletFixed"
+        "Droplet"
     }
 
     fn get_parameters(&self) -> Vec<ParameterSpecification> {

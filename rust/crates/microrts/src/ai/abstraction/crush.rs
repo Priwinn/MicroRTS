@@ -1696,5 +1696,5 @@ macro_rules! crush_fixed_wrapper {
     };
 }
 
-crush_fixed_wrapper!(CRush_V1Fixed, CRush_V1, "CRush_V1Fixed");
-crush_fixed_wrapper!(CRush_V2Fixed, CRush_V2, "CRush_V2Fixed");
+crush_fixed_wrapper!(CRush_V1Fixed, CRush_V1, "CRush_V1");
+crush_fixed_wrapper!(CRush_V2Fixed, CRush_V2, "CRush_V2");

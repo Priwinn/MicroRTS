@@ -407,16 +407,13 @@ fn fixed_controllers_play_legal_8x8_smoke_games() {
 fn fixed_registry_names_are_available() {
     let utt = utt();
     let names = [
-        ("PuppetNoPlanFixed", "ai.fixed.puppet.PuppetNoPlanFixed"),
-        ("PuppetSearchABFixed", "ai.fixed.puppet.PuppetSearchABFixed"),
+        ("PuppetNoPlan", "ai.fixed.puppet.PuppetNoPlanFixed"),
+        ("PuppetSearchAB", "ai.fixed.puppet.PuppetSearchABFixed"),
+        ("PuppetSearchMCTS", "ai.fixed.puppet.PuppetSearchMCTSFixed"),
+        ("ABCD", "ai.fixed.minimax.ABCDFixed"),
+        ("IDABCD", "ai.fixed.minimax.IDABCDFixed"),
         (
-            "PuppetSearchMCTSFixed",
-            "ai.fixed.puppet.PuppetSearchMCTSFixed",
-        ),
-        ("ABCDFixed", "ai.fixed.minimax.ABCDFixed"),
-        ("IDABCDFixed", "ai.fixed.minimax.IDABCDFixed"),
-        (
-            "IDRTMinimaxRandomizedFixed",
+            "IDRTMinimaxRandomized",
             "ai.fixed.minimax.IDRTMinimaxRandomizedFixed",
         ),
     ];

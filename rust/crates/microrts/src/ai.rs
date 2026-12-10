@@ -323,7 +323,7 @@ impl AI for PassiveAI {
     }
 }
 
-pub fn make_ai(name: &str, seed: i64) -> Result<Box<dyn AI>> {
+pub fn make_ai(name: &str, seed: impl Into<Option<i64>>) -> Result<Box<dyn AI>> {
     let utt = UnitTypeTable::new(
         crate::units::VERSION_ORIGINAL,
         crate::units::MOVE_CONFLICT_RESOLUTION_CANCEL_BOTH,
@@ -331,9 +331,114 @@ pub fn make_ai(name: &str, seed: i64) -> Result<Box<dyn AI>> {
     make_ai_with_utt(name, seed, &utt)
 }
 
+/// Canonical faithful/fixed pairs. The faithful implementation is exposed as
+/// `<base>Java`; the corrected implementation is exposed as `<base>`.
+const AI_PAIRS: &[(&str, &str)] = &[
+    ("Mayari", "MayariFixed"),
+    ("CoacAI", "CoacAIFixed"),
+    ("MixedBot", "MixedBotFixed"),
+    ("WorkerRush", "WorkerRushFixed"),
+    ("LightRush", "LightRushFixed"),
+    ("HeavyRush", "HeavyRushFixed"),
+    ("RangedRush", "RangedRushFixed"),
+    ("WorkerDefense", "WorkerDefenseFixed"),
+    ("LightDefense", "LightDefenseFixed"),
+    ("HeavyDefense", "HeavyDefenseFixed"),
+    ("RangedDefense", "RangedDefenseFixed"),
+    ("CRush_V1", "CRush_V1Fixed"),
+    ("CRush_V2", "CRush_V2Fixed"),
+    ("WorkerRushPlusPlus", "WorkerRushPlusPlusFixed"),
+    ("POWorkerRush", "POWorkerRushFixed"),
+    ("POLightRush", "POLightRushFixed"),
+    ("POHeavyRush", "POHeavyRushFixed"),
+    ("PORangedRush", "PORangedRushFixed"),
+    ("ABCD", "ABCDFixed"),
+    ("IDABCD", "IDABCDFixed"),
+    ("IDRTMinimaxRandomized", "IDRTMinimaxRandomizedFixed"),
+    ("UCT", "UCTFixed"),
+    ("UCTUnitActions", "UCTUnitActionsFixed"),
+    ("BS1_NaiveMCTS", "BS1_NaiveMCTSFixed"),
+    ("BS2_NaiveMCTS", "BS2_NaiveMCTSFixed"),
+    ("BS3_NaiveMCTS", "BS3_NaiveMCTSFixed"),
+    ("MLPSMCTS", "MLPSMCTSFixed"),
+    ("AHTNAI", "AHTNAIFixed"),
+    ("GuidedRojoA3N", "GuidedRojoA3NFixed"),
+    ("Rojo", "RojoFixed"),
+    ("GuidedA3NW", "GuidedA3NWFixed"),
+    ("PuppetNoPlan", "PuppetNoPlanFixed"),
+    ("PuppetSearchAB", "PuppetSearchABFixed"),
+    ("PuppetSearchMCTS", "PuppetSearchMCTSFixed"),
+    ("Tiamat", "TiamatFixed"),
+    ("Droplet", "DropletFixed"),
+    ("Izanagi", "IzanagiFixed"),
+];
+
+/// Every canonical registry name: `<Name>` for the corrected variant and
+/// `<Name>Java` for its faithful counterpart, plus controllers without a
+/// corrected variant.
+pub fn canonical_ai_names() -> Vec<String> {
+    let mut names = Vec::with_capacity(2 * AI_PAIRS.len() + 22);
+    names.push("PassiveAI".to_string());
+    for (base, _) in AI_PAIRS {
+        names.push((*base).to_string());
+        names.push(format!("{base}Java"));
+    }
+    for name in [
+        "RandomAI",
+        "RandomBiasedAI",
+        "RandomBiasedSingleUnitAI",
+        "NaiveMCTS",
+        "TwoPhaseNaiveMCTS",
+        "TwoPhaseNaiveMCTSPerNode",
+        "InformedNaiveMCTS",
+        "DownsamplingUCT",
+        "UCTFirstPlayUrgency",
+        "RTMinimax",
+        "IDRTMinimax",
+        "MonteCarlo",
+        "LSI",
+        "PortfolioAI",
+        "PGSAI",
+        "UnitActionProbabilityDistributionAI",
+        "EconomyRush",
+        "SimpleEconomyRush",
+        "EconomyMilitaryRush",
+        "EconomyRushBurster",
+        "EMRDeterministico",
+    ] {
+        names.push(name.to_string());
+    }
+    names
+}
+
+/// Map canonical names to the internal registry key.
+///
+/// `XJava` -> faithful implementation, `X` -> fixed implementation. The old
+/// `XFixed` canonical names are rejected; Java class-name aliases containing
+/// dots are still accepted for engine fidelity.
+fn canonical_ai_name(name: &str) -> Result<&str> {
+    if let Some(base) = name.strip_suffix("Java") {
+        return Ok(base);
+    }
+    if !name.contains('.') && name.ends_with("Fixed") {
+        return Err(Error::Unsupported(format!(
+            "unknown AI '{name}'; use '{name}' without the Fixed suffix, or its Java variant"
+        )));
+    }
+    if let Some((_, fixed)) = AI_PAIRS.iter().find(|(base, _)| *base == name) {
+        return Ok(fixed);
+    }
+    Ok(name)
+}
+
 /// Registry for the ported controllers. Java class names and short names are
 /// both accepted; unknown names are reported rather than silently falling back.
-pub fn make_ai_with_utt(name: &str, seed: i64, utt: &UnitTypeTable) -> Result<Box<dyn AI>> {
+pub fn make_ai_with_utt(
+    name: &str,
+    seed: impl Into<Option<i64>>,
+    utt: &UnitTypeTable,
+) -> Result<Box<dyn AI>> {
+    let seed = seed.into().unwrap_or_else(crate::rng::entropy_seed);
     use crate::ai::abstraction::{
         CRush_V1, CRush_V1Fixed, CRush_V2, CRush_V2Fixed, EMRDeterministico, EconomyMilitaryRush,
         EconomyRush, EconomyRushBurster, HeavyDefense, HeavyDefenseFixed, HeavyRush,
@@ -373,6 +478,7 @@ pub fn make_ai_with_utt(name: &str, seed: i64, utt: &UnitTypeTable) -> Result<Bo
     };
     use crate::ai::stochastic::UnitActionProbabilityDistributionAI;
 
+    let name = canonical_ai_name(name)?;
     match name {
         "random" | "ai.RandomAI" | "RandomAI" => Ok(Box::new(RandomAI::new(seed))),
         "biased" | "ai.RandomBiasedAI" | "RandomBiasedAI" => {
@@ -382,12 +488,16 @@ pub fn make_ai_with_utt(name: &str, seed: i64, utt: &UnitTypeTable) -> Result<Bo
             Ok(Box::new(RandomBiasedSingleUnitAI::new(seed)))
         }
         "passive" | "ai.PassiveAI" | "PassiveAI" => Ok(Box::new(PassiveAI)),
-        "mayari" | "mayariBot.mayari" => Ok(Box::new(Mayari::new(utt.clone()))),
+        "Mayari" | "mayari" | "mayariBot.mayari" => Ok(Box::new(Mayari::new(utt.clone()))),
         "MayariFixed" | "ai.fixed.mayari.MayariFixed" => {
             Ok(Box::new(MayariFixed::new(utt.clone())))
         }
-        "CoacAI" | "ai.coac.CoacAI" => Ok(Box::new(crate::ai::bots::coac::CoacAI::new(utt))),
-        "CoacAIFixed" | "ai.fixed.coac.CoacAIFixed" => Ok(Box::new(CoacAIFixed::new(utt))),
+        "CoacAI" | "ai.coac.CoacAI" => Ok(Box::new(crate::ai::bots::coac::CoacAI::with_seed(
+            utt, seed,
+        ))),
+        "CoacAIFixed" | "ai.fixed.coac.CoacAIFixed" => {
+            Ok(Box::new(CoacAIFixed::with_seed(utt, seed)))
+        }
         "MixedBot" | "ai.JZ.MixedBot" => Ok(Box::new(
             crate::ai::bots::mixedbot::MixedBot::with_seed(utt.clone(), seed),
         )),

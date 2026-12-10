@@ -86,7 +86,7 @@ impl PyGymRtsEnv {
         max_steps = 2000,
         partial_obs = false,
         opponent = "passive",
-        seed = 0,
+        seed = None,
         utt_version = 1,
         conflict_policy = 1,
         agent_player = 0,
@@ -98,12 +98,13 @@ impl PyGymRtsEnv {
         max_steps: u32,
         partial_obs: bool,
         opponent: &str,
-        seed: i64,
+        seed: Option<i64>,
         utt_version: i32,
         conflict_policy: i32,
         agent_player: i32,
         reward_weights: Option<Vec<f32>>,
     ) -> PyResult<Self> {
+        let seed = seed.unwrap_or_else(microrts::rng::entropy_seed);
         let config = EnvConfig {
             map_path,
             max_steps,
@@ -253,8 +254,8 @@ pub struct PyAgent {
 #[pymethods]
 impl PyAgent {
     #[new]
-    #[pyo3(signature = (name, seed = 0, utt_version = 1))]
-    fn new(name: &str, seed: i64, utt_version: i32) -> PyResult<Self> {
+    #[pyo3(signature = (name, seed = None, utt_version = 1))]
+    fn new(name: &str, seed: Option<i64>, utt_version: i32) -> PyResult<Self> {
         let utt = UnitTypeTable::new(utt_version, 1);
         let inner = make_ai_with_utt(name, seed, &utt).map_err(to_py_err)?;
         Ok(Self {
@@ -273,14 +274,14 @@ impl PyAgent {
     }
 
     /// Runs a match against another registered agent and returns the result.
-    #[pyo3(signature = (other, map_path, max_cycles = 5000, seed = 0, utt_version = 1))]
+    #[pyo3(signature = (other, map_path, max_cycles = 5000, seed = None, utt_version = 1))]
     fn run_match(
         &self,
         py: Python<'_>,
         other: &str,
         map_path: &str,
         max_cycles: i32,
-        seed: i64,
+        seed: Option<i64>,
         utt_version: i32,
     ) -> PyResult<PyObject> {
         run_match_impl(
@@ -300,7 +301,7 @@ fn run_match_impl(
     agent2: &str,
     map_path: &str,
     max_cycles: i32,
-    seed: i64,
+    seed: Option<i64>,
     utt_version: i32,
     py: Python<'_>,
 ) -> PyResult<PyObject> {
@@ -339,58 +340,23 @@ fn run_match_impl(
 
 /// Runs a match between two registered agents.
 #[pyfunction]
-#[pyo3(signature = (agent1, agent2, map_path, max_cycles = 5000, seed = 0, utt_version = 1))]
+#[pyo3(signature = (agent1, agent2, map_path, max_cycles = 5000, seed = None, utt_version = 1))]
 fn run_match(
     py: Python<'_>,
     agent1: &str,
     agent2: &str,
     map_path: &str,
     max_cycles: i32,
-    seed: i64,
+    seed: Option<i64>,
     utt_version: i32,
 ) -> PyResult<PyObject> {
     run_match_impl(agent1, agent2, map_path, max_cycles, seed, utt_version, py)
 }
 
-/// Common registry names accepted by the environment opponent and match runner.
+/// Every canonical registry name accepted by the environment and match runner.
 #[pyfunction]
-fn list_agents() -> Vec<&'static str> {
-    vec![
-        "PassiveAI",
-        "WorkerRush",
-        "LightRush",
-        "HeavyRush",
-        "RangedRush",
-        "WorkerDefense",
-        "LightDefense",
-        "HeavyDefense",
-        "RangedDefense",
-        "CoacAI",
-        "CoacAIFixed",
-        "Mayari",
-        "MayariFixed",
-        "Droplet",
-        "DropletFixed",
-        "GuidedRojoA3N",
-        "GuidedRojoA3NFixed",
-        "Izanagi",
-        "IzanagiFixed",
-        "MixedBot",
-        "MixedBotFixed",
-        "Tiamat",
-        "TiamatFixed",
-        "UCT",
-        "UCTUnitActions",
-        "NaiveMCTS",
-        "BS1_NaiveMCTS",
-        "BS2_NaiveMCTS",
-        "BS3_NaiveMCTS",
-        "MLPSMCTS",
-        "AHTNAI",
-        "PuppetNoPlan",
-        "PuppetSearchAB",
-        "PuppetSearchMCTS",
-    ]
+fn list_agents() -> Vec<String> {
+    microrts::ai::canonical_ai_names()
 }
 
 /// Module-level version.

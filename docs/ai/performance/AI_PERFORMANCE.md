@@ -37,6 +37,11 @@ sub-millisecond abstraction totals as order-of-magnitude measurements.
 
 ## Final optimized results
 
+Registry names in this report predate the `Java` suffix. Undotted short names
+(for example `CoacAI`, `UCT`, `Droplet`) refer to the faithful ports, now
+`CoacAIJava`, `UCTJava`, `DropletJava`; dotted Java class names still select
+the same faithful implementations.
+
 These are the post-optimization Java-vs-Rust numbers and supersede the
 pre-optimization tables later in this report. Raw data:
 [`ai_benchmark_fixed_8x8_optimized.csv`](data/ai_benchmark_fixed_8x8_optimized.csv),
@@ -55,41 +60,41 @@ pre-optimization tables later in this report. Raw data:
 | `IDRTMinimax` | 18.6x | not tractable |
 | `ABCD` | 26.0x | not tractable |
 | `IDABCD` | 9.9x | 2.7x |
-| `AHTNAI` | **2.13x** | **2.35x** |
-| `PuppetNoPlan` | **3.74x** | **1.89x** |
-| `CoacAI` | 52.7x | 18.4x |
-| `mayari` | 29.4x | 37.7x |
+| `AHTNAIJava` | **2.13x** | **2.35x** |
+| `PuppetNoPlanJava` | **3.74x** | **1.89x** |
+| `CoacAIJava` | 52.7x | 18.4x |
+| `MayariJava` | 29.4x | 37.7x |
 
 ### 50 ms MCTS first-cycle runs/cycle
 
 | Controller | 8x8 | Melee |
 | --- | ---: | ---: |
-| `UCT` | 4.29x | 2.67x |
+| `UCTJava` | 4.29x | 2.67x |
 | `NaiveMCTS` | 3.76x | 2.84x |
 | `TwoPhaseNaiveMCTS` | 4.95x | 3.12x |
 | `TwoPhaseNaiveMCTSPerNode` | 4.17x | 3.27x |
 | `InformedNaiveMCTS` | **18.97x** | **12.48x** |
-| `BS1_NaiveMCTS` | 4.39x | 3.02x |
-| `BS2_NaiveMCTS` | 4.11x | 3.17x |
-| `BS3_NaiveMCTS` | 4.06x | 5.56x |
-| `MLPSMCTS` | 3.10x | 3.20x |
+| `BS1_NaiveMCTSJava` | 4.39x | 3.02x |
+| `BS2_NaiveMCTSJava` | 4.11x | 3.17x |
+| `BS3_NaiveMCTSJava` | 4.06x | 5.56x |
+| `MLPSMCTSJava` | 3.10x | 3.20x |
 
 ### Budget-bound controllers and stochastic bots
 
 | Controller | 8x8 | Melee |
 | --- | ---: | ---: |
-| `AHTNAI` 50 ms | 2.02x | 2.02x |
-| `PuppetNoPlan` 50 ms | 1.05x | 1.03x |
+| `AHTNAIJava` 50 ms | 2.02x | 2.02x |
+| `PuppetNoPlanJava` 50 ms | 1.05x | 1.03x |
 | `IDABCD` 50 ms | 0.97x | 1.03x |
 | `MonteCarlo` 50 ms | 1.11x | 1.10x |
 
 | Bot (50 ms, 8x8) | Ratio |
 | --- | ---: |
-| `Droplet` | 1.06x |
-| `GuidedRojoA3N` | 1.01x |
-| `Izanagi` | 1.05x |
-| `MixedBot` | 1.08x |
-| `Tiamat` | 1.00x |
+| `DropletJava` | 1.06x |
+| `GuidedRojoA3NJava` | 1.01x |
+| `IzanagiJava` | 1.05x |
+| `MixedBotJava` | 1.08x |
+| `TiamatJava` | 1.00x |
 
 Sub-millisecond Rust totals are timer-resolution limited; use the ranges as
 order-of-magnitude figures. The melee table excludes `RTMinimax`,
@@ -160,7 +165,7 @@ Observations:
   and economy variants) is consistently about **37-49x** faster, with
   `LightRush` an 84x outlier. The Rust totals for these controllers are only
   0.1 ms, so the individual ordering inside that band is not meaningful.
-- `CoacAI`, `mayari`, `RTMinimax` and `PGSAI` are also clear wins.
+- `CoacAIJava`, `MayariJava`, `RTMinimax` and `PGSAI` are also clear wins.
 - Search-heavy minimax ports gain less as more of their time moves into shared
   evaluation and simulation code: `RTMinimax` 44x, `ABCD` 15x, `IDRTMinimax`
   10.5x, `IDABCD` 5.1x.
@@ -231,10 +236,10 @@ Melee observations:
 
 - The abstraction layer remains **19-27x** faster, with the same sub-millisecond
   Rust totals as on 8x8.
-- `CoacAI` (23x) and `mayari` (8.6x) also scale well. `PGSAI` drops from 19x on
+- `CoacAIJava` (23x) and `MayariJava` (8.6x) also scale well. `PGSAI` drops from 19x on
   8x8 to **2.8x** here; the 36-unit joint-action state makes each portfolio
   evaluation much more expensive relative to controller bookkeeping.
-- `IDABCD` (0.97x), `AHTNAI` (0.88x) and `PuppetNoPlan` (0.66x) are fixed-budget
+- `IDABCD` (0.97x), `AHTNAIJava` (0.88x) and `PuppetNoPlanJava` (0.66x) are fixed-budget
   regressions on this map. They are behaviorally exact, but at a fixed
   iteration/playout/leaf count the larger state shifts time into tree
   bookkeeping and cloned-state simulation, where the Rust ports do not have an

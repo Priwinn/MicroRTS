@@ -196,7 +196,7 @@ fn worker_rush_harvest_worker_falls_back_to_combat_like_java() {
         add_unit(&mut pgs, &utt, 1, "Light", 6, 6);
         let gs = GameState::new(pgs, utt.clone());
 
-        let mut ai = make_ai_with_utt("WorkerRush", 0, &utt).unwrap();
+        let mut ai = make_ai_with_utt("WorkerRushJava", 0, &utt).unwrap();
         let action = ai.get_action(0, &gs).unwrap();
         assert!(
             action
@@ -215,8 +215,8 @@ fn worker_defense_matches_java_at_cycle_210() {
     let utt = UnitTypeTable::new(1, 1);
     let pgs = PhysicalGameState::load(&map("8x8/basesWorkers8x8.xml"), &utt).unwrap();
     let mut gs = GameState::new(pgs, utt.clone());
-    let mut ai1 = make_ai_with_utt("WorkerDefense", 12345, &utt).unwrap();
-    let mut ai2 = make_ai_with_utt("LightRush", 13345, &utt).unwrap();
+    let mut ai1 = make_ai_with_utt("WorkerDefenseJava", 12345, &utt).unwrap();
+    let mut ai2 = make_ai_with_utt("LightRushJava", 13345, &utt).unwrap();
     ai1.reset_with_utt(&utt);
     ai2.reset_with_utt(&utt);
 

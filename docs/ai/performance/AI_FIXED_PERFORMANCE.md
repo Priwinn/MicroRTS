@@ -1,9 +1,11 @@
 # Fixed vs faithful AI performance (16x16)
 
-Rust-only comparison of every corrected `*Fixed` controller against its
-faithful counterpart. Both variants of a pair run the **same fixed-work
-settings**, on the same map and seed, in a mirror match (the controller drives
-both players).
+Rust-only comparison of every corrected controller against its faithful
+counterpart. Pair names are base names: the faithful column is `<Pair>Java`
+and the corrected column is the unsuffixed `<Pair>` (implementation types
+still carry the `Fixed` class suffix). Both variants of a pair run the **same
+fixed-work settings**, on the same map and seed, in a mirror match (the
+controller drives both players).
 
 - Map: `maps/16x16/basesWorkers16x16.xml` (16x16).
 - Cycle cap: **4000** (some matches end earlier when a player is eliminated;

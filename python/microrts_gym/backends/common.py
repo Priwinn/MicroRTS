@@ -19,23 +19,24 @@ REWARD_KEYS = (
 )
 
 _AI_ALIASES = {
-    "coacAI": "CoacAI",
-    "workerRushAI": "WorkerRush",
-    "lightRushAI": "LightRush",
-    "heavyRushAI": "HeavyRush",
-    "rangedRushAI": "RangedRush",
+    # Original gym_microrts callables name faithful Java ports.
+    "coacAI": "CoacAIJava",
+    "workerRushAI": "WorkerRushJava",
+    "lightRushAI": "LightRushJava",
+    "heavyRushAI": "HeavyRushJava",
+    "rangedRushAI": "RangedRushJava",
     "passiveAI": "PassiveAI",
-    "mixedBot": "MixedBot",
-    "rojo": "GuidedRojoA3N",
-    "mayariBot": "Mayari",
-    "droplet": "Droplet",
-    "izanagi": "Izanagi",
-    "tiamat": "Tiamat",
+    "mixedBot": "MixedBotJava",
+    "rojo": "GuidedRojoA3NJava",
+    "mayariBot": "MayariJava",
+    "droplet": "DropletJava",
+    "izanagi": "IzanagiJava",
+    "tiamat": "TiamatJava",
     "naiveMCTSAI": "NaiveMCTS",
-    "POLightRush": "LightRush",
-    "POWorkerRush": "WorkerRush",
-    "POHeavyRush": "HeavyRush",
-    "PORangedRush": "RangedRush",
+    "POLightRush": "LightRushJava",
+    "POWorkerRush": "WorkerRushJava",
+    "POHeavyRush": "HeavyRushJava",
+    "PORangedRush": "RangedRushJava",
 }
 
 _REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -72,7 +73,7 @@ def make_env(
     opponent: str,
     max_steps: int,
     partial_obs: bool,
-    seed: int,
+    seed: int | None,
     reward_weights: np.ndarray | None,
 ) -> MicroRTSEnv:
     return MicroRTSEnv(

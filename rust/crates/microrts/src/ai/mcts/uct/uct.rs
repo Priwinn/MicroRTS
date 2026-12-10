@@ -559,11 +559,7 @@ impl AI for UCT {
     }
 
     fn name(&self) -> &'static str {
-        if self.fixes.is_faithful() {
-            "UCT"
-        } else {
-            "UCTFixed"
-        }
+        "UCT"
     }
 
     fn get_parameters(&self) -> Vec<ParameterSpecification> {
@@ -758,7 +754,7 @@ impl AI for UCTFixed {
     }
 
     fn name(&self) -> &'static str {
-        "UCTFixed"
+        "UCT"
     }
 
     fn get_parameters(&self) -> Vec<ParameterSpecification> {

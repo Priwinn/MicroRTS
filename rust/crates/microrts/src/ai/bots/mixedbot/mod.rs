@@ -1453,7 +1453,7 @@ impl AI for MixedBotFixed {
     }
 
     fn name(&self) -> &'static str {
-        "MixedBotFixed"
+        "MixedBot"
     }
 
     fn get_parameters(&self) -> Vec<ParameterSpecification> {

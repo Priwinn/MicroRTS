@@ -7,14 +7,15 @@ Reference: Java `master` (`72f2fd9`)
 The AI port is intentionally staged. This page records what is implemented,
 what is tested, and what remains. Commit hashes are on the branch.
 
-## Corrected variants (`*Fixed`)
+## Corrected variants
 
-The faithful controllers remain the default. Documented Java bugs are
-corrected only in separate `*Fixed` registry entries (`AHTNAIFixed`,
-`UCTFixed`, `PuppetNoPlanFixed`, `CoacAIFixed`, ...), registered as
-`ai.fixed.<family>.<Name>Fixed`. Corrected variants intentionally produce
-different action streams and are excluded from the Java-exact equivalence
-matrix. Classification, corrected behavior, and per-family flags:
+Faithful controllers use the `<Name>Java` registry name and corrected
+controllers use the unsuffixed `<Name>`. Documented Java bugs are corrected
+only in the unsuffixed variants (`AHTNAI`, `UCT`, `PuppetNoPlan`, `CoacAI`,
+...); their implementation types and scoped aliases retain the `Fixed` class
+names under `ai.fixed.<family>.<Name>Fixed`. Corrected variants intentionally
+produce different action streams and are excluded from the Java-exact
+equivalence matrix. Classification, corrected behavior, and per-family flags:
 `docs/ai/correctness/JAVA_QUIRK_CORRECTIONS.md`.
 
 ## Step 1: AI core contract — complete
@@ -115,11 +116,13 @@ Tests: `tests/ai_minimax.rs`.
 - Java quirks preserved: UCT’s budget+1 playout, reversed exploration formulas,
   Downsampling duplicates, NaiveMCTS clone/strategy loss, MLPS sampling,
   BS1–BS3 reset/belief bugs.
-- Corrected variants exist separately with a `Fixed` suffix: `UCTFixed`,
-  `UCTUnitActionsFixed`, `BS1_NaiveMCTSFixed`, `BS2_NaiveMCTSFixed`,
-  `BS3_NaiveMCTSFixed`, `MLPSMCTSFixed`. They are registered under the short
-  name and `ai.fixed.mcts.<Name>Fixed`, and are not part of the Java-exact
-  matrix. See `docs/ai/correctness/JAVA_QUIRK_CORRECTIONS.md`.
+- Corrected variants exist separately: `UCT`, `UCTUnitActions`,
+  `BS1_NaiveMCTS`, `BS2_NaiveMCTS`, `BS3_NaiveMCTS`, `MLPSMCTS`. They are
+  registered under the unsuffixed short name and
+  `ai.fixed.mcts.<Name>Fixed`; the faithful ports are `UCTJava`,
+  `UCTUnitActionsJava`, `BS1_NaiveMCTSJava`, `BS2_NaiveMCTSJava`,
+  `BS3_NaiveMCTSJava` and `MLPSMCTSJava`. Corrected variants are not part of
+  the Java-exact matrix. See `docs/ai/correctness/JAVA_QUIRK_CORRECTIONS.md`.
 - Randomized variants are checked with structural tests and seeded smoke
   games; Java’s shared unseedable RNG prevents exact action-stream parity.
 

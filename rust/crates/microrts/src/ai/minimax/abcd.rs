@@ -1357,7 +1357,7 @@ impl AI for ABCDFixed {
     }
 
     fn name(&self) -> &'static str {
-        "ABCDFixed"
+        "ABCD"
     }
 
     fn get_parameters(&self) -> Vec<ParameterSpecification> {
@@ -1454,7 +1454,7 @@ impl AI for IDABCDFixed {
     }
 
     fn name(&self) -> &'static str {
-        "IDABCDFixed"
+        "IDABCD"
     }
 
     fn get_parameters(&self) -> Vec<ParameterSpecification> {

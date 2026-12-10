@@ -560,11 +560,7 @@ impl AI for BS3_NaiveMCTS {
     }
 
     fn name(&self) -> &'static str {
-        if self.fixes.is_faithful() {
-            "BS3_NaiveMCTS"
-        } else {
-            "BS3_NaiveMCTSFixed"
-        }
+        "BS3_NaiveMCTS"
     }
 
     fn get_parameters(&self) -> Vec<ParameterSpecification> {
@@ -757,7 +753,7 @@ impl AI for BS3_NaiveMCTSFixed {
     }
 
     fn name(&self) -> &'static str {
-        "BS3_NaiveMCTSFixed"
+        "BS3_NaiveMCTS"
     }
 
     fn get_parameters(&self) -> Vec<ParameterSpecification> {

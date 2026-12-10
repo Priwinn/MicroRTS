@@ -78,7 +78,7 @@ impl AI for GuidedA3NWFixed {
     }
 
     fn name(&self) -> &'static str {
-        "GuidedA3NWFixed"
+        "GuidedA3NW"
     }
 
     fn get_parameters(&self) -> Vec<ParameterSpecification> {
@@ -205,7 +205,7 @@ impl AI for GuidedRojoA3NFixed {
     }
 
     fn name(&self) -> &'static str {
-        "GuidedRojoA3NFixed"
+        "GuidedRojoA3N"
     }
 
     fn get_parameters(&self) -> Vec<ParameterSpecification> {
@@ -264,7 +264,7 @@ impl AI for RojoFixed {
     }
 
     fn name(&self) -> &'static str {
-        "RojoFixed"
+        "Rojo"
     }
 
     fn get_parameters(&self) -> Vec<ParameterSpecification> {

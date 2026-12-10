@@ -138,9 +138,11 @@ as do `ReducedGameState` and GRojoA3N’s chromosome/GP script interpreter.
 All 68 bot tests and the full crate suite pass after centralization; the change
 is a net reduction of roughly 2.8k lines.
 
-Corrected opt-in variants for Izanagi, MixedBot and Tiamat are registered as
-`IzanagiFixed`/`ai.fixed.izanagi.Izanagi`,
-`MixedBotFixed`/`ai.fixed.mixedbot.MixedBot` and
-`TiamatFixed`/`ai.fixed.tiamat.Tiamat`. The faithful short and Java class names
-remain unchanged; see `docs/ai/correctness/JAVA_QUIRK_CORRECTIONS.md` for the issue catalog and
+Corrected variants for Izanagi, MixedBot and Tiamat use the unsuffixed
+`Izanagi`, `MixedBot` and `Tiamat` registry names; their implementation types
+and scoped aliases retain the `Fixed` class names
+(`ai.fixed.izanagi.IzanagiFixed`, `ai.fixed.mixedbot.MixedBotFixed`,
+`ai.fixed.tiamat.TiamatFixed`). The faithful ports are `IzanagiJava`,
+`MixedBotJava` and `TiamatJava`. See
+`docs/ai/correctness/JAVA_QUIRK_CORRECTIONS.md` for the issue catalog and
 behavior changes.

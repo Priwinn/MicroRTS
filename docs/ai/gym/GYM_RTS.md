@@ -51,17 +51,17 @@ from microrts_gym import MicroRTSEnv, Agent, run_match, list_agents
 
 env = MicroRTSEnv(
     "maps/16x16/basesWorkers16x16.xml",
-    opponent="WorkerRush",
+    opponent="WorkerRushJava",
     max_steps=2000,
 )
-obs, info = env.reset(seed=1)          # (h, w, 29)
+obs, info = env.reset()               # (h, w, 29); unseeded by default
 mask = env.action_mask()               # (h, w, 78)
 source = env.source_mask()             # (h, w)
 action = env.action_space.sample()     # MultiDiscrete(h*w*7)
 obs, reward, terminated, truncated, info = env.step(action)
 
-print(Agent("CoacAI").name)
-print(run_match("WorkerRush", "CoacAI", "maps/8x8/basesWorkers8x8.xml", 500))
+print(Agent("CoacAIJava").name)
+print(run_match("WorkerRushJava", "CoacAIJava", "maps/8x8/basesWorkers8x8.xml", 500))
 print(list_agents())
 ```
 
@@ -70,7 +70,9 @@ print(list_agents())
   mask.
 - `MicroRTSVecEnv` batches independent envs sequentially.
 - `Agent(name)` exposes registry AIs; `run_match()` plays two agents;
-  `list_agents()` lists common names.
+  `list_agents()` lists every canonical name. `XJava` is the faithful Java
+  port and `X` is the corrected variant (`CoacAIJava` / `CoacAI`).
+- AIs and `MicroRTSEnv` accept `seed=None` (unseeded default) or an integer.
 - `python/examples/bench.py` measures Python-side step throughput.
 
 ## Observation
@@ -140,8 +142,8 @@ let mut env = GymRtsEnv::new(EnvConfig {
 ```
 
 - `OpponentConfig::Passive` issues no actions.
-- `OpponentConfig::Scripted(name)` resolves any registry AI (`CoacAI`,
-  `mayariBot.mayari`, MCTS, etc.).
+- `OpponentConfig::Scripted(name)` resolves any registry AI (`CoacAIJava`,
+  `MayariJava`, `mayariBot.mayari`, MCTS, etc.).
 - `OpponentConfig::External` requires `step_grid_both()` / `step_units_both()`
   so a self-play policy can supply both sides.
 - `VecEnv` batches independent environments sequentially; use one `VecEnv` per
@@ -156,9 +158,9 @@ development machine (release, one env, mask/observation rebuilt every step):
 | --- | --- | ---: | ---: |
 | 8x8 bases | Passive | ~2.0M | 0.50 µs |
 | 16x16 bases | Passive | ~465k | 2.15 µs |
-| 16x16 bases | WorkerRush | ~329k | 3.04 µs |
+| 16x16 bases | WorkerRushJava | ~329k | 3.04 µs |
 | 16x16 bases (Python) | Passive | ~249k | 4.0 µs |
-| 16x16 bases (Python) | WorkerRush | ~219k | 4.6 µs |
+| 16x16 bases (Python) | WorkerRushJava | ~219k | 4.6 µs |
 
 The Rust rows are the raw step loop (no Python, rendering or logging). The
 Python rows include the Gymnasium wrapper, NumPy observation conversion and
@@ -169,7 +171,7 @@ the native call; `action_mask()` costs about 0.7 µs per call.
 Measured through Python on the same machine, map, opponent and action policy:
 
 - Map: `maps/16x16/basesWorkers16x16.xml`
-- Opponent: `CoacAI`
+- Opponent: `CoacAIJava`
 - Policy: NOOP action for the agent; the opponent plays normally
 - Every step calls the action mask once before `step`
 - 300 warmup steps, then 2000 measured steps
@@ -320,7 +322,7 @@ Differences between the original baseline and `python/examples/ppo.py`:
 | Change | Effect |
 | --- | --- |
 | Minibatch 512 -> full rollout (or `--minibatch`) | fewer, larger updates; lower gradient noise |
-| All envs seed 0 -> seed + index | decorrelates initial states and opponents |
+| Unseeded envs -> optional `--env-seed` | fast mode uses seed + index to decorrelate envs |
 | `entropy.mean()` -> `entropy.sum() / batch_size` | same per-batch scale; inactive rows contribute zero |
 | `surrogate.mean()` -> active-env mean | scales the policy gradient by batch / active-env count when envs are idle |
 | Shuffle -> sequential minibatches | neutral for a full batch; matters for smaller minibatches |
@@ -341,9 +343,11 @@ source.
 The original Java wrapper has no environment seed: `reset([0] * N)` passes
 player ids, not seeds, and `ppo_gridnet.py` seeds only Python/NumPy/Torch. Java
 CoacAI also falls back to a time-seeded `Random` on A* failure. The Rust port
-fixes that fallback at seed 0, so the Rust reference preset is deterministic;
-its uniform seed (and fast mode's `seed + index`) are reproducibility choices,
-not a copy of the original unseeded behaviour.
+now matches that default: `MicroRTSEnv(seed=None)` and both PPO seed flags are
+unseeded. Passing `--env-seed` makes runs reproducible, with uniform seeds in
+reference mode and `seed + index` in fast mode; a seeded faithful
+`CoacAIJava` uses its `JavaRandom` fallback, while corrected `CoacAI` uses a
+native Rust RNG.
 
 | Preset | Rust steps/s | Relative to baseline |
 | --- | ---: | ---: |

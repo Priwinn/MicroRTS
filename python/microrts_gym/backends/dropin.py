@@ -38,7 +38,7 @@ class MicroRTSGridModeVecEnv:
         cycle_maps=[],
         autobuild=True,
         jvm_args=[],
-        seed=0,
+        seed=None,
     ):
         if int(num_selfplay_envs) != 0:
             raise NotImplementedError("the Rust adapter is bot-only; use num_selfplay_envs=0")
@@ -53,7 +53,7 @@ class MicroRTSGridModeVecEnv:
         self.frame_skip = frame_skip
         self.ai2s = list(ai2s)
         self.ai_names = [resolve_ai(ai) for ai in self.ai2s]
-        self.seed = int(seed)
+        self.seed = int(seed) if seed is not None else None
         self.reward_weight = np.asarray(reward_weight, dtype=np.float32)
         self.microrts_path = Path(__file__).resolve().parents[3]
 

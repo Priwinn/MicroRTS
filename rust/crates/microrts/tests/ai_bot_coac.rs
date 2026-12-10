@@ -40,6 +40,11 @@ fn registry_exposes_both_java_and_short_names() {
         let ai = make_ai_with_utt(name, 7, &utt).expect("CoacAI constructs");
         assert_eq!(ai.name(), "CoacAI");
     }
+    for name in ["CoacAI", "CoacAIJava"] {
+        let ai = make_ai_with_utt(name, None, &utt).expect("unseeded CoacAI constructs");
+        assert_eq!(ai.name(), "CoacAI");
+    }
+    assert!(make_ai_with_utt("CoacAIFixed", 7, &utt).is_err());
 }
 
 #[test]
@@ -76,7 +81,7 @@ fn clone_is_a_fresh_coac() {
 #[test]
 fn first_actions_match_the_java_jar_on_8x8() {
     let (utt, gs) = state_for("8x8/basesWorkers8x8.xml");
-    let mut ai = make_ai_with_utt("CoacAI", 12345, &utt).unwrap();
+    let mut ai = make_ai_with_utt("CoacAIJava", 12345, &utt).unwrap();
     let action = ai.get_action(0, &gs).unwrap();
 
     let worker = unit_action(&action, 8);
@@ -96,7 +101,7 @@ fn first_actions_match_the_java_jar_on_8x8() {
 #[test]
 fn first_actions_match_the_java_jar_as_player_one() {
     let (utt, gs) = state_for("8x8/basesWorkers8x8.xml");
-    let mut ai = make_ai_with_utt("CoacAI", 12345, &utt).unwrap();
+    let mut ai = make_ai_with_utt("CoacAIJava", 12345, &utt).unwrap();
     let action = ai.get_action(1, &gs).unwrap();
 
     let worker = unit_action(&action, 9);
@@ -112,7 +117,7 @@ fn first_actions_match_the_java_jar_as_player_one() {
 #[test]
 fn first_actions_match_the_java_jar_on_16x16a() {
     let (utt, gs) = state_for("16x16/basesWorkers16x16A.xml");
-    let mut ai = make_ai_with_utt("CoacAI", 12345, &utt).unwrap();
+    let mut ai = make_ai_with_utt("CoacAIJava", 12345, &utt).unwrap();
     let action = ai.get_action(0, &gs).unwrap();
 
     let worker = unit_action(&action, 22);
@@ -195,7 +200,7 @@ fn game_16x16a_finishes_like_java() {
 fn gameplay_is_deterministic_across_fresh_instances() {
     fn play() -> (i32, i32, Vec<(i32, usize)>) {
         let (utt, gs) = state_for("8x8/basesWorkers8x8.xml");
-        let mut coac = make_ai_with_utt("CoacAI", 12345, &utt).unwrap();
+        let mut coac = make_ai_with_utt("CoacAIJava", 12345, &utt).unwrap();
         let mut passive = make_ai_with_utt("PassiveAI", 0, &utt).unwrap();
         let mut gs = gs;
         let mut trace = Vec::new();

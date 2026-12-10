@@ -56,8 +56,9 @@
 //!   sampling loop omits a unit it deterministically completes the joint
 //!   action, so legal unit actions are not silently dropped.
 //!
-//! All corrected variants expose both a short registry name (`<Name>Fixed`)
-//! and `ai.fixed.mcts.<Name>Fixed`. They are intentionally not part of the
+//! All corrected variants expose the unsuffixed short registry name
+//! (`<Name>`) and the scoped `ai.fixed.mcts.<Name>Fixed` alias; their faithful
+//! counterparts are `<Name>Java`. They are intentionally not part of the
 //! Java-exact standard equivalence matrix.
 
 // Java constructors naturally take many configuration arguments (time,

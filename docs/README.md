@@ -23,9 +23,10 @@ candidate branches.
 ### Correctness and Java quirks
 
 Classification of documented Java bugs/quirks/safety deviations, and the
-separate `*Fixed` corrections. The faithful ports remain the default.
+separate corrected variants. Faithful ports use the `<Name>Java` registry name;
+corrected variants use the unsuffixed `<Name>`.
 
-- [`ai/correctness/JAVA_QUIRK_CORRECTIONS.md`](ai/correctness/JAVA_QUIRK_CORRECTIONS.md) — central Bug/Quirk/Safety catalog and `*Fixed` variants.
+- [`ai/correctness/JAVA_QUIRK_CORRECTIONS.md`](ai/correctness/JAVA_QUIRK_CORRECTIONS.md) — central Bug/Quirk/Safety catalog and corrected variants.
 - [`ai/correctness/FIXED_ABSTRACTION_VARIANTS.md`](ai/correctness/FIXED_ABSTRACTION_VARIANTS.md) — abstraction/cRush/Coac/mayari audit detail.
 - [`ai/correctness/ML_QUIRK_CORRECTIONS.md`](ai/correctness/ML_QUIRK_CORRECTIONS.md) — Bayesian ML model corrections.
 

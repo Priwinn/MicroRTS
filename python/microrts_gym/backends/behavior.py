@@ -24,11 +24,11 @@ class MicroRTSVecEnv:
         map_path: str = "maps/16x16/basesWorkers16x16.xml",
         num_envs: int = 1,
         *,
-        opponent: str = "CoacAI",
+        opponent: str = "CoacAIJava",
         max_steps: int = 2000,
         partial_obs: bool = False,
         reward_weights: np.ndarray | None = None,
-        seed: int = 0,
+        seed: int | None = None,
         cycle_maps: list[str] | None = None,
         window_games: int = 100,
     ):
@@ -37,7 +37,7 @@ class MicroRTSVecEnv:
         self.max_steps = int(max_steps)
         self.partial_obs = bool(partial_obs)
         self.reward_weights = reward_weights
-        self.seed = int(seed)
+        self.seed = int(seed) if seed is not None else None
         self.rolling = deque(maxlen=window_games)
         self.cycle_maps = [resolve_map_path(path) for path in (cycle_maps or [])]
         self.next_map = cycle(self.cycle_maps)
@@ -85,8 +85,18 @@ class MicroRTSVecEnv:
         self.source[index] = env.source_mask().reshape(self.cells)
 
     def reset(self, *, seed=None, options=None):
-        if seed is not None:
+        if seed is not None and int(seed) != self.seed:
             self.seed = int(seed)
+            for index, env in enumerate(self.envs):
+                env.close()
+                self.envs[index] = make_env(
+                    self.map_paths[index],
+                    self.opponent,
+                    self.max_steps,
+                    self.partial_obs,
+                    self.seed,
+                    self.reward_weights,
+                )
         observations = []
         for index, env in enumerate(self.envs):
             observation, _ = env.reset()

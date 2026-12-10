@@ -10,14 +10,14 @@ Gym-RTS action space:
   per-minibatch Python and CUDA launch overhead.
 
 The default configuration also changes PPO dynamics relative to a
-minibatch-512 baseline: full-rollout updates, per-env auto-reset, independent
-seeds and active-cell loss normalization. See the "Training dynamics" section
-in ``docs/ai/gym/GYM_RTS.md``.
+minibatch-512 baseline: full-rollout updates, per-env auto-reset, optional
+independent env seeds and active-cell loss normalization. See the "Training
+dynamics" section in ``docs/ai/gym/GYM_RTS.md``.
 
 Pass ``--reference-dynamics`` to use batch-mean losses, shuffled epochs and
-uniform seeding. ``--minibatch 0`` keeps the reference default of 512, and
-``--epochs`` is respected, so paper settings such as
-``--minibatch 3072 --epochs 4`` can be selected.
+uniform env seeds (when ``--env-seed`` is set). ``--minibatch 0`` keeps the
+reference default of 512, and ``--epochs`` is respected, so paper settings
+such as ``--minibatch 3072 --epochs 4`` can be selected.
 
 The fast preset divides active-cell entropy by the batch size, so
 ``--entropy-coef`` keeps the paper's per-batch entropy scale. Use
@@ -54,7 +54,7 @@ from microrts_gym import MicroRTSEnv, sample_active_actions
 @dataclass
 class Config:
     map_path: str = "maps/16x16/basesWorkers16x16.xml"
-    opponent: str = "CoacAI"
+    opponent: str = "CoacAIJava"
     num_envs: int = 32
     rollout: int = 64
     max_steps: int = 2000
@@ -70,6 +70,7 @@ class Config:
     value_coef: float = 0.5
     max_grad_norm: float = 0.5
     seed: int = 0
+    env_seed: int | None = None
     reference_dynamics: bool = False
     backend: str = "native"
     train_hours: float = 0.0
@@ -122,11 +123,12 @@ class VecEnv:
         self.reference_dynamics = config.reference_dynamics
         self.rolling = deque(maxlen=config.window_games)
         self.finished_winners: list[int] = []
-        seeds = (
-            [config.seed] * config.num_envs
-            if self.reference_dynamics
-            else [config.seed + index for index in range(config.num_envs)]
-        )
+        if config.env_seed is None:
+            seeds = [None] * config.num_envs
+        elif self.reference_dynamics:
+            seeds = [config.env_seed] * config.num_envs
+        else:
+            seeds = [config.env_seed + index for index in range(config.num_envs)]
         self.envs = [
             MicroRTSEnv(
                 config.map_path,
@@ -479,6 +481,12 @@ def parse_args() -> Config:
     parser.add_argument("--value-coef", type=float, default=Config.value_coef)
     parser.add_argument("--max-grad-norm", type=float, default=Config.max_grad_norm)
     parser.add_argument("--seed", type=int, default=Config.seed)
+    parser.add_argument(
+        "--env-seed",
+        type=int,
+        default=Config.env_seed,
+        help="seed the Rust env/opponents; default is unseeded",
+    )
     parser.add_argument("--device", default=Config.device)
     parser.add_argument(
         "--backend",
@@ -530,7 +538,7 @@ def main() -> None:
             max_steps=config.max_steps,
             partial_obs=False,
             reward_weights=None,
-            seed=config.seed,
+            seed=config.env_seed,
             reference_dynamics=config.reference_dynamics,
             window_games=config.window_games,
         )

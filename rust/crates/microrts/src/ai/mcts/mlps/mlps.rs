@@ -345,11 +345,7 @@ impl AI for MLPSMCTS {
     }
 
     fn name(&self) -> &'static str {
-        if self.fixes.is_faithful() {
-            "MLPSMCTS"
-        } else {
-            "MLPSMCTSFixed"
-        }
+        "MLPSMCTS"
     }
 
     fn get_parameters(&self) -> Vec<ParameterSpecification> {
@@ -507,7 +503,7 @@ impl AI for MLPSMCTSFixed {
     }
 
     fn name(&self) -> &'static str {
-        "MLPSMCTSFixed"
+        "MLPSMCTS"
     }
 
     fn get_parameters(&self) -> Vec<ParameterSpecification> {

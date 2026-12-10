@@ -304,7 +304,7 @@ impl AI for WorkerRushPlusPlusFixed {
     }
 
     fn name(&self) -> &'static str {
-        "WorkerRushPlusPlusFixed"
+        "WorkerRushPlusPlus"
     }
 
     fn get_parameters(&self) -> Vec<ParameterSpecification> {

@@ -1,8 +1,9 @@
 # Fixed vs faithful win rates (16x16, 100 ms)
 
-Head-to-head results for every corrected `*Fixed` controller against its
-faithful counterpart, using Java’s tournament time-budget convention through
-the ported `AIWithComputationBudget` trait.
+Head-to-head results for every corrected controller against its faithful
+counterpart, using Java’s tournament time-budget convention through the ported
+`AIWithComputationBudget` trait. Pair names are base names: faithful is
+`<Pair>Java`, corrected is the unsuffixed `<Pair>`.
 
 ## Setup
 
@@ -20,7 +21,7 @@ the ported `AIWithComputationBudget` trait.
   [`ai_fixed_winrate_16x16.summary.csv`](data/ai_fixed_winrate_16x16.summary.csv).
 - Harness: `rust/scripts/ai_fixed_winrate.ps1`.
 
-`ABCD`/`ABCDFixed` is **not** time-limited: it implements neither
+`ABCDJava`/`ABCD` is **not** time-limited: it implements neither
 `AIWithComputationBudget` nor `InterruptibleAI`, so a 100 ms cap cannot apply
 (the same is true in Java). It was excluded from the 100 ms matrix and run
 separately with its bounded depth-2 / 10-cycle-playout setting; that row is
@@ -76,11 +77,11 @@ A `draw` means the 4000-cycle cap was reached with no winner.
 
 ## Interpretation
 
-- **Clear fixed advantages:** `CRush_V1Fixed` (4–0), `DropletFixed` (3–1),
-  `PuppetSearchABFixed` (3–1), `PuppetSearchMCTSFixed` (6–1–1 over two runs),
-  and `UCTUnitActionsFixed` (3–0–1). These fixes change decisions enough to
+- **Clear fixed advantages:** `CRush_V1` (4–0), `Droplet` (3–1),
+  `PuppetSearchAB` (3–1), `PuppetSearchMCTS` (6–1–1 over two runs),
+  and `UCTUnitActions` (3–0–1). These fixes change decisions enough to
   matter at this map and budget.
-- **Clear faithful advantage:** `MixedBotFixed` lost 1–3 and `BS2_NaiveMCTSFixed`
+- **Clear faithful advantage:** `MixedBot` lost 1–3 and `BS2_NaiveMCTS`
   lost 0–2–2. Fixing the documented bugs does not guarantee a stronger player;
   some “bugs” were competitively useful, and the fixed variants spend time on
   work the faithful versions skip.
@@ -91,7 +92,7 @@ A `draw` means the 4000-cycle cap was reached with no winner.
 - **All draws:** UCT, the ranged rushes/defenses, Mayari, IDABCD, randomized
   minimax, and bounded ABCD never resolved within 4000 cycles. This is either a
   defensive equilibrium or the 100 ms cap making both sides equally shallow.
-- **`ABCDFixed` cannot be tested under a 100 ms cap.** Plain `ABCD` is a
+- **`ABCD` (corrected) cannot be tested under a 100 ms cap.** Plain `ABCD` is a
   complete depth-4 search with no budget or interruption point; it can take
   minutes per decision on 16x16. The separate bounded run (depth 2, 10-cycle
   playouts) produced four draws.

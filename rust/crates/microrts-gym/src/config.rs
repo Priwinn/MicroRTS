@@ -58,7 +58,7 @@ pub enum OpponentConfig {
     #[default]
     Passive,
     /// A scripted controller from the `microrts` AI registry, e.g.
-    /// `ai.abstraction.WorkerRush` or `CoacAI`.
+    /// `ai.abstraction.WorkerRush` or `CoacAIJava`.
     Scripted(String),
     /// The caller supplies the opponent action through
     /// [`crate::GymRtsEnv::step_grid_both`] / `step_units_both`.

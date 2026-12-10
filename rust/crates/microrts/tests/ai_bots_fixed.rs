@@ -83,12 +83,12 @@ impl AI for EmptyAI {
 fn fixed_variants_are_registered_by_short_and_namespaced_names() {
     let utt = utt();
     for (name, expected) in [
-        ("IzanagiFixed", "IzanagiFixed"),
-        ("ai.fixed.izanagi.Izanagi", "IzanagiFixed"),
-        ("MixedBotFixed", "MixedBotFixed"),
-        ("ai.fixed.mixedbot.MixedBot", "MixedBotFixed"),
-        ("TiamatFixed", "TiamatFixed"),
-        ("ai.fixed.tiamat.Tiamat", "TiamatFixed"),
+        ("Izanagi", "Izanagi"),
+        ("ai.fixed.izanagi.Izanagi", "Izanagi"),
+        ("MixedBot", "MixedBot"),
+        ("ai.fixed.mixedbot.MixedBot", "MixedBot"),
+        ("Tiamat", "Tiamat"),
+        ("ai.fixed.tiamat.Tiamat", "Tiamat"),
     ] {
         let ai = make_ai_with_utt(name, 7, &utt).unwrap();
         assert_eq!(ai.name(), expected, "{name}");

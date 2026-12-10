@@ -24,7 +24,7 @@ class TrainingEnv:
         max_steps: int,
         partial_obs: bool,
         reward_weights: np.ndarray | None,
-        seed: int,
+        seed: int | None,
         reference_dynamics: bool,
         window_games: int = 100,
     ) -> None:

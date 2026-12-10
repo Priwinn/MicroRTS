@@ -150,49 +150,31 @@ fn fixed_build_refuses_a_missing_position() {
 fn fixed_rush_defense_and_crush_registry_names() {
     let utt = utt();
     let cases = [
-        ("WorkerRushFixed", "ai.fixed.abstraction.WorkerRushFixed"),
-        ("LightRushFixed", "ai.fixed.abstraction.LightRushFixed"),
-        ("HeavyRushFixed", "ai.fixed.abstraction.HeavyRushFixed"),
-        ("RangedRushFixed", "ai.fixed.abstraction.RangedRushFixed"),
+        ("WorkerRush", "ai.fixed.abstraction.WorkerRushFixed"),
+        ("LightRush", "ai.fixed.abstraction.LightRushFixed"),
+        ("HeavyRush", "ai.fixed.abstraction.HeavyRushFixed"),
+        ("RangedRush", "ai.fixed.abstraction.RangedRushFixed"),
+        ("WorkerDefense", "ai.fixed.abstraction.WorkerDefenseFixed"),
+        ("LightDefense", "ai.fixed.abstraction.LightDefenseFixed"),
+        ("HeavyDefense", "ai.fixed.abstraction.HeavyDefenseFixed"),
+        ("RangedDefense", "ai.fixed.abstraction.RangedDefenseFixed"),
+        ("CRush_V1", "ai.fixed.abstraction.CRush_V1Fixed"),
+        ("CRush_V2", "ai.fixed.abstraction.CRush_V2Fixed"),
         (
-            "WorkerDefenseFixed",
-            "ai.fixed.abstraction.WorkerDefenseFixed",
-        ),
-        (
-            "LightDefenseFixed",
-            "ai.fixed.abstraction.LightDefenseFixed",
-        ),
-        (
-            "HeavyDefenseFixed",
-            "ai.fixed.abstraction.HeavyDefenseFixed",
-        ),
-        (
-            "RangedDefenseFixed",
-            "ai.fixed.abstraction.RangedDefenseFixed",
-        ),
-        ("CRush_V1Fixed", "ai.fixed.abstraction.CRush_V1Fixed"),
-        ("CRush_V2Fixed", "ai.fixed.abstraction.CRush_V2Fixed"),
-        (
-            "WorkerRushPlusPlusFixed",
+            "WorkerRushPlusPlus",
             "ai.fixed.abstraction.WorkerRushPlusPlusFixed",
         ),
-        (
-            "POWorkerRushFixed",
-            "ai.fixed.abstraction.POWorkerRushFixed",
-        ),
-        ("POLightRushFixed", "ai.fixed.abstraction.POLightRushFixed"),
-        ("POHeavyRushFixed", "ai.fixed.abstraction.POHeavyRushFixed"),
-        (
-            "PORangedRushFixed",
-            "ai.fixed.abstraction.PORangedRushFixed",
-        ),
-        ("CoacAIFixed", "ai.fixed.coac.CoacAIFixed"),
-        ("MayariFixed", "ai.fixed.mayari.MayariFixed"),
+        ("POWorkerRush", "ai.fixed.abstraction.POWorkerRushFixed"),
+        ("POLightRush", "ai.fixed.abstraction.POLightRushFixed"),
+        ("POHeavyRush", "ai.fixed.abstraction.POHeavyRushFixed"),
+        ("PORangedRush", "ai.fixed.abstraction.PORangedRushFixed"),
+        ("CoacAI", "ai.fixed.coac.CoacAIFixed"),
+        ("Mayari", "ai.fixed.mayari.MayariFixed"),
     ];
     for (short, scoped) in cases {
         let a = make_ai_with_utt(short, 7, &utt).expect("short name");
         let b = make_ai_with_utt(scoped, 7, &utt).expect("scoped name");
-        assert_eq!(a.name(), short);
+        assert_eq!(a.name(), b.name());
         assert_eq!(b.name(), short);
     }
 }
@@ -200,21 +182,21 @@ fn fixed_rush_defense_and_crush_registry_names() {
 #[test]
 fn fixed_rush_and_defense_smoke_games_are_legal() {
     let fixed_names = [
-        "WorkerRushFixed",
-        "LightRushFixed",
-        "HeavyRushFixed",
-        "RangedRushFixed",
-        "WorkerDefenseFixed",
-        "LightDefenseFixed",
-        "HeavyDefenseFixed",
-        "RangedDefenseFixed",
-        "CRush_V1Fixed",
-        "CRush_V2Fixed",
-        "WorkerRushPlusPlusFixed",
-        "POWorkerRushFixed",
-        "POLightRushFixed",
-        "POHeavyRushFixed",
-        "PORangedRushFixed",
+        "WorkerRush",
+        "LightRush",
+        "HeavyRush",
+        "RangedRush",
+        "WorkerDefense",
+        "LightDefense",
+        "HeavyDefense",
+        "RangedDefense",
+        "CRush_V1",
+        "CRush_V2",
+        "WorkerRushPlusPlus",
+        "POWorkerRush",
+        "POLightRush",
+        "POHeavyRush",
+        "PORangedRush",
     ];
     for name in fixed_names {
         let utt = utt();
@@ -402,7 +384,7 @@ fn coac_fixed_barracks_position_respects_terrain() {
 
 #[test]
 fn coac_and_mayari_fixed_smoke_games_are_legal() {
-    for name in ["CoacAIFixed", "MayariFixed"] {
+    for name in ["CoacAI", "Mayari"] {
         let utt = utt();
         let gs = load_state("maps/8x8/basesWorkers8x8.xml");
         let mut ai = make_ai_with_utt(name, 12345, &utt).unwrap();
