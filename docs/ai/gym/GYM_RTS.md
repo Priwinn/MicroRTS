@@ -224,6 +224,13 @@ implement the paper's LR annealing, clipped value loss or GridNet architecture.
 The released paper code defaults to `maps/16x16/basesWorkers16x16A.xml`, which
 this repository provides; the paper text also mentions a 6x6 map.
 
+The training loop keeps active-cell data compact on the host, so full action
+masks and action tensors are never copied to the GPU and the update avoids a
+per-minibatch GPU `nonzero`. It also uses pinned observation transfers, manual
+log-prob/entropy computation, and CUDA fused Adam. The corresponding ablation
+switches are `--no-pinned-transfer`, `--no-manual-entropy` and
+`--no-fused-adam`.
+
 Earlier throughput and training numbers from the superseded reference/fast
 implementations have been removed. Rerun `python/examples/ppo.py` on this
 commit for current measurements; use `--eval-games 100` for a post-training

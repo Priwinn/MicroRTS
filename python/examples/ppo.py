@@ -79,6 +79,9 @@ class Config:
     eval_max_steps: int = 2000
     eval_seed: int = 10_000
     save_model: str = ""
+    pinned_transfer: bool = True
+    manual_entropy: bool = True
+    fused_adam: bool = True
     device: str = "cuda" if torch.cuda.is_available() else "cpu"
 
 
@@ -103,11 +106,24 @@ class Policy(nn.Module):
         return logits, value
 
 
+def build_optimizer(policy: Policy, config: Config, device: torch.device):
+    kwargs = {"lr": config.learning_rate, "eps": 1e-5}
+    if config.fused_adam and device.type == "cuda":
+        try:
+            return torch.optim.Adam(policy.parameters(), fused=True, **kwargs)
+        except (TypeError, RuntimeError):
+            pass
+    return torch.optim.Adam(policy.parameters(), **kwargs)
+
+
 class Batch(NamedTuple):
     observations: torch.Tensor
-    masks: torch.Tensor
-    sources: torch.Tensor
-    actions: torch.Tensor
+    # Active cells are kept compact on the host: only these rows are needed by
+    # the PPO loss, so the full mask/action tensors are never copied to the GPU.
+    active_rows: torch.Tensor
+    active_cells: torch.Tensor
+    active_actions: torch.Tensor
+    active_masks: torch.Tensor
     log_probs: torch.Tensor
     values: torch.Tensor
     rewards: torch.Tensor
@@ -232,29 +248,55 @@ def sample_actions(policy, env: VecEnv, rng: np.random.Generator):
     return actions.reshape(env.num_envs, env.cells, -1), log_probs, value
 
 
+def _concat_active(parts, width: int, dtype) -> torch.Tensor:
+    if not parts:
+        return torch.empty((0, width), dtype=dtype)
+    return torch.from_numpy(np.concatenate(parts, axis=0))
+
+
 def collect(policy, env: VecEnv, config: Config, rng: np.random.Generator) -> Batch:
     device = next(policy.parameters()).device
     steps, envs = config.rollout, config.num_envs
-    observations = np.empty(
-        (steps, envs, env.height, env.width, env.channels), dtype=np.uint8
-    )
-    masks = np.empty((steps, envs, env.cells, env.mask_dim), dtype=np.uint8)
-    sources = np.empty((steps, envs, env.cells), dtype=np.uint8)
-    actions = np.empty((steps, envs, env.cells, len(env.action_dims)), dtype=np.int64)
+    cells = env.cells
+    action_dim = len(env.action_dims)
+    observation_shape = (steps, envs, env.height, env.width, env.channels)
+    if config.pinned_transfer and device.type == "cuda":
+        # Keep the rollout in pinned host memory so the single transfer at the
+        # end of collection can run asynchronously.
+        observation_storage = torch.empty(
+            observation_shape, dtype=torch.uint8, pin_memory=True
+        )
+        observations = observation_storage.numpy()
+    else:
+        observation_storage = None
+        observations = np.empty(observation_shape, dtype=np.uint8)
     log_probs = np.empty((steps, envs), dtype=np.float32)
     values = np.empty((steps, envs), dtype=np.float32)
     rewards = np.empty((steps, envs), dtype=np.float32)
     dones = np.empty((steps, envs), dtype=bool)
+    active_rows: list[np.ndarray] = []
+    active_cells: list[np.ndarray] = []
+    active_actions: list[np.ndarray] = []
+    active_masks: list[np.ndarray] = []
     active_total = 0
 
     for step in range(steps):
         observations[step] = env.obs
-        masks[step] = env.mask
-        sources[step] = env.source
-        active_total += int(env.source.sum())
-        actions[step], log_probs[step], value = sample_actions(policy, env, rng)
+        source = env.source.reshape(-1)
+        active = np.flatnonzero(source)
+        if active.size:
+            rows = step * envs + active // cells
+            active_rows.append(rows.astype(np.int64))
+            active_cells.append((active % cells).astype(np.int64))
+            active_masks.append(env.mask.reshape(-1, env.mask_dim)[active])
+        active_total += int(active.size)
+        actions_step, log_probs[step], value = sample_actions(policy, env, rng)
+        if active.size:
+            active_actions.append(
+                actions_step.reshape(-1, action_dim)[active]
+            )
         values[step] = value.cpu().numpy()
-        rewards[step], dones[step] = env.step(actions[step])
+        rewards[step], dones[step] = env.step(actions_step)
 
     with torch.inference_mode():
         last_observation = (
@@ -264,11 +306,23 @@ def collect(policy, env: VecEnv, config: Config, rng: np.random.Generator) -> Ba
 
     return Batch(
         observations=(
-            torch.from_numpy(observations).permute(0, 1, 4, 2, 3).to(device).float()
+            (
+                observation_storage
+                if observation_storage is not None
+                else torch.from_numpy(observations)
+            )
+            .permute(0, 1, 4, 2, 3)
+            .to(device, non_blocking=True)
+            .float()
         ),
-        masks=torch.from_numpy(masks).to(device).bool(),
-        sources=torch.from_numpy(sources).to(device).bool().reshape(steps * envs, -1),
-        actions=torch.from_numpy(actions).to(device),
+        active_rows=torch.from_numpy(
+            np.concatenate(active_rows) if active_rows else np.empty(0, dtype=np.int64)
+        ),
+        active_cells=torch.from_numpy(
+            np.concatenate(active_cells) if active_cells else np.empty(0, dtype=np.int64)
+        ),
+        active_actions=_concat_active(active_actions, action_dim, torch.int64),
+        active_masks=_concat_active(active_masks, env.mask_dim, torch.uint8).bool(),
         log_probs=torch.from_numpy(log_probs).to(device),
         values=torch.from_numpy(values).to(device),
         rewards=torch.from_numpy(rewards).to(device),
@@ -303,49 +357,77 @@ def ppo_update(policy, optimizer, batch: Batch, env: VecEnv, config: Config) -> 
     returns = returns.reshape(-1)
 
     observations = batch.observations.reshape(total, *batch.observations.shape[2:])
-    masks = batch.masks.reshape(total, env.cells, env.mask_dim)
-    actions = batch.actions.reshape(total, env.cells, len(env.action_dims))
     log_probs = batch.log_probs.reshape(total)
+    active_rows = batch.active_rows
+    active_cells = batch.active_cells
+    active_actions = batch.active_actions
+    active_masks = batch.active_masks
 
     minibatch = config.minibatch or (512 if config.reference_dynamics else total)
     epochs = config.epochs
     for _ in range(epochs):
-        order = (
-            torch.randperm(total, device=device)
-            if config.reference_dynamics
-            else None
-        )
+        order = torch.randperm(total) if config.reference_dynamics else None
         for start in range(0, total, minibatch):
             end = min(start + minibatch, total)
-            index = order[start:end] if order is not None else slice(start, end)
-            source = batch.sources[index].reshape(-1)
-            active = source.nonzero(as_tuple=False).squeeze(1)
-            active_mask = masks[index].reshape(-1, env.mask_dim)[active]
-            active_action = actions[index].reshape(-1, len(env.action_dims))[active]
-            active_env = active // env.cells
+            if order is None:
+                index_gpu = slice(start, end)
+                selected = (active_rows >= start) & (active_rows < end)
+                local_rows = active_rows[selected] - start
+                local_cells = active_cells[selected]
+            else:
+                index_cpu = order[start:end]
+                index_gpu = index_cpu.to(device, non_blocking=True)
+                row_to_local = torch.full((total,), -1, dtype=torch.long)
+                row_to_local[index_cpu] = torch.arange(
+                    end - start, dtype=torch.long
+                )
+                local = row_to_local[active_rows]
+                selected = local >= 0
+                local_rows = local[selected]
+                local_cells = active_cells[selected]
 
-            logits, new_values = policy(observations[index])
+            flat_local = (local_rows * env.cells + local_cells).to(
+                device, non_blocking=True
+            )
+            active_env = local_rows.to(device, non_blocking=True)
+            active_action = active_actions[selected].to(device, non_blocking=True)
+            active_mask = active_masks[selected].to(device, non_blocking=True)
+
+            logits, new_values = policy(observations[index_gpu])
             new_log_probs = torch.zeros(end - start, device=device)
             entropy = torch.zeros(end - start, device=device)
-            if active.numel():
+            if active_env.numel():
                 offset = 0
                 for head, dim in enumerate(env.action_dims):
                     head_logits = logits[head].reshape(
                         (end - start) * env.cells, dim
-                    )[active]
-                    distribution = Categorical(
-                        logits=masked_logits(
-                            head_logits, active_mask[:, offset : offset + dim]
+                    )[flat_local]
+                    masked = masked_logits(
+                        head_logits, active_mask[:, offset : offset + dim]
+                    )
+                    if config.manual_entropy:
+                        head_log_probs = masked - torch.logsumexp(
+                            masked, dim=-1, keepdim=True
                         )
-                    )
-                    new_log_probs.index_add_(
-                        0, active_env, distribution.log_prob(active_action[:, head])
-                    )
-                    entropy.index_add_(0, active_env, distribution.entropy())
+                        chosen = head_log_probs.gather(
+                            1, active_action[:, head].unsqueeze(1)
+                        ).squeeze(1)
+                        new_log_probs.index_add_(0, active_env, chosen)
+                        head_probs = head_log_probs.exp()
+                        head_entropy = -(head_probs * head_log_probs).sum(dim=-1)
+                        entropy.index_add_(0, active_env, head_entropy)
+                    else:
+                        distribution = Categorical(logits=masked)
+                        new_log_probs.index_add_(
+                            0,
+                            active_env,
+                            distribution.log_prob(active_action[:, head]),
+                        )
+                        entropy.index_add_(0, active_env, distribution.entropy())
                     offset += dim
 
-            ratio = torch.exp(new_log_probs - log_probs[index])
-            advantage = advantages[index]
+            ratio = torch.exp(new_log_probs - log_probs[index_gpu])
+            advantage = advantages[index_gpu]
             if config.reference_dynamics:
                 advantage = (advantage - advantage.mean()) / (
                     advantage.std() + 1e-8
@@ -354,7 +436,7 @@ def ppo_update(policy, optimizer, batch: Batch, env: VecEnv, config: Config) -> 
                 ratio * advantage,
                 torch.clamp(ratio, 1.0 - config.clip, 1.0 + config.clip) * advantage,
             )
-            value_loss = 0.5 * F.mse_loss(new_values, returns[index])
+            value_loss = 0.5 * F.mse_loss(new_values, returns[index_gpu])
             if config.reference_dynamics:
                 policy_loss = -surrogate.mean()
                 entropy_mean = entropy.mean()
@@ -489,6 +571,24 @@ def parse_args() -> Config:
     )
     parser.add_argument("--device", default=Config.device)
     parser.add_argument(
+        "--no-fused-adam",
+        dest="fused_adam",
+        action="store_false",
+        help="use the standard Adam implementation instead of the CUDA fused one",
+    )
+    parser.add_argument(
+        "--no-pinned-transfer",
+        dest="pinned_transfer",
+        action="store_false",
+        help="use pageable host memory for the rollout transfer",
+    )
+    parser.add_argument(
+        "--no-manual-entropy",
+        dest="manual_entropy",
+        action="store_false",
+        help="use torch.distributions.Categorical instead of manual log-probs",
+    )
+    parser.add_argument(
         "--backend",
         choices=["native", "dropin", "behavior", "fast"],
         default=Config.backend,
@@ -543,9 +643,7 @@ def main() -> None:
             window_games=config.window_games,
         )
     policy = Policy(env.channels, env.action_dims, config.width).to(device)
-    optimizer = torch.optim.Adam(
-        policy.parameters(), lr=config.learning_rate, eps=1e-5
-    )
+    optimizer = build_optimizer(policy, config, device)
 
     # Warm up CUDA kernels and the optimizer before timing.
     ppo_update(policy, optimizer, collect(policy, env, config, rng), env, config)
