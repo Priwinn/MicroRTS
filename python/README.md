@@ -63,14 +63,9 @@ actions, log_probs = sample_active_actions(
 ```
 
 `python/examples/ppo.py` is a complete GPU PPO example using this sampler and
-a full-rollout minibatch. It typically reaches 9,000-9,900 steps/s with 32
-environments on an RTX 3080, versus 2,835 for the same network sampling every
-cell.
-
-The example also changes PPO dynamics (full-rollout updates, per-env reset,
-independent seeds, active-cell loss normalization). See "Training dynamics" in
-`docs/ai/gym/GYM_RTS.md`; the throughput numbers are not a sample-efficiency
-claim.
+a full-rollout minibatch. The earlier throughput numbers from the superseded
+reference/fast implementations have been removed; rerun the example on this
+commit for current measurements.
 
 For controlled comparisons, add `--reference-dynamics`. It keeps the original
 minibatch-512, shuffled, uniform-seed and batch-mean settings while retaining
@@ -99,18 +94,10 @@ python python/examples/ppo.py --backend behavior
 python python/examples/ppo.py --backend fast
 ```
 
-`--reference-dynamics` applies to all three. Short 32-env comparison
-(64-step rollout, 10 updates; median of 3 runs, relative numbers only):
-
-| Backend | Steps/s | Range |
-| --- | ---: | ---: |
-| native | 9,521 | 9,457-9,548 |
-| drop-in | 7,235 | 7,227-7,427 |
-| behavior | 8,484 | 8,293-8,512 |
-| fast | 9,399 | 9,179-9,475 |
-
-The drop-in/behavior wrappers pay for the old int32/stacked API; the fast
-wrapper keeps the preallocated uint8 path and is within ~1% of native.
+`--reference-dynamics` applies to all three. The earlier backend throughput
+comparison used the superseded reference/fast implementations and has been
+removed; measure the current tree with `python/examples/bench.py` or
+`python/examples/ppo.py`.
 
 The native module is built from `rust/crates/microrts-py` by maturin. See
 `docs/ai/gym/GYM_RTS.md` for the full observation/action/reward contract.

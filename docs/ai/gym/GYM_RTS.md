@@ -206,171 +206,27 @@ Feature differences at this point:
 - Rust package: Gymnasium API, native masks/observations, `MicroRTSVecEnv`,
   `Agent`/`run_match`/`list_agents`; no rendering or PettingZoo wrapper yet.
 
-## Training throughput (PPO)
+## Training
 
-The env-step gain does not translate linearly into training throughput because
-the CPU policy forward/backward dominates. Both runs use the same small CNN
-(two 3x3 conv layers, 32 channels, seven per-cell policy heads plus a value
-head), PPO with 2 epochs, gamma 0.99, lambda 0.95, clip 0.2 and entropy 0.01,
-on CPU PyTorch with 4 threads.
+`python/examples/ppo.py` is the training example. It keeps the active-cell CPU
+sampler and preallocated rollout buffers, and supports two presets:
 
-### Single environment
+- `--reference-dynamics`: batch-mean losses, shuffled epochs, uniform env
+  seeds, per-minibatch advantage normalization, `0.5 * MSE` value loss and
+  Adam `eps=1e-5`.
+- fast default: full-rollout minibatch, sequential minibatches, and env seeds
+  offset by environment index when `--env-seed` is set.
 
-Rollout 128 steps, minibatch 32, 8 updates (1024 steps total):
+Both presets use per-env auto-reset and `max_steps=2000`. `--seed` controls
+Python/NumPy/Torch/action sampling; `--env-seed` controls the Rust environment
+and opponents, and both default to unseeded. The reference preset does not
+implement the paper's LR annealing, clipped value loss, GridNet architecture or
+6x6 map.
 
-| Backend | Steps/s | Total | Rollout | Update |
-| --- | ---: | ---: | ---: | ---: |
-| Rust | **273.9** | 3.739 s | 2.454 s | 1.285 s |
-| Java (JPype) | 201.6 | 5.080 s | 3.548 s | 1.531 s |
-| Speedup | **1.36x** | 1.36x | 1.45x | 1.19x |
-
-### Vectorized, 8 environments
-
-32-step rollouts, minibatch 128, 8 updates (2048 steps total):
-
-| Backend | Steps/s | Total | Rollout | Update |
-| --- | ---: | ---: | ---: | ---: |
-| Rust | **470.9** | 4.349 s | 2.091 s | 2.258 s |
-| Java (JPype) | 405.8 | 5.047 s | 2.800 s | 2.246 s |
-| Speedup | **1.16x** | 1.16x | 1.34x | ~1.00x |
-
-With vectorization the learner is ~50% of the loop, so the env-only 37x
-advantage shrinks to **1.16x end-to-end** on CPU. The rollout portion is 1.34x
-faster; the PPO update is identical. A larger network or GPU training would
-shift the balance further toward the learner; a smaller network or many
-parallel CPU workers would expose more of the Rust env advantage.
-
-### GPU, 32 environments
-
-RTX 3080 12 GB, CUDA 12.8, torch 2.11.0+cu128 in both environments. 64-step
-rollouts, minibatch 512, 8 updates (16,384 steps). CUDA synchronization is
-included in every timing.
-
-| Backend | Steps/s | Total | Rollout | Update | Init |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| Rust | **2,835** | 5.780 s | 4.611 s | 1.169 s | 0.045 s |
-| Java (JPype) | 1,695 | 9.669 s | 8.412 s | 1.256 s | 0.934 s |
-| Speedup | **1.67x** | 1.67x | 1.82x | 1.07x | 20.8x |
-
-The GPU update is ~2x faster than the CPU update, and the whole loop is
-~6x faster for Rust and ~4.2x for Java compared with the 8-env CPU loop. The
-backend difference is now clearer in rollout collection (1.82x), but the
-policy forward and host↔device transfers still dominate: the Java env accounts
-for roughly 3.8 s of its 9.7 s loop. Pinned-memory/async transfers and a larger
-network would change the split, but the env-only 37x still does not translate
-into a 37x training speedup.
-
-### Python-side training optimizations
-
-Profiling a 32-environment GPU step showed that the environment was not the
-bottleneck:
-
-| Component | Time |
-| --- | ---: |
-| `Categorical` sampling (seven heads, all 256 cells) | 4.70 ms |
-| Policy forward | 0.51 ms |
-| Env step + observation/mask/source stacking | 0.31 ms |
-| Mask transfer | 0.08 ms |
-| Total `sample_actions` | 5.44 ms |
-
-Only about two cells per environment contain an idle unit at reset, but the
-baseline sampled every map cell. Two changes remove that waste:
-
-1. **Sample active cells on the CPU.** Index the source mask, gather only those
-   logit rows to the host, and sample with NumPy. `Categorical` costs roughly
-   380 us per head even for 64 rows because fixed CUDA launch overhead
-   dominates; the NumPy path samples all seven components in about 150 us. The
-   sampling step drops from 5.79 ms to 1.20 ms (~4.8x). The CPU log-probs match
-   torch within 2e-6.
-2. **Use a large PPO minibatch.** Per-minibatch Python/CUDA overhead dominates
-   at 512 samples: 120 ms per update versus 60 ms at 2048 with two epochs.
-   Using the full rollout with sequential indices and active-row gathering
-   reduces the update from 1.17 s to about 0.5 s per 16,384 steps.
-
-End-to-end, with preallocated rollout buffers and active-row gathering in the
-update:
-
-| Configuration | Rust steps/s | Java steps/s |
-| --- | ---: | ---: |
-| Baseline (GPU sampling every cell, minibatch 512) | 2,835 | 1,695 |
-| Active-cell CPU sampling, full-rollout minibatch | ~8,000 | 3,030 |
-| Preallocated buffers + active-first update | **~9,500** (9,000-9,900) | not measured |
-
-For Rust, the optimized loop spends about 1.22 s in rollout and 0.51 s in the
-update for 16,384 steps, versus 4.61 s + 1.17 s at baseline. Java remains
-rollout-bound at roughly 4.8 s because each JPype environment step costs far
-more than Rust's.
-
-`sample_active_actions` is exported from `microrts_gym`; the complete loop is
-in `python/examples/ppo.py`. The active set grows with army size, so measure on
-your map; CPU sampling cost scales with source cells rather than all map cells.
-
-### Training dynamics
-
-The throughput table mixes implementation changes with PPO and benchmark
-changes. Only the implementation changes are dynamics-neutral:
-
-- **Neutral:** active-cell CPU sampling, preallocated rollout buffers,
-  active-row gathering, `inference_mode` and `zero_grad(set_to_none=True)`.
-  Sampling is distributionally equivalent to the GPU path; the RNG stream and
-  float ordering differ, giving log-prob differences around 2e-6.
-- **Algorithmic or benchmark changes:** minibatch size, reset semantics,
-  seeding, entropy normalization and policy-loss normalization.
-
-Differences between the original baseline and `python/examples/ppo.py`:
-
-| Change | Effect |
-| --- | --- |
-| Minibatch 512 -> full rollout (or `--minibatch`) | fewer, larger updates; lower gradient noise |
-| Unseeded envs -> optional `--env-seed` | fast mode uses seed + index to decorrelate envs |
-| `entropy.mean()` -> `entropy.sum() / batch_size` | same per-batch scale; inactive rows contribute zero |
-| `surrogate.mean()` -> active-env mean | scales the policy gradient by batch / active-env count when envs are idle |
-| Shuffle -> sequential minibatches | neutral for a full batch; matters for smaller minibatches |
-
-Both modes reset only the finished environment, matching the vendored
-MicroRTS-Py `step_wait`.
-
-`python/examples/ppo.py --reference-dynamics` selects batch-mean losses,
-shuffled epochs and uniform seeding. It keeps the CPU sampler and
-preallocated buffers; `--minibatch 0` keeps the reference default of 512, and
-`--epochs` is respected, so paper settings such as
-`--minibatch 3072 --epochs 4` can be selected. The reference preset also uses
-`max_steps=2000`, per-minibatch advantage normalization, `0.5 * MSE` value loss
-and Adam `eps=1e-5`. It does not implement the paper's LR annealing, clipped
-value loss, GridNet architecture or the 6x6 map; those are not in the current
-source.
-
-The original Java wrapper has no environment seed: `reset([0] * N)` passes
-player ids, not seeds, and `ppo_gridnet.py` seeds only Python/NumPy/Torch. Java
-CoacAI also falls back to a time-seeded `Random` on A* failure. The Rust port
-now matches that default: `MicroRTSEnv(seed=None)` and both PPO seed flags are
-unseeded. Passing `--env-seed` makes runs reproducible, with uniform seeds in
-reference mode and `seed + index` in fast mode; a seeded faithful
-`CoacAIJava` uses its `JavaRandom` fallback, while corrected `CoacAI` uses a
-native Rust RNG.
-
-| Preset | Rust steps/s | Relative to baseline |
-| --- | ---: | ---: |
-| Reference dynamics (`--reference-dynamics`) | 7,700-7,950 | ~2.7x |
-| Fast default | 9,000-9,900 | ~3.35x |
-
-Fast mode divides active-cell entropy by the batch size, so `--entropy-coef`
-keeps the paper's per-batch scale. The policy loss still averages over active
-environments. The reference preset is the one to use for controlled
-comparisons; the fast preset's additional ~1.2x comes from the dynamics-changing
-settings above. Use `--eval-games 100` to measure win rate against the
-configured opponent after training, and `--train-hours` to stop long runs with
-time left for evaluation.
-
-Caveats: the CPU runs use Python 3.13 + torch 2.15 (Rust) and Python 3.10 +
-torch 2.14 (Java); the GPU runs use torch 2.11.0+cu128 in both. One process,
-one GPU. The Java numbers include JPype/JVM overhead while the Rust numbers
-include PyO3/NumPy conversion. The PPO network is a small local benchmark, not
-the full MicroRTS-Py gridnet architecture. The Rust figures are from
-`python/examples/ppo.py` with and without `--reference-dynamics`; the Java
-figure uses the same sampling and minibatch changes without the preallocated
-buffers or the example's reset, seeding and loss-normalization changes.
-
+Earlier throughput and training numbers from the superseded reference/fast
+implementations have been removed. Rerun `python/examples/ppo.py` on this
+commit for current measurements; use `--eval-games 100` for a post-training
+win rate and `--save-model` to keep the policy.
 ## Relation to MicroRTS-Py
 
 - Same 29-plane full observation concept and per-cell multi-discrete action.
