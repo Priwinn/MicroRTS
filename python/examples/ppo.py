@@ -138,6 +138,8 @@ class VecEnv:
     def __init__(self, config: Config) -> None:
         self.reference_dynamics = config.reference_dynamics
         self.rolling = deque(maxlen=config.window_games)
+        self.rolling_shaped = deque(maxlen=config.window_games)
+        self.episode_returns = np.zeros(config.num_envs, dtype=np.float64)
         self.finished_winners: list[int] = []
         if config.env_seed is None:
             seeds = [None] * config.num_envs
@@ -170,6 +172,7 @@ class VecEnv:
         self.reset()
 
     def reset(self) -> None:
+        self.episode_returns.fill(0.0)
         for index, env in enumerate(self.envs):
             self.obs[index], _ = env.reset()
             self._refresh_masks(index, env)
@@ -184,6 +187,7 @@ class VecEnv:
         self.finished_winners = []
         for index, (env, action) in enumerate(zip(self.envs, actions)):
             observation, reward, terminated, truncated, _ = env.step(action.reshape(-1))
+            self.episode_returns[index] += float(reward)
             done = bool(terminated or truncated)
             if terminated:
                 self.finished_winners.append(int(env.winner))
@@ -191,6 +195,8 @@ class VecEnv:
                 # A max-step truncation is scored as a draw.
                 self.finished_winners.append(-1)
             if done:
+                self.rolling_shaped.append(float(self.episode_returns[index]))
+                self.episode_returns[index] = 0.0
                 observation, _ = env.reset()
             self.obs[index] = observation
             self._refresh_masks(index, env)
@@ -210,6 +216,12 @@ class VecEnv:
         wins = sum(1 for winner in self.rolling if winner == 0)
         losses = sum(1 for winner in self.rolling if winner == 1)
         return wins / total, wins, losses, total - wins - losses
+
+    def rolling_shaped_return(self):
+        """Mean shaped return over the last ``window_games`` finished games."""
+        if not self.rolling_shaped:
+            return None
+        return float(np.mean(self.rolling_shaped))
 
 
 def sample_actions(policy, env: VecEnv, rng: np.random.Generator):
@@ -477,10 +489,12 @@ def evaluate(policy, config: Config, device: torch.device) -> None:
     mask_dim = env.action_mask_values
     action_dims = env.action_dims
     wins = losses = draws = 0
+    shaped_returns: list[float] = []
 
     for game in range(config.eval_games):
         observation, _ = env.reset(seed=config.eval_seed + game)
         done = False
+        episode_reward = 0.0
         while not done:
             source = env.source_mask().reshape(-1)
             active = np.flatnonzero(source)
@@ -508,9 +522,13 @@ def evaluate(policy, config: Config, device: torch.device) -> None:
                         chosen = head_logits.masked_fill(~head_mask, -1e9).argmax(dim=-1)
                         actions[active, head] = chosen.cpu().numpy()
                         offset += dim
-            observation, _, terminated, truncated, _ = env.step(actions.reshape(-1))
+            observation, reward, terminated, truncated, _ = env.step(
+                actions.reshape(-1)
+            )
+            episode_reward += float(reward)
             done = bool(terminated or truncated)
 
+        shaped_returns.append(episode_reward)
         if truncated and not terminated:
             draws += 1
         else:
@@ -524,15 +542,18 @@ def evaluate(policy, config: Config, device: torch.device) -> None:
         if (game + 1) % 10 == 0:
             print(
                 f"eval_progress={game + 1}/{config.eval_games} "
-                f"wins={wins} losses={losses} draws={draws}",
+                f"wins={wins} losses={losses} draws={draws} "
+                f"shaped_return={np.mean(shaped_returns):.2f}",
                 flush=True,
             )
 
     env.close()
     total = max(1, config.eval_games)
+    mean_shaped = float(np.mean(shaped_returns)) if shaped_returns else 0.0
     print(
         f"eval_games={config.eval_games} wins={wins} losses={losses} "
-        f"draws={draws} winrate={wins / total:.3f}",
+        f"draws={draws} winrate={wins / total:.3f} "
+        f"shaped_return={mean_shaped:.2f}",
         flush=True,
     )
 
@@ -679,11 +700,13 @@ def main() -> None:
             if rolling is None
             else f" winrate={rolling[0]:.3f} ({rolling[1]}W/{rolling[2]}L/{rolling[3]}D)"
         )
+        shaped = env.rolling_shaped_return()
+        shaped_text = "" if shaped is None else f" shaped_return={shaped:.2f}"
         print(
             f"update={updates_done} steps={steps_done} "
             f"steps_per_sec={steps_done / elapsed_so_far:,.0f} "
             f"rollout_s={rollout_seconds:.1f} update_s={update_seconds:.1f}"
-            f"{rolling_text}",
+            f"{rolling_text}{shaped_text}",
             flush=True,
         )
         if (
@@ -697,6 +720,8 @@ def main() -> None:
     effective_minibatch = config.minibatch or (
         512 if config.reference_dynamics else config.rollout * config.num_envs
     )
+    shaped = env.rolling_shaped_return()
+    shaped_text = "" if shaped is None else f" shaped_return={shaped:.2f}"
     print(
         f"device={device} preset={'reference' if config.reference_dynamics else 'fast'} "
         f"backend={config.backend} envs={config.num_envs} rollout={config.rollout} "
@@ -705,7 +730,8 @@ def main() -> None:
         f"steps={steps} elapsed={elapsed:.3f}s "
         f"steps_per_sec={steps / elapsed:,.0f} "
         f"rollout_s={rollout_seconds:.3f} update_s={update_seconds:.3f} "
-        f"active_cells_per_env={batch.mean_active_cells:.2f}",
+        f"active_cells_per_env={batch.mean_active_cells:.2f}"
+        f"{shaped_text}",
         flush=True,
     )
     if config.save_model:

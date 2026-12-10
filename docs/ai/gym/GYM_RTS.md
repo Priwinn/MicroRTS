@@ -217,9 +217,11 @@ sampler and preallocated rollout buffers, and supports two presets:
 - fast default: full-rollout minibatch, sequential minibatches, and env seeds
   offset by environment index when `--env-seed` is set.
 
-Both presets use per-env auto-reset and `max_steps=2000`. `--seed` controls
-Python/NumPy/Torch/action sampling; `--env-seed` controls the Rust environment
-and opponents, and both default to unseeded. The reference preset does not
+Both presets use per-env auto-reset and `max_steps=2000`. Training logs report
+the rolling `shaped_return` over the last `--window-games` finished games, and
+`--eval-games` reports the mean shaped return across evaluation games. `--seed`
+controls Python/NumPy/Torch/action sampling; `--env-seed` controls the Rust
+environment and opponents, and both default to unseeded. The reference preset does not
 implement the paper's LR annealing, clipped value loss or GridNet architecture.
 The released paper code defaults to `maps/16x16/basesWorkers16x16A.xml`, which
 this repository provides; the paper text also mentions a 6x6 map.
